@@ -1,8 +1,15 @@
+export type PageContext = {
+  kind: "page" | "selection";
+  title: string;
+  url: string;
+  text: string;
+};
 export type Message = {
   id: string;
   role: "user" | "assistant";
   content: string;
   interrupted?: boolean;
+  context?: PageContext;
 };
 export type Conversation = {
   id: string;
