@@ -1,0 +1,638 @@
+import { useEffect, useRef, useState } from "react";
+import {
+  ArrowUp,
+  ArrowUpRight,
+  Check,
+  ChevronDown,
+  Code2,
+  Flame,
+  Leaf,
+  MessageSquare,
+  Plus,
+  Search,
+  Settings2,
+  ShieldCheck,
+  Sparkles,
+  Square,
+  Trash2,
+  X,
+  Zap,
+} from "lucide-react";
+import Markdown from "react-markdown";
+import { chat, getModels, normalizeEndpoint } from "./api";
+import { load, storageKey } from "./storage";
+import type { Conversation, Message, Settings } from "./types";
+
+const suggestions = [
+  {
+    icon: Sparkles,
+    label: "Make room for an idea",
+    detail: "Find a fresh angle on something",
+    prompt:
+      "Help me brainstorm a creative project. Start by asking me about my interests.",
+  },
+  {
+    icon: Code2,
+    label: "Work through the tricky part",
+    detail: "A little help with your code",
+    prompt:
+      "Help me work through a coding problem. Ask me what I am building and where I am stuck.",
+  },
+  {
+    icon: Leaf,
+    label: "Bring a little clarity",
+    detail: "Turn a busy mind into a plan",
+    prompt:
+      "Help me organize my day. Ask me what I need to get done, then help me prioritize.",
+  },
+];
+const initial = load();
+export default function App() {
+  const [conversations, setConversations] = useState<Conversation[]>(
+    initial.conversations,
+  );
+  const [settings, setSettings] = useState<Settings>(initial.settings);
+  const [activeId, setActiveId] = useState<string | null>(null);
+  const [draft, setDraft] = useState("");
+  const [query, setQuery] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [storageError, setStorageError] = useState("");
+  const [status, setStatus] = useState<"checking" | "online" | "offline">(
+    "checking",
+  );
+  const [showSettings, setShowSettings] = useState(false);
+  const controller = useRef<AbortController | null>(null);
+  const textarea = useRef<HTMLTextAreaElement>(null);
+  const bottom = useRef<HTMLDivElement>(null);
+  const active = conversations.find((c) => c.id === activeId);
+  const messages = active?.messages ?? [];
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        storageKey,
+        JSON.stringify({ conversations, settings }),
+      );
+      setStorageError("");
+    } catch {
+      setStorageError(
+        "Your storage is full or unavailable. Recent changes cannot be saved.",
+      );
+    }
+  }, [conversations, settings]);
+  useEffect(() => {
+    const abort = new AbortController();
+    const timer = setTimeout(() => abort.abort(), 5000);
+    setStatus("checking");
+    getModels(settings.endpoint, abort.signal)
+      .then(() => setStatus("online"))
+      .catch(() => setStatus("offline"));
+    return () => {
+      clearTimeout(timer);
+      abort.abort();
+    };
+  }, [settings]);
+  useEffect(() => {
+    bottom.current?.scrollIntoView({ behavior: busy ? "instant" : "smooth" });
+  }, [messages, busy]);
+  useEffect(() => () => controller.current?.abort(), []);
+  useEffect(() => {
+    const handler = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "n") {
+        event.preventDefault();
+        if (!controller.current) {
+          setActiveId(null);
+          setDraft("");
+          setError("");
+          textarea.current?.focus();
+        }
+      }
+    };
+    window.addEventListener("keydown", handler);
+    return () => window.removeEventListener("keydown", handler);
+  }, []);
+
+  function newChat() {
+    if (busy) return;
+    setActiveId(null);
+    setDraft("");
+    setError("");
+    textarea.current?.focus();
+  }
+  async function send(retry = false) {
+    if (controller.current || (!retry && !draft.trim())) return;
+    const user: Message = {
+      id: crypto.randomUUID(),
+      role: "user",
+      content: draft.trim(),
+    };
+    const lastUserIndex = messages.map((m) => m.role).lastIndexOf("user");
+    if (retry && lastUserIndex < 0) return;
+    const history = retry
+      ? messages.slice(0, lastUserIndex + 1)
+      : [...messages, user];
+    const id = activeId ?? crypto.randomUUID();
+    const assistant: Message = {
+      id: crypto.randomUUID(),
+      role: "assistant",
+      content: "",
+      interrupted: true,
+    };
+    const next: Conversation = {
+      id,
+      title: active?.title ?? user.content.slice(0, 48),
+      updatedAt: Date.now(),
+      messages: [...history, assistant],
+    };
+    setConversations((prev) => [next, ...prev.filter((c) => c.id !== id)]);
+    setActiveId(id);
+    setDraft("");
+    setError("");
+    setBusy(true);
+    const abort = new AbortController();
+    controller.current = abort;
+    const timeout = setTimeout(() => abort.abort("timeout"), 180000);
+    const update = (fn: (m: Message) => Message) =>
+      setConversations((prev) =>
+        prev.map((c) =>
+          c.id === id
+            ? {
+                ...c,
+                messages: c.messages.map((m) =>
+                  m.id === assistant.id ? fn(m) : m,
+                ),
+              }
+            : c,
+        ),
+      );
+    try {
+      await chat(settings, history, abort.signal, (text) =>
+        update((m) => ({ ...m, content: m.content + text })),
+      );
+      update((m) => ({ ...m, interrupted: false }));
+      setStatus("online");
+    } catch (e) {
+      if (abort.signal.aborted) {
+        if (abort.signal.reason === "timeout")
+          setError(
+            "Flare took too long to respond. Check your server and retry.",
+          );
+      } else {
+        setError(
+          e instanceof TypeError
+            ? "Could not reach Flare. Start your local server and check the connection in Settings."
+            : e instanceof Error
+              ? e.message
+              : "Something went wrong. Please retry.",
+        );
+      }
+    } finally {
+      clearTimeout(timeout);
+      controller.current = null;
+      setBusy(false);
+      textarea.current?.focus();
+    }
+  }
+
+  return (
+    <div className="app-shell">
+      <aside className="sidebar">
+        <a
+          className="brand"
+          href="#"
+          onClick={(e) => {
+            e.preventDefault();
+            newChat();
+          }}
+        >
+          <span className="brand-icon">
+            <Flame size={21} fill="currentColor" />
+          </span>
+          flare<span className="brand-desk">desk</span>
+          <span className="alpha">ALPHA</span>
+        </a>
+        <button className="new-chat" onClick={newChat} disabled={busy}>
+          <Plus size={17} /> New conversation <kbd>⌘ N</kbd>
+        </button>
+        <label className="search">
+          <Search size={15} />
+          <input
+            aria-label="Search conversations"
+            placeholder="Find a conversation"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+        </label>
+        <div className="section-label">
+          YOUR SPACE{" "}
+          <span>{conversations.length.toString().padStart(2, "0")}</span>
+        </div>
+        <nav aria-label="Conversations" className="conversations">
+          {conversations
+            .filter((c) => c.title.toLowerCase().includes(query.toLowerCase()))
+            .map((c) => (
+              <div
+                key={c.id}
+                className={`conversation ${activeId === c.id ? "selected" : ""}`}
+              >
+                <button
+                  disabled={busy}
+                  onClick={() => {
+                    setActiveId(c.id);
+                    setDraft("");
+                    setError("");
+                  }}
+                >
+                  <MessageSquare size={15} />
+                  <span>{c.title}</span>
+                </button>
+                <button
+                  className="delete-chat"
+                  aria-label={`Delete ${c.title}`}
+                  disabled={busy}
+                  onClick={() => {
+                    setConversations((prev) =>
+                      prev.filter((item) => item.id !== c.id),
+                    );
+                    if (activeId === c.id) {
+                      setActiveId(null);
+                      setError("");
+                    }
+                  }}
+                >
+                  <Trash2 size={13} />
+                </button>
+              </div>
+            ))}
+          {!conversations.length && (
+            <div className="empty-history">
+              <MessageSquare size={22} />
+              <p>
+                A little space for
+                <br />
+                your next big thought.
+              </p>
+              <span>Your conversations will live here.</span>
+            </div>
+          )}
+          {!!conversations.length &&
+            !conversations.some((c) =>
+              c.title.toLowerCase().includes(query.toLowerCase()),
+            ) && <p className="no-results">No conversations found.</p>}
+        </nav>
+        <div className="sidebar-bottom">
+          <div className="local-note">
+            <ShieldCheck size={17} />
+            <div>
+              At home on your device
+              <small>Local inference. Your own space.</small>
+            </div>
+          </div>
+          <button
+            className="settings-button"
+            onClick={() => setShowSettings(true)}
+            disabled={busy}
+          >
+            <Settings2 size={17} /> Settings <span>v0.1</span>
+          </button>
+        </div>
+      </aside>
+      <main>
+        <header>
+          <div className="workspace-name">
+            Personal workspace <span>/</span>{" "}
+            <strong>{active ? "Conversation" : "New conversation"}</strong>
+          </div>
+          <span className="local-badge">
+            <span /> LOCAL FIRST
+          </span>
+        </header>
+        <div className="main-content">
+          {!messages.length ? (
+            <section className="welcome">
+              <div className="welcome-symbol">
+                <Flame size={37} strokeWidth={1.3} />
+                <span className="spark spark-one" />
+                <span className="spark spark-two" />
+              </div>
+              <div className="eyebrow">A CLEAR SPACE. A LITTLE SPARK.</div>
+              <h1>What’s on your mind?</h1>
+              <p>
+                A thought to explore. A problem to untangle.
+                <br />
+                Your own AI, right here on your desktop.
+              </p>
+              <div className="suggestions">
+                {suggestions.map(({ icon: Icon, label, detail, prompt }) => (
+                  <button
+                    key={label}
+                    onClick={() => {
+                      setDraft(prompt);
+                      textarea.current?.focus();
+                    }}
+                  >
+                    <Icon size={20} />
+                    <ArrowUpRight className="suggestion-arrow" size={15} />
+                    <strong>{label}</strong>
+                    <span>{detail}</span>
+                  </button>
+                ))}
+              </div>
+            </section>
+          ) : (
+            <section
+              className="messages"
+              aria-label="Chat messages"
+              aria-busy={busy}
+            >
+              {messages.map((m) => (
+                <article key={m.id} className={`message ${m.role}`}>
+                  <div className="message-avatar">
+                    {m.role === "assistant" ? <Flame size={18} /> : "Y"}
+                  </div>
+                  <div className="message-body">
+                    <div className="message-name">
+                      {m.role === "assistant" ? "Flare" : "You"}
+                      {m.role === "assistant" && <span>LOCAL</span>}
+                    </div>
+                    <div className="markdown">
+                      <Markdown
+                        components={{
+                          img: ({ alt }) => (
+                            <span>[Image: {alt || "image"}]</span>
+                          ),
+                          a: ({ children }) => <span>{children}</span>,
+                        }}
+                      >
+                        {m.content ||
+                          (busy ? "Thinking…" : "Response stopped.")}
+                      </Markdown>
+                    </div>
+                    {m.interrupted && !busy && m.content && (
+                      <small className="interrupted">
+                        Response interrupted
+                      </small>
+                    )}
+                  </div>
+                </article>
+              ))}
+              <div ref={bottom} />
+            </section>
+          )}
+        </div>
+        <div className="composer-area">
+          {(error || storageError) && (
+            <div role="alert" className="error-banner">
+              <span>{error || storageError}</span>
+              {error && (
+                <button onClick={() => send(true)} disabled={busy}>
+                  Retry
+                </button>
+              )}
+            </div>
+          )}
+          <form
+            className="composer"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void send();
+            }}
+          >
+            <textarea
+              ref={textarea}
+              aria-label="Message Flare"
+              placeholder="Let’s start with a thought…"
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (
+                  e.key === "Enter" &&
+                  !e.shiftKey &&
+                  !e.nativeEvent.isComposing
+                ) {
+                  e.preventDefault();
+                  void send();
+                }
+              }}
+              rows={2}
+            />
+            <div className="composer-toolbar">
+              <button
+                type="button"
+                className="model-select"
+                onClick={() => setShowSettings(true)}
+                disabled={busy}
+              >
+                <Zap size={14} />
+                <span>{settings.model}</span>
+                <ChevronDown size={12} />
+              </button>
+              <span className="composer-hint">
+                {busy
+                  ? "Generating on your device"
+                  : "Shift + Enter for a new line"}
+              </span>
+              {busy ? (
+                <button
+                  type="button"
+                  className="send"
+                  aria-label="Stop response"
+                  onClick={() => controller.current?.abort()}
+                >
+                  <Square size={15} fill="currentColor" />
+                </button>
+              ) : (
+                <button
+                  type="submit"
+                  className="send"
+                  aria-label="Send message"
+                  disabled={!draft.trim()}
+                >
+                  <ArrowUp size={19} />
+                </button>
+              )}
+            </div>
+          </form>
+          <footer>
+            <span>
+              <span className={`status-dot ${status}`} />
+              {status === "online"
+                ? "Local server connected"
+                : status === "checking"
+                  ? "Connecting to Flare…"
+                  : "Local server offline"}
+              {status === "offline" && (
+                <button onClick={() => setShowSettings(true)}>
+                  Set up Flare <ArrowUpRight size={11} />
+                </button>
+              )}
+            </span>
+            <span>Made for your train of thought.</span>
+          </footer>
+        </div>
+      </main>
+      {showSettings && (
+        <SettingsDialog
+          settings={settings}
+          onClose={() => setShowSettings(false)}
+          onSave={(value) => {
+            setSettings(value);
+            setShowSettings(false);
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+function SettingsDialog({
+  settings,
+  onSave,
+  onClose,
+}: {
+  settings: Settings;
+  onSave: (settings: Settings) => void;
+  onClose: () => void;
+}) {
+  const [form, setForm] = useState(settings);
+  const [result, setResult] = useState("");
+  const [testing, setTesting] = useState(false);
+  const [models, setModels] = useState<string[]>([]);
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    dialog.current?.showModal();
+  }, []);
+  async function testConnection() {
+    setTesting(true);
+    setResult("");
+    try {
+      const available = await getModels(form.endpoint);
+      setModels(available);
+      setForm((prev) => ({
+        ...prev,
+        model: available.includes(prev.model) ? prev.model : available[0],
+      }));
+      setResult(
+        "Connected. A model is advertised; send a message to verify inference.",
+      );
+    } catch (e) {
+      setResult(
+        e instanceof TypeError
+          ? "Cannot reach Flare. Check that your server is running."
+          : e instanceof Error
+            ? e.message
+            : "Connection failed.",
+      );
+    } finally {
+      setTesting(false);
+    }
+  }
+  return (
+    <dialog
+      ref={dialog}
+      onCancel={onClose}
+      onClick={(e) => {
+        if (e.target === dialog.current) onClose();
+      }}
+    >
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          try {
+            onSave({
+              ...form,
+              endpoint: normalizeEndpoint(form.endpoint),
+              model: form.model.trim(),
+            });
+          } catch (error) {
+            setResult(
+              error instanceof Error ? error.message : "Invalid endpoint.",
+            );
+          }
+        }}
+      >
+        <div className="dialog-heading">
+          <div>
+            <span className="eyebrow">YOUR LOCAL SETUP</span>
+            <h2>A home for your AI.</h2>
+          </div>
+          <button
+            type="button"
+            className="icon-button"
+            aria-label="Close settings"
+            onClick={onClose}
+          >
+            <X size={20} />
+          </button>
+        </div>
+        <p className="dialog-intro">
+          Connect Flare Desk to a Flare server running on this computer.
+          Conversations are saved here, in this app.
+        </p>
+        <label>
+          Server address
+          <input
+            autoFocus
+            required
+            value={form.endpoint}
+            onChange={(e) => {
+              setForm({ ...form, endpoint: e.target.value });
+              setResult("");
+              setModels([]);
+            }}
+          />
+        </label>
+        <div className="connection-test">
+          <button type="button" onClick={testConnection} disabled={testing}>
+            {testing ? "Checking…" : "Test connection"}
+          </button>
+          <span role="status">{result}</span>
+        </div>
+        <label>
+          Model
+          <input
+            required
+            list="models"
+            value={form.model}
+            onChange={(e) => setForm({ ...form, model: e.target.value })}
+          />
+          <datalist id="models">
+            {models.map((model) => (
+              <option key={model}>{model}</option>
+            ))}
+          </datalist>
+        </label>
+        <label>
+          Instructions for Flare
+          <textarea
+            rows={3}
+            value={form.systemPrompt}
+            onChange={(e) => setForm({ ...form, systemPrompt: e.target.value })}
+          />
+        </label>
+        <details>
+          <summary>Start your Flare server</summary>
+          <p>From your flarellm checkout, run:</p>
+          <code>
+            cargo run --release -p flarellm-server --bin flare-server -- --host
+            127.0.0.1 --port 8080 --model /path/to/model.gguf
+          </code>
+          <p>The server must have a model loaded before you can chat.</p>
+        </details>
+        <div className="dialog-footer">
+          <span>
+            <ShieldCheck size={14} /> This device only
+          </span>
+          <button
+            className="primary"
+            type="submit"
+            disabled={testing || !form.model.trim()}
+          >
+            <Check size={16} /> Save settings
+          </button>
+        </div>
+      </form>
+    </dialog>
+  );
+}

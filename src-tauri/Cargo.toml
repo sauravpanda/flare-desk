@@ -1,0 +1,12 @@
+[package]
+name = "flare-desk"
+version = "0.1.0"
+description = "Your desktop AI. Local by default. Open source."
+edition = "2021"
+license = "MIT"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
