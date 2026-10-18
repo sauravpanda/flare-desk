@@ -1,5 +1,6 @@
 import { defaults, type Conversation, type Settings } from "./types";
 import { normalizeEndpoint } from "./api";
+import { validateContext } from "./browser-context";
 export const storageKey = "flare-desk:v1";
 export function restore(raw: string | null): {
   conversations: Conversation[];
@@ -25,7 +26,8 @@ export function restore(raw: string | null): {
               (m) =>
                 typeof m.id === "string" &&
                 ["user", "assistant"].includes(m.role) &&
-                typeof m.content === "string",
+                typeof m.content === "string" &&
+                (m.context === undefined || validateContext(m.context)),
             ),
         )
       : [];

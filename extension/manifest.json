@@ -1,0 +1,16 @@
+{
+  "manifest_version": 3,
+  "name": "Flare Desk",
+  "version": "0.1.0",
+  "description": "Your local AI companion. Chat with Flare and explicitly share page text from Chrome.",
+  "minimum_chrome_version": "116",
+  "permissions": ["sidePanel", "activeTab", "scripting"],
+  "host_permissions": ["http://127.0.0.1/*", "http://localhost/*"],
+  "action": { "default_title": "Open Flare Desk" },
+  "side_panel": { "default_path": "index.html" },
+  "background": { "service_worker": "background.js", "type": "module" },
+  "icons": { "32": "icons/32.png", "128": "icons/128.png" },
+  "content_security_policy": {
+    "extension_pages": "default-src 'self'; script-src 'self'; object-src 'none'; connect-src http://127.0.0.1:* http://localhost:*; img-src 'self' data:; style-src 'self' 'unsafe-inline'"
+  }
+}

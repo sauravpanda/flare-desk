@@ -21,7 +21,9 @@ import {
 import Markdown from "react-markdown";
 import { chat, getModels, normalizeEndpoint } from "./api";
 import { load, storageKey } from "./storage";
-import type { Conversation, Message, Settings } from "./types";
+import type { Conversation, Message, Settings, PageContext } from "./types";
+import { isExtension } from "./browser-context";
+import ContextAttachment from "./ContextAttachment";
 
 const suggestions = [
   {
@@ -62,6 +64,8 @@ export default function App() {
     "checking",
   );
   const [showSettings, setShowSettings] = useState(false);
+  const [context, setContext] = useState<PageContext | null>(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const controller = useRef<AbortController | null>(null);
   const textarea = useRef<HTMLTextAreaElement>(null);
   const bottom = useRef<HTMLDivElement>(null);
@@ -96,13 +100,21 @@ export default function App() {
   useEffect(() => {
     bottom.current?.scrollIntoView({ behavior: busy ? "instant" : "smooth" });
   }, [messages, busy]);
-  useEffect(() => () => controller.current?.abort(), []);
+  useEffect(() => {
+    const abort = () => controller.current?.abort();
+    window.addEventListener("pagehide", abort);
+    return () => {
+      abort();
+      window.removeEventListener("pagehide", abort);
+    };
+  }, []);
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "n") {
         event.preventDefault();
         if (!controller.current) {
           setActiveId(null);
+          setContext(null);
           setDraft("");
           setError("");
           textarea.current?.focus();
@@ -116,6 +128,8 @@ export default function App() {
   function newChat() {
     if (busy) return;
     setActiveId(null);
+    setContext(null);
+    setHistoryOpen(false);
     setDraft("");
     setError("");
     textarea.current?.focus();
@@ -126,6 +140,7 @@ export default function App() {
       id: crypto.randomUUID(),
       role: "user",
       content: draft.trim(),
+      ...(context ? { context } : {}),
     };
     const lastUserIndex = messages.map((m) => m.role).lastIndexOf("user");
     if (retry && lastUserIndex < 0) return;
@@ -147,6 +162,8 @@ export default function App() {
     };
     setConversations((prev) => [next, ...prev.filter((c) => c.id !== id)]);
     setActiveId(id);
+    setContext(null);
+    setHistoryOpen(false);
     setDraft("");
     setError("");
     setBusy(true);
@@ -196,7 +213,9 @@ export default function App() {
   }
 
   return (
-    <div className="app-shell">
+    <div
+      className={`app-shell ${isExtension ? "extension-shell" : ""} ${historyOpen ? "history-open" : ""}`}
+    >
       <aside className="sidebar">
         <a
           className="brand"
@@ -240,6 +259,8 @@ export default function App() {
                   disabled={busy}
                   onClick={() => {
                     setActiveId(c.id);
+                    setContext(null);
+                    setHistoryOpen(false);
                     setDraft("");
                     setError("");
                   }}
@@ -300,6 +321,32 @@ export default function App() {
       </aside>
       <main>
         <header>
+          {isExtension && (
+            <div className="extension-nav">
+              <button
+                aria-label="Toggle conversation history"
+                aria-expanded={historyOpen}
+                onClick={() => setHistoryOpen(!historyOpen)}
+              >
+                <MessageSquare size={16} />
+              </button>
+              <strong>Flare Desk</strong>
+              <button
+                aria-label="New conversation"
+                onClick={newChat}
+                disabled={busy}
+              >
+                <Plus size={16} />
+              </button>
+              <button
+                aria-label="Settings"
+                onClick={() => setShowSettings(true)}
+                disabled={busy}
+              >
+                <Settings2 size={16} />
+              </button>
+            </div>
+          )}
           <div className="workspace-name">
             Personal workspace <span>/</span>{" "}
             <strong>{active ? "Conversation" : "New conversation"}</strong>
@@ -321,7 +368,9 @@ export default function App() {
               <p>
                 A thought to explore. A problem to untangle.
                 <br />
-                Your own AI, right here on your desktop.
+                {isExtension
+                  ? "Your own AI, alongside the web."
+                  : "Your own AI, right here on your desktop."}
               </p>
               <div className="suggestions">
                 {suggestions.map(({ icon: Icon, label, detail, prompt }) => (
@@ -369,6 +418,18 @@ export default function App() {
                           (busy ? "Thinking…" : "Response stopped.")}
                       </Markdown>
                     </div>
+                    {m.context && (
+                      <details className="sent-context">
+                        <summary>
+                          {m.context.kind === "selection"
+                            ? "Selected text"
+                            : "Page text"}
+                          : {m.context.title}
+                        </summary>
+                        <small>{m.context.url}</small>
+                        <pre>{m.context.text}</pre>
+                      </details>
+                    )}
                     {m.interrupted && !busy && m.content && (
                       <small className="interrupted">
                         Response interrupted
@@ -382,6 +443,13 @@ export default function App() {
           )}
         </div>
         <div className="composer-area">
+          {isExtension && (
+            <ContextAttachment
+              value={context}
+              onChange={setContext}
+              busy={busy}
+            />
+          )}
           {(error || storageError) && (
             <div role="alert" className="error-banner">
               <span>{error || storageError}</span>

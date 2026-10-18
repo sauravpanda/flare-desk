@@ -841,3 +841,180 @@ details code {
     padding: 24px 20px;
   }
 }
+
+.context-attachment {
+  margin-bottom: 10px;
+}
+.context-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.context-actions button {
+  display: flex;
+  gap: 5px;
+  align-items: center;
+  background: #edf1e6;
+  border: 1px solid #dce2d1;
+  border-radius: 5px;
+  padding: 7px;
+  font-size: 11px;
+}
+.context-actions > span {
+  font-size: 10px;
+}
+.context-error {
+  color: #8e7752;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.context-preview {
+  background: #f1f4ec;
+  border: 1px solid #dce2d1;
+  border-radius: 8px;
+  margin-top: 8px;
+  padding: 10px;
+  font-size: 11px;
+}
+.context-preview > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.context-preview button {
+  background: transparent;
+  border: 0;
+}
+.context-preview > span,
+.context-preview small,
+.sent-context small {
+  display: block;
+  overflow-wrap: anywhere;
+  margin-top: 5px;
+}
+.context-preview details {
+  margin: 8px 0;
+}
+.context-preview pre,
+.sent-context pre {
+  white-space: pre-wrap;
+  max-height: 140px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  color: #59664f;
+  font: 11px/1.5 inherit;
+}
+.sent-context {
+  margin: 10px 0;
+}
+.extension-shell {
+  min-height: 0;
+  position: relative;
+}
+.extension-shell .sidebar {
+  display: none;
+}
+.extension-shell.history-open .sidebar {
+  display: flex;
+  position: absolute;
+  inset: 56px 0 0;
+  width: 100%;
+  z-index: 5;
+  padding: 20px;
+}
+.extension-shell .sidebar .brand,
+.extension-shell .sidebar .local-note {
+  display: none;
+}
+.extension-shell .sidebar .new-chat,
+.extension-shell .sidebar .settings-button {
+  font-size: 12px;
+  gap: 8px;
+}
+.extension-shell .sidebar .search,
+.extension-shell .sidebar .section-label {
+  display: flex;
+}
+.extension-shell .sidebar .conversations {
+  display: block;
+}
+.extension-shell .delete-chat {
+  opacity: 0.7;
+}
+.extension-shell header {
+  height: 56px;
+  padding: 0 16px;
+}
+.extension-shell header > .workspace-name,
+.extension-shell header > .local-badge {
+  display: none;
+}
+.extension-nav {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 10px;
+}
+.extension-nav strong {
+  flex: 1;
+  font-size: 14px;
+  font-weight: 550;
+}
+.extension-nav button {
+  padding: 6px;
+  display: flex;
+  border: 0;
+  background: transparent;
+  border-radius: 5px;
+}
+.extension-shell .welcome {
+  padding: 35px 18px 20px;
+}
+.extension-shell .welcome h1 {
+  font-size: 29px;
+}
+.extension-shell .welcome-symbol {
+  width: 50px;
+  height: 50px;
+  border-radius: 15px;
+  margin-bottom: 20px;
+}
+.extension-shell .welcome > p {
+  font-size: 12px;
+}
+.extension-shell .suggestions {
+  grid-template-columns: 1fr;
+  margin-top: 20px;
+}
+.extension-shell .suggestions button {
+  min-height: 0;
+  padding: 12px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.extension-shell .suggestions strong {
+  margin: 0;
+  font-size: 11px;
+}
+.extension-shell .suggestions button > span,
+.extension-shell .suggestion-arrow {
+  display: none;
+}
+.extension-shell .composer-area {
+  padding: 10px 14px 14px;
+}
+.extension-shell .messages {
+  padding: 20px 14px;
+}
+.extension-shell .message {
+  gap: 10px;
+}
+.extension-shell footer > span:last-child,
+.extension-shell .composer-hint {
+  display: none;
+}
+.extension-shell .composer-toolbar .send {
+  margin-left: auto;
+}
