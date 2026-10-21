@@ -92,3 +92,184 @@ test("stopping a pending response restores the composer", async ({ page }) => {
   ).toBeVisible();
   await expect(page.getByText("Response stopped.")).toBeVisible();
 });
+
+test("legacy migration preserves interrupted attachments and keeps an exact rollback copy", async ({
+  page,
+}) => {
+  const legacy = {
+    settings: {
+      endpoint: "http://127.0.0.1:8080",
+      model: "flare-local",
+      systemPrompt: "Helpful",
+    },
+    conversations: [
+      {
+        id: "legacy",
+        title: "Saved note",
+        updatedAt: 1,
+        messages: [
+          {
+            id: "u",
+            role: "user",
+            content: "Saved question",
+            context: {
+              kind: "page",
+              title: "Note",
+              url: "https://example.org",
+              text: "Saved context",
+            },
+          },
+          {
+            id: "a",
+            role: "assistant",
+            content: "Partial answer",
+            interrupted: true,
+          },
+        ],
+      },
+    ],
+  };
+  await page.addInitScript((value) => {
+    if (!localStorage.getItem("flare-desk:v1"))
+      localStorage.setItem("flare-desk:v1", JSON.stringify(value));
+  }, legacy);
+  await page.goto("/");
+  await page.getByRole("button", { name: "Saved note", exact: true }).click();
+  await expect(page.getByText("Partial answer")).toBeVisible();
+  await expect(page.getByText("Response interrupted")).toBeVisible();
+  const stored = await page.evaluate(() =>
+    JSON.parse(localStorage.getItem("flare-desk:host:v1")!),
+  );
+  expect(stored.conversations).toEqual(legacy.conversations);
+  expect(JSON.parse(stored.legacyBackup)).toEqual(legacy);
+  await page.reload();
+  await expect(
+    page.getByRole("button", { name: "Saved note", exact: true }),
+  ).toHaveCount(1);
+});
+
+test("migration failure is visible and blocks sending without replacing source data", async ({
+  page,
+}) => {
+  await page.addInitScript(() =>
+    localStorage.setItem("flare-desk:v1", "{broken"),
+  );
+  await page.goto("/");
+  await expect(page.getByRole("alert")).toBeVisible();
+  await page
+    .getByRole("textbox", { name: "Message Flare" })
+    .fill("Do not lose history");
+  await expect(
+    page.getByRole("button", { name: "Send message" }),
+  ).toBeDisabled();
+  expect(await page.evaluate(() => localStorage.getItem("flare-desk:v1"))).toBe(
+    "{broken",
+  );
+  expect(
+    await page.evaluate(() => localStorage.getItem("flare-desk:host:v1")),
+  ).toBeNull();
+});
+
+test("native bridge reattaches after webview reload without cancelling host work", async ({
+  page,
+}) => {
+  // Simulate the native command boundary, kept outside the page's lifetime.
+  let snapshot: any = {
+    version: 1,
+    deviceId: "native-device",
+    conversations: [],
+    tasks: [],
+    settings: {
+      endpoint: "http://127.0.0.1:8080",
+      model: "flare-local",
+      systemPrompt: "Helpful",
+    },
+  };
+  let cancellations = 0;
+  await page.exposeFunction("nativeCommand", (command: string, args: any) => {
+    if (command === "desk_initialize" || command === "desk_snapshot")
+      return snapshot;
+    if (command === "desk_cancel") {
+      cancellations++;
+      return;
+    }
+    if (command === "desk_submit") {
+      const task = {
+        id: "native-task",
+        ownerDevice: "native-device",
+        conversationId: args.input.conversation.id,
+        state: "running",
+        attempt: 1,
+        error: null,
+        cancellation: "none",
+      };
+      snapshot = {
+        ...snapshot,
+        tasks: [task],
+        conversations: [
+          {
+            ...args.input.conversation,
+            messages: [
+              ...args.input.conversation.messages,
+              {
+                id: "answer",
+                role: "assistant",
+                content: "",
+                interrupted: true,
+              },
+            ],
+          },
+        ],
+      };
+      return task;
+    }
+    throw new Error(`Unexpected command: ${command}`);
+  });
+  await page.addInitScript(() => {
+    Object.assign(window, {
+      isTauri: true,
+      __TAURI_INTERNALS__: {
+        invoke: (command: string, args: unknown) =>
+          (window as any).nativeCommand(command, args),
+      },
+    });
+  });
+  await page.goto("/");
+  await page
+    .getByRole("textbox", { name: "Message Flare" })
+    .fill("Native work");
+  await page.getByRole("button", { name: "Send message" }).click();
+  await expect(page.getByLabel("Task progress")).toContainText("running");
+  await page.reload();
+  expect(cancellations).toBe(0);
+  // Host completes while the new webview observes snapshots.
+  snapshot.tasks[0].state = "completed";
+  snapshot.conversations[0].messages[1] = {
+    id: "answer",
+    role: "assistant",
+    content: "Completed independently",
+    interrupted: false,
+  };
+  await page.getByRole("button", { name: "Native work", exact: true }).click();
+  await expect(page.getByText("Completed independently")).toBeVisible();
+  await expect(page.getByLabel("Task progress")).toContainText("completed");
+});
+
+test("a second panel cannot recover the first panel's live task", async ({
+  page,
+  context,
+}) => {
+  await page.goto("/");
+  await expect(
+    page.getByRole("button", { name: "Settings v0.1" }),
+  ).toBeEnabled();
+  const second = await context.newPage();
+  await second.goto("/");
+  await expect(second.getByRole("alert")).toContainText(
+    "Another Flare Desk panel owns this storage",
+  );
+  await expect(
+    page.getByRole("button", { name: "Settings v0.1" }),
+  ).toBeEnabled();
+  await second.close();
+});

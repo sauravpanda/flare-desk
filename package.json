@@ -13,9 +13,12 @@
     "tauri": "tauri",
     "format": "prettier --write src tests extension scripts *.ts *.json *.html src-tauri/*.json src-tauri/capabilities/*.json README.md .github/workflows/*.yml",
     "build:extension": "tsc -b && node scripts/build-extension.mjs",
-    "test:extension": "npm run build:extension && playwright test tests/extension.spec.ts"
+    "test:extension": "npm run build:extension && playwright test tests/extension.spec.ts",
+    "test:quality": "node --test scripts/check-quality.test.mjs",
+    "quality:check": "node scripts/check-quality.mjs"
   },
   "dependencies": {
+    "@tauri-apps/api": "^2.12.4",
     "lucide-react": "^0.468.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",

@@ -1,0 +1,135 @@
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import { BrowserHost } from "./browser";
+import { FlareHttpRuntime } from "./runtime";
+import {
+  isActive,
+  type DeskHost,
+  type Snapshot,
+  type Submit,
+  type Task,
+} from "./contract";
+import type { Settings } from "../types";
+import { storageKey } from "../storage";
+class NativeHost implements DeskHost {
+  initialize() {
+    return invoke<Snapshot>("desk_initialize", {
+      legacy: localStorage.getItem(storageKey),
+    });
+  }
+  snapshot() {
+    return invoke<Snapshot>("desk_snapshot");
+  }
+  submit(input: Submit) {
+    return invoke<Task>("desk_submit", { input });
+  }
+  cancel(taskId: string) {
+    return invoke<void>("desk_cancel", { taskId });
+  }
+  saveSettings(settings: Settings) {
+    return invoke<void>("desk_settings", { settings });
+  }
+  async deleteConversation(conversationId: string) {
+    localStorage.removeItem(storageKey);
+    await invoke<void>("desk_delete", { conversationId });
+  }
+}
+// Module-owned service: React only subscribes. Native workers continue through
+// webview reloads; panel workers stop on document unload and recover explicitly.
+class Client {
+  private host!: DeskHost;
+  private listeners = new Set<() => void>();
+  private state: { snapshot: Snapshot | null; error: string } = {
+    snapshot: null,
+    error: "",
+  };
+  private refreshing = false;
+  constructor() {
+    void this.initialize().catch((error) => this.publish(null, String(error)));
+  }
+  private async initialize() {
+    if (!isTauri()) {
+      if (!navigator.locks)
+        throw new Error(
+          "Exclusive task ownership requires a browser with Web Locks support.",
+        );
+      // Keep one document authoritative until unload. Never recover another
+      // still-running panel's tasks as though its host had crashed.
+      await new Promise<void>((resolve, reject) => {
+        void navigator.locks
+          .request("flare-desk-host-v1", { ifAvailable: true }, (lock) => {
+            if (!lock) {
+              reject(
+                new Error(
+                  "Another Flare Desk panel owns this storage. Close it and reload this panel.",
+                ),
+              );
+              return;
+            }
+            resolve();
+            return new Promise<void>(() => {});
+          })
+          .catch(reject);
+      });
+    }
+    this.host = isTauri()
+      ? new NativeHost()
+      : new BrowserHost(localStorage, new FlareHttpRuntime());
+    this.publish(await this.host.initialize(), "");
+    setInterval(() => void this.refresh(), 150);
+    if (!isTauri())
+      window.addEventListener("pagehide", () => {
+        const task = this.state.snapshot?.tasks.find(isActive);
+        if (task)
+          void this.perform(() => this.host.cancel(task.id)).catch(
+            () => undefined,
+          );
+      });
+  }
+  subscribe = (fn: () => void) => {
+    this.listeners.add(fn);
+    return () => {
+      this.listeners.delete(fn);
+    };
+  };
+  getState = () => this.state;
+  private publish(snapshot: Snapshot | null, error: string) {
+    if (JSON.stringify(this.state) === JSON.stringify({ snapshot, error }))
+      return;
+    this.state = { snapshot, error };
+    this.listeners.forEach((fn) => fn());
+  }
+  async refresh() {
+    if (this.refreshing) return;
+    this.refreshing = true;
+    try {
+      this.publish(await this.host.snapshot(), "");
+    } catch (error) {
+      this.publish(this.state.snapshot, String(error));
+    } finally {
+      this.refreshing = false;
+    }
+  }
+  async perform<T>(operation: () => Promise<T>): Promise<T> {
+    try {
+      const result = await operation();
+      await this.refresh();
+      return result;
+    } catch (error) {
+      this.publish(this.state.snapshot, String(error));
+      throw error;
+    }
+  }
+  submit(input: Submit) {
+    return this.perform(() => this.host.submit(input));
+  }
+  cancel(id: string) {
+    return this.perform(() => this.host.cancel(id));
+  }
+  saveSettings(settings: Settings) {
+    return this.perform(() => this.host.saveSettings(settings));
+  }
+  deleteConversation(id: string) {
+    return this.perform(() => this.host.deleteConversation(id));
+  }
+}
+export const desk = new Client();

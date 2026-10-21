@@ -56,6 +56,9 @@ export async function getModels(
 export async function consumeStream(
   body: ReadableStream<Uint8Array>,
   onText: (text: string) => void,
+  onTool: (request: unknown) => void = () => {
+    throw new Error("Tool requests are not supported.");
+  },
 ): Promise<void> {
   const reader = body.getReader();
   const decoder = new TextDecoder();
@@ -76,6 +79,7 @@ export async function consumeStream(
     if (chunk.error)
       throw new Error(chunk.error.message || "Generation failed.");
     const choice = chunk.choices?.[0];
+    if (choice?.delta?.tool_calls) onTool(choice.delta.tool_calls);
     if (typeof choice?.delta?.content === "string")
       onText(choice.delta.content);
     if (choice?.finish_reason) finished = true;
@@ -86,6 +90,8 @@ export async function consumeStream(
       buffer += done
         ? decoder.decode()
         : decoder.decode(value, { stream: true });
+      if (new TextEncoder().encode(buffer).length > 262144)
+        throw new Error("SSE event exceeds transport limit.");
       let boundary: RegExpExecArray | null;
       while ((boundary = /\r?\n\r?\n/.exec(buffer))) {
         const event = buffer.slice(0, boundary.index);
@@ -113,6 +119,7 @@ export async function chat(
   messages: Message[],
   signal: AbortSignal,
   onText: (text: string) => void,
+  onTool?: (request: unknown) => void,
 ) {
   const response = await checked(
     await fetch(`${normalizeEndpoint(settings.endpoint)}/v1/chat/completions`, {
@@ -141,5 +148,5 @@ export async function chat(
     }),
   );
   if (!response.body) throw new Error("The server returned an empty response.");
-  await consumeStream(response.body, onText);
+  await consumeStream(response.body, onText, onTool);
 }

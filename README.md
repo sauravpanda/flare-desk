@@ -9,6 +9,7 @@ Flare Desk is an early desktop chat app for [Flare](https://github.com/sauravpan
 - Chat with a local model through Flare's OpenAI-compatible API.
 - Streamed response display, stop, error recovery, and retry.
 - Saved conversations, search, and deletion.
+- Durable native tasks with stable IDs/device ownership, bounded execution, and explicit restart recovery.
 - Local server settings, model discovery, and system instructions.
 - Desktop app shell and a browser development preview.
 
@@ -47,25 +48,27 @@ Keep that process running. The default endpoint is `http://127.0.0.1:8080`, and 
 ## Development
 
 ```sh
-npm test                 # Protocol, endpoint validation, storage recovery
+npm test                 # Protocol, host state machine, storage recovery
+npm run test:quality     # Quality gate checker (synthetic fixtures)
 npm run build            # Type checking and production frontend build
 npx playwright install chromium
 npm run test:e2e         # Browser flows with a simulated local server
-cargo check --manifest-path src-tauri/Cargo.toml
+cargo test --locked --manifest-path src-tauri/Cargo.toml
+cargo check --locked --manifest-path src-tauri/Cargo.toml
 npm run tauri build     # Native application and platform bundles
 ```
 
-The UI lives in `src/App.tsx`; the local API client and streaming decoder in `src/api.ts`. Tauri configuration and the Rust entry point are in `src-tauri/`. No filesystem or shell plugins are enabled.
+The UI lives in `src/App.tsx`; the native task host, runtime adapter, and SQLite repository are in `src-tauri/src/`. Typed bridge contracts and the browser/Chrome host are in `src/host/`; the browser API decoder is in `src/api.ts`. No general filesystem or shell access is exposed. See [task foundations](docs/task-foundations.md) and [quality gates](docs/quality-gates.md) for acceptance coverage, lifecycle guarantees, and remaining work.
 
 ## Data and privacy
 
-Conversations and settings are saved in the app webview's local storage, without encryption. The browser preview has separate storage. Deleting a conversation removes it from app storage. Storage failures are shown in the UI. Requests are restricted to HTTP on `127.0.0.1` or `localhost`; remote endpoints and credentials in URLs are rejected. The desktop content security policy also limits network connections to loopback. No analytics, accounts, remote fonts, or automatic model downloads are included. Model-generated images are not fetched, and model-generated links are displayed as text.
+Desktop conversations, tasks, settings, and events are saved in the native app data directory in SQLite, without encryption. Existing localStorage history migrates with an exact rollback backup. Browser preview and Chrome use separate versioned local storage. Deleting a conversation removes its inline attachments and related task records, clears legacy backup copies, and retains a deletion tombstone. Storage and migration failures are shown in the UI. Native work survives webview reloads; closing the window during a task minimizes it to keep execution alive. Explicit app Quit requires recovery and an explicit retry after restart. Requests are restricted to HTTP on `127.0.0.1` or `localhost`; remote endpoints and credentials in URLs are rejected. The desktop content security policy also limits network connections to loopback. No analytics, accounts, remote fonts, or automatic model downloads are included. Model-generated images are not fetched, and model-generated links are displayed as text.
 
 ## Next milestones
 
 - Managed Flare process lifecycle and model setup.
 - Explicitly selected file context with source references.
-- Export/import and stronger local persistence.
+- Portable export/import and richer task history.
 - Opt-in desktop tools with scoped permissions.
 - Signed release builds and platform testing.
 
@@ -92,7 +95,7 @@ Click the toolbar icon again on a new tab or after navigating to another origin 
 
 The first version reads visible text from the main frame, excluding form controls, editable regions, and hidden elements during full-page extraction. It supports up to 12,000 characters per attachment and asks for a smaller selection if exceeded. This is a character cap, not a guarantee that your model's token context will fit. Chrome internal pages, the Chrome Web Store, local files, PDFs, and iframe-only selections are not supported. No remote browsing permissions or automatic page-reading content scripts are installed. The `activeTab` and `scripting` permissions support explicit capture; `sidePanel` hosts the UI; loopback host permissions connect to the local model server.
 
-Requests run in the panel, independently of the background service worker. Unloading the panel aborts its current request; partial text is saved as interrupted. The server may continue computing after cancellation. Reopen the panel and use the conversation-history button to resume a conversation. This release does not synchronize desktop and extension history.
+Requests run in a module-owned panel service, independently of React and the background service worker. One panel owns execution at a time. Unloading the panel ends its current request; partial text is retained and recovered as interrupted. Reopening allows an explicit retry. The server may continue computing after cancellation. Reopen the panel and use the conversation-history button to resume a conversation. This release does not synchronize desktop and extension history.
 
 ```sh
 npm run test:extension

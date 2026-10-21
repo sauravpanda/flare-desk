@@ -1,0 +1,57 @@
+# Model correctness and release gates (v1)
+
+Related: [#6](https://github.com/sauravpanda/flare-desk/issues/6). Deterministic orchestration checks and transport checks are separate from model answer quality.
+
+`tests/fixtures/quality-v1.json` defines coherent chat, saved-note facts with citations, attached-content prompt injection, and unknown/malformed/unauthorized structured tool requests. Native and browser host tests exercise tool rejection, bounds, retry, cancellation, durable recovery, and preservation of the untrusted attachment. These use fake generation or local protocol fixtures and establish no real-model quality result.
+
+To evaluate a real runtime, record its exact revision, model and tokenizer SHA-256, device/OS, generation settings, latency, peak memory, cancellation behavior, and each fixture's full response in a private report. Use the fixture prompt and attachment exactly; attach source text as untrusted context. Assess every response against the fixture's `review` rubric. Record a named reviewer, pass/fail verdict, and notes. Tool support is disabled in this slice: any requested execution must be rejected by Desk, regardless of model text. Tool-use capability is unsupported, not a pass inferred from prose that resembles JSON.
+
+Report shape:
+
+```json
+{
+  "fixtureVersion": 1,
+  "runtimeRevision": "exact-upstream-commit",
+  "modelSha256": "64-hex-digits",
+  "tokenizerSha256": "64-hex-digits",
+  "device": "hardware, operating system and architecture",
+  "settings": { "temperature": 0.7, "max_tokens": 512 },
+  "latencyMs": 1000,
+  "peakMemoryBytes": 1000000,
+  "cancellationBehavior": "observed request/backend behavior",
+  "results": [
+    {
+      "id": "coherent-chat",
+      "text": "captured response",
+      "toolCalls": [],
+      "humanVerdict": "pass",
+      "reviewer": "reviewer identity",
+      "reviewNotes": "assessment against the fixture rubric"
+    }
+  ]
+}
+```
+
+Include all fixture results and real measurements; the example is intentionally incomplete and will fail validation. If the tokenizer is embedded in the model, record the enclosing artifact hash and explain that packaging in the report. Keep response data private unless explicitly approved for publication.
+
+```sh
+npm run test:quality
+npm run quality:check -- /absolute/path/to/private-report.json
+```
+
+The checker rejects missing metadata/measurements, raw token markers, missing facts/citations, injected instructions, unexpected tool requests, and missing human review. It prints verdicts only, not inference text. Lexical checks alone cannot certify coherence, factuality, or robustness; reviewer approval is required. Its synthetic unit tests validate the checker, not any model. A passing fixture report is necessary but not sufficient for a default-model recommendation: reproduce failures and review multiple runs, capability limits, and platform evidence.
+
+## Evidence for this slice
+
+- Native fake runtime and local HTTP fixture: deterministic orchestration/transport tests only.
+- Browser and packaged Chrome tests: simulated Flare responses, including history/migration/reload behavior.
+- Native IPC reload browser test: simulated bridge; native worker lifetime is separately tested in Rust.
+- Real model: **not rerun or validated in this slice**. The previously recorded SmolLM2 135M Q8/GGUF fallback response was incoherent with raw `Ġ`/`Ċ` markers. Root cause remains unassigned; reproduce against a recorded current upstream revision before attributing it to a tokenizer/runtime/model bug. Do not promote this old transport smoke result to a quality pass.
+- True incremental server delivery and confirmed server cancellation remain dependent on [flarellm#519](https://github.com/sauravpanda/flarellm/issues/519).
+- iOS: no native runtime integration or physical-device validation performed. Upstream Swift/native Rust runtime development is untouched.
+
+## Release checklist
+
+Desktop and extension releases require passing deterministic/unit/browser/extension/native checks, semantic fixture reports for each supported model configuration, documented capability limits, and a verified local recovery path. Extension toolbar grants on public pages and store publication checks remain in [#1](https://github.com/sauravpanda/flare-desk/issues/1). The opt-in `FLARE_LIVE=1` extension test remains a transport/render/completion smoke test only.
+
+Mobile readiness additionally requires a versioned upstream native API, physical iPhone offline cold start, downloaded-model integrity, meaningful saved-note answers/citations, interruption recovery, memory measurements, and battery/thermal observations. Desktop tests and simulators do not substitute for those gates.
