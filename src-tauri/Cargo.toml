@@ -10,3 +10,11 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rusqlite = { version = "0.32", features = ["bundled"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream"] }
+tokio = { version = "1", features = ["sync", "time", "rt", "macros", "net", "io-util"] }
+futures-util = "0.3"
+uuid = { version = "1", features = ["v4"] }
+fs2 = "0.4"

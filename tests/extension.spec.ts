@@ -202,8 +202,5 @@ test("live local model responds in the packaged extension", async () => {
   expect(
     (await panel.locator(".assistant .markdown").innerText()).trim().length,
   ).toBeGreaterThan(0);
-  console.log(
-    "Live Flare response:",
-    (await panel.locator(".assistant .markdown").innerText()).slice(0, 300),
-  );
+  // Transport only. Semantic release gates are recorded separately in docs/quality-gates.md.
 });

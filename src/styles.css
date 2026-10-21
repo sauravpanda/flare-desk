@@ -1018,3 +1018,14 @@ details code {
 .extension-shell .composer-toolbar .send {
   margin-left: auto;
 }
+
+.task-status {
+  padding: 4px 12px 10px;
+  color: var(--muted, #777);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.task-status button {
+  margin-left: 10px;
+  text-decoration: underline;
+}

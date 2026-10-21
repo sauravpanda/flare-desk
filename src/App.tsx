@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   ArrowUp,
   ArrowUpRight,
@@ -19,8 +19,10 @@ import {
   Zap,
 } from "lucide-react";
 import Markdown from "react-markdown";
-import { chat, getModels, normalizeEndpoint } from "./api";
-import { load, storageKey } from "./storage";
+import { getModels, normalizeEndpoint } from "./api";
+import { desk } from "./host/client";
+import { isActive } from "./host/contract";
+import { defaults } from "./types";
 import type { Conversation, Message, Settings, PageContext } from "./types";
 import { isExtension } from "./browser-context";
 import ContextAttachment from "./ContextAttachment";
@@ -48,43 +50,35 @@ const suggestions = [
       "Help me organize my day. Ask me what I need to get done, then help me prioritize.",
   },
 ];
-const initial = load();
 export default function App() {
-  const [conversations, setConversations] = useState<Conversation[]>(
-    initial.conversations,
-  );
-  const [settings, setSettings] = useState<Settings>(initial.settings);
+  const host = useSyncExternalStore(desk.subscribe, desk.getState);
+  const conversations = host.snapshot?.conversations ?? [];
+  const settings = host.snapshot?.settings ?? defaults;
+  const runningTask = host.snapshot?.tasks.find(isActive);
+  const busy = !!runningTask || !host.snapshot || !!host.error;
   const [activeId, setActiveId] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
   const [query, setQuery] = useState("");
-  const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [storageError, setStorageError] = useState("");
+  const storageError = host.error;
   const [status, setStatus] = useState<"checking" | "online" | "offline">(
     "checking",
   );
   const [showSettings, setShowSettings] = useState(false);
   const [context, setContext] = useState<PageContext | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
-  const controller = useRef<AbortController | null>(null);
   const textarea = useRef<HTMLTextAreaElement>(null);
   const bottom = useRef<HTMLDivElement>(null);
   const active = conversations.find((c) => c.id === activeId);
   const messages = active?.messages ?? [];
 
+  const activeTask = host.snapshot?.tasks
+    .filter((t) => t.conversationId === activeId)
+    .at(-1);
+  const taskError = activeTask?.error ?? "";
   useEffect(() => {
-    try {
-      localStorage.setItem(
-        storageKey,
-        JSON.stringify({ conversations, settings }),
-      );
-      setStorageError("");
-    } catch {
-      setStorageError(
-        "Your storage is full or unavailable. Recent changes cannot be saved.",
-      );
-    }
-  }, [conversations, settings]);
+    if (!activeId && runningTask) setActiveId(runningTask.conversationId);
+  }, [activeId, runningTask?.conversationId]);
   useEffect(() => {
     const abort = new AbortController();
     const timer = setTimeout(() => abort.abort(), 5000);
@@ -96,23 +90,15 @@ export default function App() {
       clearTimeout(timer);
       abort.abort();
     };
-  }, [settings]);
+  }, [settings.endpoint]);
   useEffect(() => {
     bottom.current?.scrollIntoView({ behavior: busy ? "instant" : "smooth" });
   }, [messages, busy]);
   useEffect(() => {
-    const abort = () => controller.current?.abort();
-    window.addEventListener("pagehide", abort);
-    return () => {
-      abort();
-      window.removeEventListener("pagehide", abort);
-    };
-  }, []);
-  useEffect(() => {
     const handler = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "n") {
         event.preventDefault();
-        if (!controller.current) {
+        if (!busy) {
           setActiveId(null);
           setContext(null);
           setDraft("");
@@ -123,7 +109,7 @@ export default function App() {
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, []);
+  }, [busy]);
 
   function newChat() {
     if (busy) return;
@@ -135,7 +121,7 @@ export default function App() {
     textarea.current?.focus();
   }
   async function send(retry = false) {
-    if (controller.current || (!retry && !draft.trim())) return;
+    if (busy || (!retry && !draft.trim())) return;
     const user: Message = {
       id: crypto.randomUUID(),
       role: "user",
@@ -148,67 +134,26 @@ export default function App() {
       ? messages.slice(0, lastUserIndex + 1)
       : [...messages, user];
     const id = activeId ?? crypto.randomUUID();
-    const assistant: Message = {
-      id: crypto.randomUUID(),
-      role: "assistant",
-      content: "",
-      interrupted: true,
-    };
     const next: Conversation = {
       id,
       title: active?.title ?? user.content.slice(0, 48),
       updatedAt: Date.now(),
-      messages: [...history, assistant],
+      messages: history,
     };
-    setConversations((prev) => [next, ...prev.filter((c) => c.id !== id)]);
-    setActiveId(id);
-    setContext(null);
-    setHistoryOpen(false);
-    setDraft("");
     setError("");
-    setBusy(true);
-    const abort = new AbortController();
-    controller.current = abort;
-    const timeout = setTimeout(() => abort.abort("timeout"), 180000);
-    const update = (fn: (m: Message) => Message) =>
-      setConversations((prev) =>
-        prev.map((c) =>
-          c.id === id
-            ? {
-                ...c,
-                messages: c.messages.map((m) =>
-                  m.id === assistant.id ? fn(m) : m,
-                ),
-              }
-            : c,
-        ),
-      );
     try {
-      await chat(settings, history, abort.signal, (text) =>
-        update((m) => ({ ...m, content: m.content + text })),
-      );
-      update((m) => ({ ...m, interrupted: false }));
-      setStatus("online");
+      await desk.submit({
+        idempotencyKey: crypto.randomUUID(),
+        conversation: next,
+        settings,
+        retryOf: retry ? (activeTask?.id ?? null) : null,
+      });
+      setActiveId(id);
+      setContext(null);
+      setHistoryOpen(false);
+      setDraft("");
     } catch (e) {
-      if (abort.signal.aborted) {
-        if (abort.signal.reason === "timeout")
-          setError(
-            "Flare took too long to respond. Check your server and retry.",
-          );
-      } else {
-        setError(
-          e instanceof TypeError
-            ? "Could not reach Flare. Start your local server and check the connection in Settings."
-            : e instanceof Error
-              ? e.message
-              : "Something went wrong. Please retry.",
-        );
-      }
-    } finally {
-      clearTimeout(timeout);
-      controller.current = null;
-      setBusy(false);
-      textarea.current?.focus();
+      setError(e instanceof Error ? e.message : String(e));
     }
   }
 
@@ -273,9 +218,9 @@ export default function App() {
                   aria-label={`Delete ${c.title}`}
                   disabled={busy}
                   onClick={() => {
-                    setConversations((prev) =>
-                      prev.filter((item) => item.id !== c.id),
-                    );
+                    void desk
+                      .deleteConversation(c.id)
+                      .catch((e) => setError(String(e)));
                     if (activeId === c.id) {
                       setActiveId(null);
                       setError("");
@@ -450,14 +395,38 @@ export default function App() {
               busy={busy}
             />
           )}
-          {(error || storageError) && (
+          {(error || taskError || storageError) && (
             <div role="alert" className="error-banner">
-              <span>{error || storageError}</span>
-              {error && (
+              <span>{error || taskError || storageError}</span>
+              {(error || taskError) && !activeTask?.needsReview && (
                 <button onClick={() => send(true)} disabled={busy}>
                   Retry
                 </button>
               )}
+            </div>
+          )}
+          {activeTask && (
+            <div className="task-status" aria-label="Task progress">
+              Task {activeTask.id.slice(0, 8)} · {activeTask.state} · Device{" "}
+              {activeTask.ownerDevice.slice(0, 8)} · Attempt{" "}
+              {activeTask.attempt}
+              {activeTask.cancellation ===
+                "client-disconnected-backend-unconfirmed" && (
+                <span>
+                  {" "}
+                  · Request closed; backend cancellation unconfirmed.
+                </span>
+              )}
+              {activeTask.needsReview && (
+                <span> · Action outcome unknown; review required.</span>
+              )}
+              {["interrupted", "cancelled"].includes(activeTask.state) &&
+                !taskError &&
+                !activeTask.needsReview && (
+                  <button disabled={busy} onClick={() => void send(true)}>
+                    Retry
+                  </button>
+                )}
             </div>
           )}
           <form
@@ -497,16 +466,21 @@ export default function App() {
                 <ChevronDown size={12} />
               </button>
               <span className="composer-hint">
-                {busy
+                {runningTask
                   ? "Generating on your device"
                   : "Shift + Enter for a new line"}
               </span>
-              {busy ? (
+              {runningTask ? (
                 <button
                   type="button"
                   className="send"
                   aria-label="Stop response"
-                  onClick={() => controller.current?.abort()}
+                  onClick={() => {
+                    if (runningTask)
+                      void desk
+                        .cancel(runningTask.id)
+                        .catch((e) => setError(String(e)));
+                  }}
                 >
                   <Square size={15} fill="currentColor" />
                 </button>
@@ -515,7 +489,7 @@ export default function App() {
                   type="submit"
                   className="send"
                   aria-label="Send message"
-                  disabled={!draft.trim()}
+                  disabled={busy || !draft.trim()}
                 >
                   <ArrowUp size={19} />
                 </button>
@@ -545,7 +519,7 @@ export default function App() {
           settings={settings}
           onClose={() => setShowSettings(false)}
           onSave={(value) => {
-            setSettings(value);
+            void desk.saveSettings(value).catch((e) => setError(String(e)));
             setShowSettings(false);
           }}
         />
