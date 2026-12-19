@@ -523,3 +523,74 @@ async fn checkpoint_failure_is_visible_and_recoverable_after_restart() {
         ""
     );
 }
+#[tokio::test]
+async fn host_interrupt_ends_like_recovery_and_allows_explicit_retry() {
+    for confirmed in [true, false] {
+        let db = Database::new();
+        let host = Host::new(
+            db.open(),
+            fake(
+                vec![
+                    GenerationEvent::Text("partial".into()),
+                    GenerationEvent::Text(" late".into()),
+                ],
+                150,
+                confirmed,
+            ),
+        )
+        .unwrap();
+        // No executing task: nothing to interrupt.
+        host.interrupt("backgrounded").unwrap();
+        let request = input();
+        let task = host.submit(request.clone()).unwrap();
+        tokio::time::sleep(Duration::from_millis(225)).await;
+        host.interrupt("backgrounded").unwrap();
+        let t = settled(&host, &task.id).await;
+        // Never "cancelled": the user did not ask to stop.
+        assert_eq!(t.state, Status::Interrupted);
+        assert_eq!(t.error.as_deref(), Some("backgrounded"));
+        let message = host.snapshot().unwrap().conversations[0]
+            .messages
+            .last()
+            .unwrap()
+            .clone();
+        assert!(message.interrupted);
+        assert_eq!(message.content, "partial");
+        // A later user cancellation is not mislabelled with the stale reason.
+        let retry = host
+            .submit(Submit {
+                idempotency_key: id(),
+                retry_of: Some(t.id.clone()),
+                ..request
+            })
+            .unwrap();
+        host.cancel(&retry.id).unwrap();
+        let r = settled(&host, &retry.id).await;
+        assert_eq!(r.attempt, 2);
+        assert_eq!(r.error, None);
+    }
+}
+#[tokio::test]
+async fn killed_after_interrupt_intent_recovers_as_interrupted() {
+    let db = Database::new();
+    let host = Host::new(
+        db.open(),
+        fake(vec![GenerationEvent::Text("partial".into())], 0, true),
+    )
+    .unwrap();
+    let t = host.submit(input()).unwrap();
+    settled(&host, &t.id).await;
+    // Simulate a process killed after committing cancellation intent but before
+    // the worker settled.
+    let mut store = host.store.lock().unwrap();
+    let mut t = store.task(&t.id).unwrap();
+    t.state = Status::Cancelling;
+    t.cancellation = "requested".into();
+    store.save(&mut t, None, "test-kill").unwrap();
+    drop(store);
+    drop(host);
+    let host = Host::new(db.open(), fake(vec![], 0, true)).unwrap();
+    let recovered = &host.snapshot().unwrap().tasks[0];
+    assert_eq!(recovered.state, Status::Interrupted);
+    assert_eq!(recovered.cancellation, "unknown-after-restart");
+}

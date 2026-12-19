@@ -1,0 +1,470 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		02CB1FFABDD8091710AA3B29 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A1FE71BD04522E70F8EED7F6 /* Assets.xcassets */; };
+		343F29C50D46C2F2FDBF305C /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 6F800C4174709EA6E9756754 /* LaunchScreen.storyboard */; };
+		4EA2259DB623397E9934BCBA /* libapp.a in Frameworks */ = {isa = PBXBuildFile; fileRef = 87E7C6223EBF9A58EABB5FAE /* libapp.a */; };
+		79C33B8D27AA33264E32C61C /* UIKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 55DFF24C1E6CFEAECDA62F4A /* UIKit.framework */; };
+		7EA8D989816D127B3E232B5F /* WebKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = ACAF329C33D7D75FE8E857EA /* WebKit.framework */; };
+		A6C99C83DC7AA44B09E6F9E0 /* MetalKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 1F7AD2FDC23C0940E42AA782 /* MetalKit.framework */; };
+		B12069AA13FCD0B78BB767DA /* CoreGraphics.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 014756E817F7566DB13A9E63 /* CoreGraphics.framework */; };
+		C2090B71922A4500D191900C /* assets in Resources */ = {isa = PBXBuildFile; fileRef = F6C1DB3A0C97F0D39342F7F5 /* assets */; };
+		CD03EDC7553DA5F6219C1E39 /* main.mm in Sources */ = {isa = PBXBuildFile; fileRef = C58D4F30D0C00463EC54F855 /* main.mm */; };
+		DF8771513A0630986B596892 /* Metal.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 98554F8541D29836052AAEBE /* Metal.framework */; };
+		E003BC6D6B5BF0F2DDEA208F /* QuartzCore.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 21C04F5BD12D91687CFA3474 /* QuartzCore.framework */; };
+		FABE912D6B7E135C3D2CB7EB /* Security.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 03FECE5749657E71EC2374EE /* Security.framework */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		014756E817F7566DB13A9E63 /* CoreGraphics.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CoreGraphics.framework; path = System/Library/Frameworks/CoreGraphics.framework; sourceTree = SDKROOT; };
+		03FECE5749657E71EC2374EE /* Security.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Security.framework; path = System/Library/Frameworks/Security.framework; sourceTree = SDKROOT; };
+		1F7AD2FDC23C0940E42AA782 /* MetalKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = MetalKit.framework; path = System/Library/Frameworks/MetalKit.framework; sourceTree = SDKROOT; };
+		21C04F5BD12D91687CFA3474 /* QuartzCore.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = QuartzCore.framework; path = System/Library/Frameworks/QuartzCore.framework; sourceTree = SDKROOT; };
+		236278C245030D9C08B388D7 /* flare-desk_iOS.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = "flare-desk_iOS.entitlements"; sourceTree = "<group>"; };
+		3B3017B69D76BA7EA39F22E6 /* contract.rs */ = {isa = PBXFileReference; path = contract.rs; sourceTree = "<group>"; };
+		48378E901014D1DF345FDB87 /* lib.rs */ = {isa = PBXFileReference; path = lib.rs; sourceTree = "<group>"; };
+		48FED2AEA51B6E0500457D7A /* flare-desk_iOS.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = "flare-desk_iOS.app"; sourceTree = BUILT_PRODUCTS_DIR; };
+		55DFF24C1E6CFEAECDA62F4A /* UIKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = UIKit.framework; path = System/Library/Frameworks/UIKit.framework; sourceTree = SDKROOT; };
+		62D444EB6B7768071FB559EC /* bindings.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = bindings.h; sourceTree = "<group>"; };
+		6F800C4174709EA6E9756754 /* LaunchScreen.storyboard */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; path = LaunchScreen.storyboard; sourceTree = "<group>"; };
+		7BCE02CBB79A34BDAB2C0539 /* main.rs */ = {isa = PBXFileReference; path = main.rs; sourceTree = "<group>"; };
+		87E7C6223EBF9A58EABB5FAE /* libapp.a */ = {isa = PBXFileReference; lastKnownFileType = archive.ar; path = libapp.a; sourceTree = "<group>"; };
+		98554F8541D29836052AAEBE /* Metal.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Metal.framework; path = System/Library/Frameworks/Metal.framework; sourceTree = SDKROOT; };
+		A1FE71BD04522E70F8EED7F6 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		ACAF329C33D7D75FE8E857EA /* WebKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = WebKit.framework; path = System/Library/Frameworks/WebKit.framework; sourceTree = SDKROOT; };
+		BBB1425CF4F5CD05FA3365C6 /* store.rs */ = {isa = PBXFileReference; path = store.rs; sourceTree = "<group>"; };
+		BCD4C250DFC53D3CED94BD02 /* runtime.rs */ = {isa = PBXFileReference; path = runtime.rs; sourceTree = "<group>"; };
+		C58D4F30D0C00463EC54F855 /* main.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = main.mm; sourceTree = "<group>"; };
+		D8E0ADCCAFF02E95CAAA3EAE /* host_tests.rs */ = {isa = PBXFileReference; path = host_tests.rs; sourceTree = "<group>"; };
+		E221DEA059E4B29B95F5DE93 /* host.rs */ = {isa = PBXFileReference; path = host.rs; sourceTree = "<group>"; };
+		F490CCFA5BBC810121CED82A /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		F6C1DB3A0C97F0D39342F7F5 /* assets */ = {isa = PBXFileReference; lastKnownFileType = folder; path = assets; sourceTree = SOURCE_ROOT; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		26B561AA5DB419987F8A8115 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				4EA2259DB623397E9934BCBA /* libapp.a in Frameworks */,
+				B12069AA13FCD0B78BB767DA /* CoreGraphics.framework in Frameworks */,
+				DF8771513A0630986B596892 /* Metal.framework in Frameworks */,
+				A6C99C83DC7AA44B09E6F9E0 /* MetalKit.framework in Frameworks */,
+				E003BC6D6B5BF0F2DDEA208F /* QuartzCore.framework in Frameworks */,
+				FABE912D6B7E135C3D2CB7EB /* Security.framework in Frameworks */,
+				79C33B8D27AA33264E32C61C /* UIKit.framework in Frameworks */,
+				7EA8D989816D127B3E232B5F /* WebKit.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		1382F450DC171D1FC78D56CF = {
+			isa = PBXGroup;
+			children = (
+				F6C1DB3A0C97F0D39342F7F5 /* assets */,
+				A1FE71BD04522E70F8EED7F6 /* Assets.xcassets */,
+				6F800C4174709EA6E9756754 /* LaunchScreen.storyboard */,
+				9C540778DE440650972ABAF8 /* Externals */,
+				9B4CE17835F30C9348A25D5D /* flare-desk_iOS */,
+				2AD7D651F112F894DCF3E90B /* Sources */,
+				5B2F1F6C1D4F75E0F4AD3347 /* src */,
+				224AAEB37AA85738316C6B6A /* Frameworks */,
+				A7B51154395B8F1672B76147 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		224AAEB37AA85738316C6B6A /* Frameworks */ = {
+			isa = PBXGroup;
+			children = (
+				014756E817F7566DB13A9E63 /* CoreGraphics.framework */,
+				87E7C6223EBF9A58EABB5FAE /* libapp.a */,
+				98554F8541D29836052AAEBE /* Metal.framework */,
+				1F7AD2FDC23C0940E42AA782 /* MetalKit.framework */,
+				21C04F5BD12D91687CFA3474 /* QuartzCore.framework */,
+				03FECE5749657E71EC2374EE /* Security.framework */,
+				55DFF24C1E6CFEAECDA62F4A /* UIKit.framework */,
+				ACAF329C33D7D75FE8E857EA /* WebKit.framework */,
+			);
+			name = Frameworks;
+			sourceTree = "<group>";
+		};
+		2AD7D651F112F894DCF3E90B /* Sources */ = {
+			isa = PBXGroup;
+			children = (
+				37145119EECA38AA89B86C87 /* flare-desk */,
+			);
+			path = Sources;
+			sourceTree = "<group>";
+		};
+		37145119EECA38AA89B86C87 /* flare-desk */ = {
+			isa = PBXGroup;
+			children = (
+				C58D4F30D0C00463EC54F855 /* main.mm */,
+				4FDEAE7AA9439F5500C0E0C6 /* bindings */,
+			);
+			path = "flare-desk";
+			sourceTree = "<group>";
+		};
+		4FDEAE7AA9439F5500C0E0C6 /* bindings */ = {
+			isa = PBXGroup;
+			children = (
+				62D444EB6B7768071FB559EC /* bindings.h */,
+			);
+			path = bindings;
+			sourceTree = "<group>";
+		};
+		5B2F1F6C1D4F75E0F4AD3347 /* src */ = {
+			isa = PBXGroup;
+			children = (
+				3B3017B69D76BA7EA39F22E6 /* contract.rs */,
+				D8E0ADCCAFF02E95CAAA3EAE /* host_tests.rs */,
+				E221DEA059E4B29B95F5DE93 /* host.rs */,
+				48378E901014D1DF345FDB87 /* lib.rs */,
+				7BCE02CBB79A34BDAB2C0539 /* main.rs */,
+				BCD4C250DFC53D3CED94BD02 /* runtime.rs */,
+				BBB1425CF4F5CD05FA3365C6 /* store.rs */,
+			);
+			name = src;
+			path = ../../src;
+			sourceTree = "<group>";
+		};
+		9B4CE17835F30C9348A25D5D /* flare-desk_iOS */ = {
+			isa = PBXGroup;
+			children = (
+				236278C245030D9C08B388D7 /* flare-desk_iOS.entitlements */,
+				F490CCFA5BBC810121CED82A /* Info.plist */,
+			);
+			path = "flare-desk_iOS";
+			sourceTree = "<group>";
+		};
+		9C540778DE440650972ABAF8 /* Externals */ = {
+			isa = PBXGroup;
+			children = (
+			);
+			path = Externals;
+			sourceTree = "<group>";
+		};
+		A7B51154395B8F1672B76147 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				48FED2AEA51B6E0500457D7A /* flare-desk_iOS.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		947119CC043821F8A7F2B662 /* flare-desk_iOS */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 9294CA0FB3366D1C27B0D9DB /* Build configuration list for PBXNativeTarget "flare-desk_iOS" */;
+			buildPhases = (
+				F6E8CFA73C6D184F8FDB3EB3 /* Build Rust Code */,
+				8A7FF0B12300F68F29C090F4 /* Sources */,
+				B1C8E8E166776BFD381AF395 /* Resources */,
+				26B561AA5DB419987F8A8115 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = "flare-desk_iOS";
+			packageProductDependencies = (
+			);
+			productName = "flare-desk_iOS";
+			productReference = 48FED2AEA51B6E0500457D7A /* flare-desk_iOS.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		17BBD16159D1491F3E07E2CE /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1430;
+				TargetAttributes = {
+				};
+			};
+			buildConfigurationList = 8C57330FB0E9A92E26DE9860 /* Build configuration list for PBXProject "flare-desk" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = 1382F450DC171D1FC78D56CF;
+			minimizedProjectReferenceProxies = 1;
+			preferredProjectObjectVersion = 77;
+			productRefGroup = A7B51154395B8F1672B76147 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				947119CC043821F8A7F2B662 /* flare-desk_iOS */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		B1C8E8E166776BFD381AF395 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				02CB1FFABDD8091710AA3B29 /* Assets.xcassets in Resources */,
+				343F29C50D46C2F2FDBF305C /* LaunchScreen.storyboard in Resources */,
+				C2090B71922A4500D191900C /* assets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		F6E8CFA73C6D184F8FDB3EB3 /* Build Rust Code */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Build Rust Code";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+				"$(SRCROOT)/Externals/x86_64/${CONFIGURATION}/libapp.a",
+				"$(SRCROOT)/Externals/arm64/${CONFIGURATION}/libapp.a",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "npm run -- tauri ios xcode-script -v --platform \"${PLATFORM_DISPLAY_NAME:?}\" --sdk-root \"${SDKROOT:?}\" --framework-search-paths \"${FRAMEWORK_SEARCH_PATHS:?}\" --header-search-paths \"${HEADER_SEARCH_PATHS:?}\" --gcc-preprocessor-definitions \"${GCC_PREPROCESSOR_DEFINITIONS:-}\" --configuration \"${CONFIGURATION:?}\" ${FORCE_COLOR} ${ARCHS:?}\n";
+		};
+/* End PBXShellScriptBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		8A7FF0B12300F68F29C090F4 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				CD03EDC7553DA5F6219C1E39 /* main.mm in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		1FA1D21B38C16F3471C944B0 /* debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+			};
+			name = debug;
+		};
+		4D919AEE9F1DFE14FE0A77DB /* debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES = YES;
+				ARCHS = (
+					arm64,
+				);
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = "flare-desk_iOS/flare-desk_iOS.entitlements";
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				ENABLE_BITCODE = NO;
+				"EXCLUDED_ARCHS[sdk=iphoneos*]" = x86_64;
+				FRAMEWORK_SEARCH_PATHS = (
+					"$(inherited)",
+					"\".\"",
+				);
+				INFOPLIST_FILE = "flare-desk_iOS/Info.plist";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				"LIBRARY_SEARCH_PATHS[arch=arm64]" = "$(inherited) $(PROJECT_DIR)/Externals/arm64/$(CONFIGURATION) $(SDKROOT)/usr/lib/swift $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/$(PLATFORM_NAME) $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift-5.0/$(PLATFORM_NAME)";
+				"LIBRARY_SEARCH_PATHS[arch=x86_64]" = "$(inherited) $(PROJECT_DIR)/Externals/x86_64/$(CONFIGURATION) $(SDKROOT)/usr/lib/swift $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/$(PLATFORM_NAME) $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift-5.0/$(PLATFORM_NAME)";
+				PRODUCT_BUNDLE_IDENTIFIER = com.flarellm.desk;
+				PRODUCT_NAME = "Flare Desk";
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				VALID_ARCHS = arm64;
+			};
+			name = debug;
+		};
+		7CEE3B7643664A56C4A56CC0 /* release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+			};
+			name = release;
+		};
+		7EFD8D7DB64104D5EBF06DA4 /* release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES = YES;
+				ARCHS = (
+					arm64,
+				);
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = "flare-desk_iOS/flare-desk_iOS.entitlements";
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				ENABLE_BITCODE = NO;
+				"EXCLUDED_ARCHS[sdk=iphoneos*]" = x86_64;
+				FRAMEWORK_SEARCH_PATHS = (
+					"$(inherited)",
+					"\".\"",
+				);
+				INFOPLIST_FILE = "flare-desk_iOS/Info.plist";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				"LIBRARY_SEARCH_PATHS[arch=arm64]" = "$(inherited) $(PROJECT_DIR)/Externals/arm64/$(CONFIGURATION) $(SDKROOT)/usr/lib/swift $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/$(PLATFORM_NAME) $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift-5.0/$(PLATFORM_NAME)";
+				"LIBRARY_SEARCH_PATHS[arch=x86_64]" = "$(inherited) $(PROJECT_DIR)/Externals/x86_64/$(CONFIGURATION) $(SDKROOT)/usr/lib/swift $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/$(PLATFORM_NAME) $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift-5.0/$(PLATFORM_NAME)";
+				PRODUCT_BUNDLE_IDENTIFIER = com.flarellm.desk;
+				PRODUCT_NAME = "Flare Desk";
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				VALID_ARCHS = arm64;
+			};
+			name = release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		8C57330FB0E9A92E26DE9860 /* Build configuration list for PBXProject "flare-desk" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				1FA1D21B38C16F3471C944B0 /* debug */,
+				7CEE3B7643664A56C4A56CC0 /* release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = debug;
+		};
+		9294CA0FB3366D1C27B0D9DB /* Build configuration list for PBXNativeTarget "flare-desk_iOS" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				4D919AEE9F1DFE14FE0A77DB /* debug */,
+				7EFD8D7DB64104D5EBF06DA4 /* release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = debug;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = 17BBD16159D1491F3E07E2CE /* Project object */;
+}

@@ -26,6 +26,7 @@ import { defaults } from "./types";
 import type { Conversation, Message, Settings, PageContext } from "./types";
 import { isExtension } from "./browser-context";
 import ContextAttachment from "./ContextAttachment";
+import { phoneQuery, useKeyboardInset, useMediaQuery } from "./phone";
 
 const suggestions = [
   {
@@ -67,6 +68,13 @@ export default function App() {
   const [showSettings, setShowSettings] = useState(false);
   const [context, setContext] = useState<PageContext | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const isPhone = useMediaQuery(phoneQuery) && !isExtension;
+  // The side panel and phones share the header nav; only phones get a modal drawer.
+  const compact = isExtension || isPhone;
+  const drawerOpen = isPhone && historyOpen;
+  useKeyboardInset(isPhone);
+  const historyToggle = useRef<HTMLButtonElement>(null);
+  const drawer = useRef<HTMLElement>(null);
   const textarea = useRef<HTMLTextAreaElement>(null);
   const bottom = useRef<HTMLDivElement>(null);
   const active = conversations.find((c) => c.id === activeId);
@@ -110,6 +118,33 @@ export default function App() {
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
   }, [busy]);
+  useEffect(() => {
+    if (!isPhone) {
+      setHistoryOpen(false);
+      return;
+    }
+    if (!drawerOpen) return;
+    // Modal drawer: move focus in, close on Escape, and return focus on close.
+    const toggle = historyToggle.current;
+    drawer.current?.focus();
+    const handler = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setHistoryOpen(false);
+    };
+    window.addEventListener("keydown", handler);
+    return () => {
+      window.removeEventListener("keydown", handler);
+      // focusVisible (where supported) avoids a focus ring after a tap.
+      if (toggle?.isConnected)
+        toggle.focus({
+          preventScroll: true,
+          focusVisible: false,
+        } as FocusOptions);
+    };
+  }, [isPhone, drawerOpen]);
+  function openSettings() {
+    setHistoryOpen(false);
+    setShowSettings(true);
+  }
 
   function newChat() {
     if (busy) return;
@@ -159,9 +194,36 @@ export default function App() {
 
   return (
     <div
-      className={`app-shell ${isExtension ? "extension-shell" : ""} ${historyOpen ? "history-open" : ""}`}
+      className={`app-shell ${isExtension ? "extension-shell" : ""} ${isPhone ? "phone-shell" : ""} ${historyOpen ? "history-open" : ""}`}
     >
-      <aside className="sidebar">
+      {drawerOpen && (
+        <div
+          className="drawer-scrim"
+          aria-hidden="true"
+          onClick={() => setHistoryOpen(false)}
+        />
+      )}
+      <aside
+        id="conversation-drawer"
+        ref={drawer}
+        className="sidebar"
+        inert={isPhone && !historyOpen}
+        {...(isPhone && {
+          role: "dialog",
+          "aria-modal": drawerOpen,
+          "aria-label": "Conversations",
+          tabIndex: -1,
+        })}
+      >
+        {isPhone && (
+          <button
+            className="drawer-close"
+            aria-label="Close conversations"
+            onClick={() => setHistoryOpen(false)}
+          >
+            <X size={20} />
+          </button>
+        )}
         <a
           className="brand"
           href="#"
@@ -257,20 +319,22 @@ export default function App() {
           </div>
           <button
             className="settings-button"
-            onClick={() => setShowSettings(true)}
+            onClick={openSettings}
             disabled={busy}
           >
             <Settings2 size={17} /> Settings <span>v0.1</span>
           </button>
         </div>
       </aside>
-      <main>
+      <main inert={drawerOpen}>
         <header>
-          {isExtension && (
+          {compact && (
             <div className="extension-nav">
               <button
+                ref={historyToggle}
                 aria-label="Toggle conversation history"
                 aria-expanded={historyOpen}
+                aria-controls="conversation-drawer"
                 onClick={() => setHistoryOpen(!historyOpen)}
               >
                 <MessageSquare size={16} />
@@ -285,7 +349,7 @@ export default function App() {
               </button>
               <button
                 aria-label="Settings"
-                onClick={() => setShowSettings(true)}
+                onClick={openSettings}
                 disabled={busy}
               >
                 <Settings2 size={16} />
@@ -315,7 +379,9 @@ export default function App() {
                 <br />
                 {isExtension
                   ? "Your own AI, alongside the web."
-                  : "Your own AI, right here on your desktop."}
+                  : isPhone
+                    ? "Your own AI, right here on your phone."
+                    : "Your own AI, right here on your desktop."}
               </p>
               <div className="suggestions">
                 {suggestions.map(({ icon: Icon, label, detail, prompt }) => (

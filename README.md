@@ -72,6 +72,17 @@ Desktop conversations, tasks, settings, and events are saved in the native app d
 - Opt-in desktop tools with scoped permissions.
 - Signed release builds and platform testing.
 
+## iOS (experimental)
+
+The same app runs as an iOS app shell (Xcode project in `src-tauri/gen/apple`). It still uses the HTTP runtime, so it needs a Flare server on loopback: in the iOS Simulator, `127.0.0.1:8080` is the Mac running the simulator. On-device inference is not wired in yet, so a physical iPhone has nothing to connect to.
+
+```sh
+npm run tauri ios build -- --debug --target aarch64-sim   # Simulator .app in src-tauri/gen/apple/build/arm64-sim
+npm run tauri ios dev                                      # Live-reload in a simulator
+```
+
+Phones (≤600px wide) get a drawer for conversations, 44pt touch targets, safe-area padding, and a composer that stays above the keyboard. iOS suspends or kills apps in the background, so leaving the foreground interrupts a running response (partial text is kept; retry is explicit), and a killed app is recovered as interrupted on the next launch.
+
 ## License
 
 MIT. See [LICENSE](LICENSE).
