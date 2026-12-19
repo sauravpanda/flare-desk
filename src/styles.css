@@ -1029,3 +1029,293 @@ details code {
   margin-left: 10px;
   text-decoration: underline;
 }
+
+/* Phones (≤600px, never the Chrome panel): the sidebar becomes a modal drawer,
+   touch targets are at least 44px, safe-area insets are respected, and the
+   shell shrinks above the on-screen keyboard (see useKeyboardInset). Inputs use
+   16px text so iOS does not zoom when they are focused. */
+.drawer-scrim,
+.drawer-close {
+  display: none;
+}
+.phone-shell {
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+  position: relative;
+  min-height: 0;
+  height: calc(100dvh - var(--keyboard-inset, 0px));
+  overflow: hidden;
+}
+.phone-shell .sidebar {
+  position: fixed;
+  inset: 0 auto 0 0;
+  z-index: 20;
+  width: min(320px, 86vw);
+  padding: calc(var(--safe-top) + 12px) 16px calc(var(--safe-bottom) + 12px)
+    calc(var(--safe-left) + 16px);
+  border-right: 1px solid #e1e4d9;
+  box-shadow: 0 0 40px #28321c26;
+  transform: translateX(-105%);
+  visibility: hidden;
+  transition:
+    transform 0.22s ease,
+    visibility 0s linear 0.22s;
+}
+.phone-shell.history-open .sidebar {
+  transform: none;
+  visibility: visible;
+  transition: transform 0.22s ease;
+}
+.phone-shell .drawer-scrim {
+  display: block;
+  position: fixed;
+  inset: 0;
+  z-index: 19;
+  background: #313c2855;
+}
+.phone-shell .sidebar:focus {
+  outline: none;
+}
+.phone-shell .drawer-close {
+  display: grid;
+  place-items: center;
+  position: absolute;
+  top: calc(var(--safe-top) + 8px);
+  right: 6px;
+  width: 44px;
+  height: 44px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: #8a977d;
+}
+.phone-shell .brand {
+  font-size: 22px;
+  gap: 5px;
+  min-height: 44px;
+  margin: -2px 40px 18px 0;
+  padding: 0 10px;
+}
+.phone-shell .search,
+.phone-shell .section-label,
+.phone-shell .local-note {
+  display: flex;
+}
+.phone-shell .brand-desk {
+  display: inline;
+}
+.phone-shell .alpha {
+  display: block;
+  font-size: 8px;
+}
+.phone-shell .conversations {
+  display: block;
+  margin: 0 -4px;
+}
+.phone-shell .new-chat,
+.phone-shell .settings-button {
+  min-height: 44px;
+  font-size: 14px;
+  gap: 10px;
+  padding: 0 12px;
+}
+.phone-shell .new-chat kbd,
+.phone-shell .settings-button span {
+  display: none;
+}
+.phone-shell .settings-button {
+  margin-top: 8px;
+}
+.phone-shell .search {
+  margin: 12px 0 18px;
+  padding: 0 10px;
+  min-height: 44px;
+  border-radius: 7px;
+}
+.phone-shell .search input {
+  font-size: 16px;
+  min-height: 44px;
+}
+.phone-shell .conversation > button:first-child {
+  min-height: 44px;
+  font-size: 14px;
+}
+.phone-shell .delete-chat {
+  opacity: 0.6;
+  width: 44px;
+  min-height: 44px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+}
+.phone-shell .local-note {
+  font-size: 11px;
+}
+.phone-shell header {
+  height: auto;
+  min-height: calc(56px + var(--safe-top));
+  padding: var(--safe-top) calc(var(--safe-right) + 6px) 0
+    calc(var(--safe-left) + 6px);
+}
+.phone-shell header > .workspace-name,
+.phone-shell header > .local-badge {
+  display: none;
+}
+.phone-shell .extension-nav {
+  gap: 2px;
+}
+.phone-shell .extension-nav strong {
+  font-size: 16px;
+  padding-left: 4px;
+}
+.phone-shell .extension-nav button {
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  place-items: center;
+  display: grid;
+  border-radius: 8px;
+}
+.phone-shell .main-content {
+  overscroll-behavior: contain;
+}
+.phone-shell .welcome {
+  padding: 32px calc(var(--safe-right) + 20px) 16px
+    calc(var(--safe-left) + 20px);
+}
+.phone-shell .welcome h1 {
+  font-size: 32px;
+}
+.phone-shell .welcome > p {
+  font-size: 14px;
+}
+.phone-shell .suggestions button {
+  min-height: 56px;
+}
+.phone-shell .suggestions strong {
+  font-size: 13px;
+}
+.phone-shell .suggestions button > span {
+  font-size: 12px;
+}
+.phone-shell .messages {
+  padding: 20px calc(var(--safe-right) + 16px) 20px
+    calc(var(--safe-left) + 16px);
+}
+.phone-shell .message {
+  gap: 10px;
+}
+.phone-shell .composer-area {
+  padding: 8px calc(var(--safe-right) + 12px)
+    max(10px, calc(var(--safe-bottom) - var(--keyboard-inset, 0px)))
+    calc(var(--safe-left) + 12px);
+}
+.phone-shell .composer {
+  padding: 12px 12px 8px;
+}
+.phone-shell .composer textarea {
+  font-size: 16px;
+  max-height: 30dvh;
+}
+.phone-shell .composer-toolbar {
+  margin-top: 6px;
+}
+.phone-shell .model-select {
+  min-height: 44px;
+  font-size: 12px;
+  padding: 0 10px;
+  max-width: none;
+  min-width: 0;
+}
+.phone-shell .send {
+  width: 44px;
+  height: 44px;
+  margin-left: auto;
+  border-radius: 10px;
+}
+.phone-shell footer {
+  margin-top: 4px;
+  font-size: 11px;
+}
+.phone-shell footer button {
+  min-height: 44px;
+  font-size: 11px;
+  padding: 0 4px;
+}
+.phone-shell .error-banner button,
+.phone-shell .task-status button {
+  min-height: 44px;
+  padding: 0 8px;
+}
+.phone-shell dialog {
+  width: 100vw;
+  max-width: none;
+  height: calc(100dvh - var(--keyboard-inset, 0px));
+  max-height: none;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  padding: calc(var(--safe-top) + 12px) calc(var(--safe-right) + 20px)
+    calc(var(--safe-bottom) + 16px) calc(var(--safe-left) + 20px);
+  overscroll-behavior: contain;
+}
+.phone-shell .dialog-heading h2 {
+  font-size: 26px;
+}
+.phone-shell .icon-button {
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  margin: -4px -10px 0 0;
+  border-radius: 8px;
+}
+.phone-shell .dialog-intro,
+.phone-shell dialog label,
+.phone-shell details {
+  font-size: 14px;
+}
+.phone-shell dialog input,
+.phone-shell dialog textarea {
+  font-size: 16px;
+  min-height: 44px;
+}
+.phone-shell .connection-test {
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+.phone-shell .connection-test button {
+  min-height: 44px;
+  padding: 0 14px;
+  font-size: 13px;
+}
+.phone-shell details summary {
+  padding: 12px 0;
+}
+.phone-shell details code {
+  font-size: 12px;
+}
+.phone-shell .dialog-footer {
+  position: sticky;
+  bottom: calc(-16px - var(--safe-bottom));
+  background: #fafbf7;
+  padding-bottom: 4px;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.phone-shell .dialog-footer > span {
+  font-size: 12px;
+}
+.phone-shell .primary {
+  min-height: 44px;
+  padding: 0 16px;
+  font-size: 14px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .phone-shell .sidebar,
+  .phone-shell.history-open .sidebar {
+    transition: none;
+  }
+}

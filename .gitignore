@@ -1,7 +1,8 @@
 node_modules/
 dist/
 src-tauri/target/
-src-tauri/gen/
+# Generated schemas are rebuilt by tauri-build; the iOS Xcode project is tracked.
+src-tauri/gen/schemas/
 *.tsbuildinfo
 .DS_Store
 playwright-report/

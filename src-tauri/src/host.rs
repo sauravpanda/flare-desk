@@ -11,6 +11,9 @@ pub struct Host {
     runtime: Arc<dyn Runtime>,
     cancel: Mutex<Option<(String, watch::Sender<bool>)>>,
     fault: Mutex<Option<String>>,
+    // Set when the host, not the user, stops work (e.g. a mobile app leaving the
+    // foreground). The task then ends interrupted with this explanation.
+    interrupt_reason: Mutex<Option<String>>,
 }
 impl Host {
     pub fn new(mut store: Store, runtime: Arc<dyn Runtime>) -> Result<Arc<Self>, String> {
@@ -20,6 +23,7 @@ impl Host {
             runtime,
             cancel: Mutex::new(None),
             fault: Mutex::new(None),
+            interrupt_reason: Mutex::new(None),
         }))
     }
     pub fn snapshot(&self) -> Result<Snapshot, String> {
@@ -131,6 +135,7 @@ impl Host {
         store.save(&mut task, Some(&conversation), "submitted")?;
         let (tx, rx) = watch::channel(false);
         *cancel = Some((task.id.clone(), tx));
+        *self.interrupt_reason.lock().unwrap() = None;
         let host = self.clone();
         let output = task.clone();
         // Worker is owned by the native host, not a webview promise/subscription.
@@ -160,6 +165,24 @@ impl Host {
             }
         }
         Ok(())
+    }
+    /// Stops the executing task without the user asking, e.g. when a mobile OS
+    /// is about to suspend the app. Cancellation intent commits synchronously, so
+    /// if the process is then killed, restart recovery still marks the task
+    /// interrupted. Either way the partial output is kept and retry is explicit.
+    #[cfg_attr(desktop, allow(dead_code))] // Desktop keeps working when closed.
+    pub fn interrupt(&self, reason: &str) -> Result<(), String> {
+        let executing = self
+            .cancel
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|(id, _)| id.clone());
+        let Some(task_id) = executing else {
+            return Ok(());
+        };
+        *self.interrupt_reason.lock().unwrap() = Some(reason.into());
+        self.cancel(&task_id)
     }
     fn persist(
         &self,
@@ -209,11 +232,13 @@ impl Host {
                     "client-disconnected-backend-unconfirmed"
                 }
                 .into();
-                task.error = None;
+                let reason = self.interrupt_reason.lock().unwrap().take();
+                let interrupted = reason.is_some();
+                task.error = reason;
                 self.persist(
                     &mut task,
                     &c,
-                    Some(if confirmed {
+                    Some(if confirmed && !interrupted {
                         Status::Cancelled
                     } else {
                         Status::Interrupted

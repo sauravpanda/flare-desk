@@ -792,6 +792,7 @@ version = "0.1.0"
 dependencies = [
  "fs2",
  "futures-util",
+ "objc2",
  "reqwest 0.12.28",
  "rusqlite",
  "serde",

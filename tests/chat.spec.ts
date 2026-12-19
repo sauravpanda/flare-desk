@@ -273,3 +273,123 @@ test("a second panel cannot recover the first panel's live task", async ({
   ).toBeEnabled();
   await second.close();
 });
+
+test.describe("phone layout", () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
+
+  test("conversation drawer opens, traps the page, and closes", async ({
+    page,
+  }) => {
+    await page.route("**/v1/chat/completions", (route) =>
+      route.fulfill({
+        contentType: "text/event-stream",
+        body: 'data: {"choices":[{"delta":{"content":"Hi from your phone."}}]}\n\ndata: [DONE]\n\n',
+      }),
+    );
+    await page.goto("/");
+    const toggle = page.getByRole("button", {
+      name: "Toggle conversation history",
+    });
+    const drawer = page.getByRole("dialog", { name: "Conversations" });
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    // Closed drawer is off-screen and out of the accessibility tree.
+    await expect(drawer).toBeHidden();
+    await page.getByRole("textbox", { name: "Message Flare" }).fill("Hello");
+    await page.getByRole("button", { name: "Send message" }).click();
+    await expect(page.getByText("Hi from your phone.")).toBeVisible();
+
+    await toggle.click();
+    await expect(drawer).toBeVisible();
+    await expect(drawer).toBeInViewport({ ratio: 1 });
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+    // The page behind the drawer is inert while it is open.
+    await expect(page.locator("main")).toHaveAttribute("inert");
+    await page.keyboard.press("Escape");
+    await expect(drawer).toBeHidden();
+    await expect(page.locator("main")).not.toHaveAttribute("inert");
+    await expect(toggle).toBeFocused();
+
+    await toggle.click();
+    await drawer.getByRole("button", { name: "New conversation" }).click();
+    await expect(drawer).toBeHidden();
+    await expect(
+      page.getByRole("heading", { name: "What’s on your mind?" }),
+    ).toBeVisible();
+
+    await toggle.click();
+    await drawer.getByRole("button", { name: "Hello", exact: true }).click();
+    await expect(drawer).toBeHidden();
+    await expect(page.getByText("Hi from your phone.")).toBeVisible();
+
+    await toggle.click();
+    await drawer.getByRole("button", { name: "Close conversations" }).click();
+    await expect(drawer).toBeHidden();
+
+    await toggle.click();
+    await drawer.getByRole("button", { name: "Settings" }).click();
+    await expect(drawer).toBeHidden();
+    const settings = page.getByRole("dialog").filter({
+      has: page.getByRole("heading", { name: "A home for your AI." }),
+    });
+    await expect(settings).toBeInViewport({ ratio: 1 });
+    await settings.getByRole("button", { name: "Close settings" }).click();
+  });
+
+  test("composer fits the phone and touch targets are at least 44px", async ({
+    page,
+  }) => {
+    await page.goto("/");
+    const composer = page.locator(".composer");
+    await expect(composer).toBeInViewport({ ratio: 1 });
+    const box = (await composer.boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(390);
+    // Text inputs at 16px keep iOS from zooming the page on focus.
+    const textbox = page.getByRole("textbox", { name: "Message Flare" });
+    expect(await textbox.evaluate((el) => getComputedStyle(el).fontSize)).toBe(
+      "16px",
+    );
+    // No horizontal scrolling at phone width.
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= window.innerWidth,
+      ),
+    ).toBe(true);
+
+    for (const name of [
+      "Toggle conversation history",
+      "New conversation",
+      "Settings",
+      "Send message",
+    ]) {
+      const target = (await page
+        .getByRole("button", { name, exact: true })
+        .boundingBox())!;
+      expect(target.width, name).toBeGreaterThanOrEqual(44);
+      expect(target.height, name).toBeGreaterThanOrEqual(44);
+    }
+
+    // Simulated on-screen keyboard: the shell shrinks so the composer stays
+    // above it (useKeyboardInset publishes the covered height).
+    await page.evaluate(() =>
+      document.documentElement.style.setProperty("--keyboard-inset", "300px"),
+    );
+    await expect(composer).toBeInViewport({ ratio: 1 });
+    const raised = (await composer.boundingBox())!;
+    expect(raised.y + raised.height).toBeLessThanOrEqual(844 - 300);
+    await expect(
+      page.getByRole("button", { name: "Toggle conversation history" }),
+    ).toBeInViewport();
+  });
+});
+
+test("desktop width keeps the persistent sidebar", async ({ page }) => {
+  await page.goto("/");
+  await expect(
+    page.getByRole("button", { name: "Toggle conversation history" }),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole("navigation", { name: "Conversations" }),
+  ).toBeVisible();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+});

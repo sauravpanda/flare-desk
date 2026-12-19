@@ -5,6 +5,11 @@ description = "Your desktop AI. Local by default. Open source."
 edition = "2021"
 license = "MIT"
 
+[lib]
+# Mobile targets link the app as a static/dynamic library; desktop uses main.rs.
+name = "flare_desk_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
@@ -18,3 +23,7 @@ tokio = { version = "1", features = ["sync", "time", "rt", "macros", "net", "io-
 futures-util = "0.3"
 uuid = { version = "1", features = ["v4"] }
 fs2 = "0.4"
+
+[target.'cfg(target_os = "ios")'.dependencies]
+# Already in the tree via wry; used to let the webview draw under the safe areas.
+objc2 = "0.6"
