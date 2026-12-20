@@ -9,7 +9,7 @@
     "build": "tsc -b && vite build",
     "preview": "vite preview --host 127.0.0.1",
     "test": "vitest run src",
-    "test:e2e": "playwright test tests/chat.spec.ts",
+    "test:e2e": "playwright test tests/chat.spec.ts tests/onboarding.spec.ts",
     "tauri": "tauri",
     "format": "prettier --write src tests extension scripts *.ts *.json *.html src-tauri/*.json src-tauri/capabilities/*.json README.md .github/workflows/*.yml",
     "build:extension": "tsc -b && node scripts/build-extension.mjs",

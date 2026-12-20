@@ -1,0 +1,157 @@
+import { useCallback, useEffect, useState } from "react";
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { desk, nativeModels } from "./host/client";
+import type { Settings } from "./types";
+
+/** Mirrors `models::DownloadState` in src-tauri. */
+export type DownloadState =
+  "downloading" | "verifying" | "paused" | "installed" | "failed" | "cancelled";
+export type Progress = {
+  id: string;
+  state: DownloadState;
+  received: number;
+  total: number;
+  bytesPerSec: number;
+  message: string | null;
+};
+type CatalogFile = { file: string; url: string; bytes: number; sha256: string };
+/** One curated model from src-tauri/models.json. */
+export type CatalogModel = {
+  id: string;
+  name: string;
+  summary: string;
+  goodFor: string[];
+  recommended: boolean;
+  engine: { architecture: string; parameters: number; quantization: string };
+  model: CatalogFile;
+  tokenizer: CatalogFile;
+};
+export type ModelEntry = CatalogModel & {
+  installed: { model: string; tokenizer: string } | null;
+  download: Progress | null;
+};
+export type ModelsView = { models: ModelEntry[]; freeBytes: number | null };
+
+/** Catalog downloads run in the app's Rust host; the browser panel has none. */
+export const modelStore =
+  isTauri() && nativeModels
+    ? {
+        list: () => invoke<ModelsView>("desk_models"),
+        download: (id: string) => invoke<void>("desk_download_model", { id }),
+        pause: (id: string) => invoke<void>("desk_pause_download", { id }),
+        cancel: (id: string) => invoke<void>("desk_cancel_download", { id }),
+        remove: (id: string) => invoke<void>("desk_delete_model", { id }),
+        onProgress: (fn: (progress: Progress) => void) =>
+          listen<Progress>("model-download", (event) => fn(event.payload)),
+      }
+    : null;
+
+export const modelBytes = (m: CatalogModel) =>
+  m.model.bytes + m.tokenizer.bytes;
+
+/** Decimal units, as iOS and macOS report storage. */
+export function formatBytes(bytes: number) {
+  if (bytes >= 1e9) return `${(bytes / 1e9).toFixed(1)} GB`;
+  return `${Math.round(bytes / 1e6)} MB`;
+}
+
+export function formatEta(remaining: number, bytesPerSec: number) {
+  if (!(bytesPerSec > 0) || remaining <= 0) return "";
+  const seconds = remaining / bytesPerSec;
+  if (seconds < 60) return "Less than a minute left";
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) return `About ${minutes} min left`;
+  const hours = Math.floor(minutes / 60);
+  return `About ${hours} h ${minutes % 60} min left`;
+}
+
+export function fraction(progress: Pick<Progress, "received" | "total">) {
+  return progress.total > 0
+    ? Math.min(1, Math.max(0, progress.received / progress.total))
+    : 0;
+}
+
+export type EntryStatus =
+  "available" | "downloading" | "verifying" | "paused" | "failed" | "installed";
+/** What a catalog entry's row or card should show. */
+export function entryStatus(entry: ModelEntry): EntryStatus {
+  if (entry.installed) return "installed";
+  switch (entry.download?.state) {
+    case "downloading":
+    case "verifying":
+    case "paused":
+    case "failed":
+      return entry.download.state;
+    default:
+      return "available";
+  }
+}
+
+export function enoughSpace(entry: CatalogModel, view: ModelsView) {
+  // Unknown free space should not block; the host checks again before starting.
+  return view.freeBytes === null || view.freeBytes >= modelBytes(entry);
+}
+
+export function isActiveModel(entry: ModelEntry, settings: Settings) {
+  return (
+    !!entry.installed &&
+    settings.runtime === "native" &&
+    settings.modelPath === entry.installed.model
+  );
+}
+
+/** Loads an installed model into the engine, then makes it the one Flare uses. */
+export async function activate(entry: ModelEntry, settings: Settings) {
+  if (!entry.installed || !nativeModels)
+    throw new Error("Download the model first.");
+  await nativeModels.check(entry.installed.model, entry.installed.tokenizer);
+  const next: Settings = {
+    ...settings,
+    runtime: "native",
+    model: entry.name,
+    modelPath: entry.installed.model,
+    tokenizerPath: entry.installed.tokenizer,
+  };
+  await desk.saveSettings(next);
+  return next;
+}
+
+/** The catalog view, kept current by the host's progress events. */
+export function useModels() {
+  const [view, setView] = useState<ModelsView | null>(null);
+  const [error, setError] = useState("");
+  const refresh = useCallback(async () => {
+    if (!modelStore) return;
+    try {
+      setView(await modelStore.list());
+    } catch (e) {
+      setError(String(e));
+    }
+  }, []);
+  useEffect(() => {
+    if (!modelStore) return;
+    let active = true;
+    void refresh();
+    const unlisten = modelStore.onProgress((progress) => {
+      if (!active) return;
+      setView(
+        (v) =>
+          v && {
+            ...v,
+            models: v.models.map((m) =>
+              m.id === progress.id ? { ...m, download: progress } : m,
+            ),
+          },
+      );
+      // A finished, failed or stopped download changes files on disk.
+      if (progress.state !== "downloading" && progress.state !== "verifying")
+        void refresh();
+    });
+    return () => {
+      active = false;
+      void unlisten.then((stop) => stop()).catch(() => undefined);
+    };
+  }, [refresh]);
+  return { view, error, setError, refresh };
+}

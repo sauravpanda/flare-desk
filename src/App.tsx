@@ -33,6 +33,9 @@ import { defaults } from "./types";
 import type { Conversation, Message, Settings, PageContext } from "./types";
 import { isExtension } from "./browser-context";
 import ContextAttachment from "./ContextAttachment";
+import Onboarding from "./Onboarding";
+import ModelManager from "./ModelManager";
+import { modelStore } from "./models";
 import { phoneQuery, useKeyboardInset, useMediaQuery } from "./phone";
 
 const suggestions = [
@@ -81,6 +84,20 @@ export default function App() {
   const compact = isExtension || isPhone;
   const drawerOpen = isPhone && historyOpen;
   useKeyboardInset(isPhone);
+  // First run on-device without a model: guided setup instead of an empty
+  // chat. Once finished or skipped it stays out of the way (Settings has the
+  // same model list and can reopen it). The extension never shows it.
+  const needsModel =
+    !!modelStore && !!host.snapshot && onDevice && !settings.modelPath;
+  const [onboarding, setOnboarding] = useState(false);
+  useEffect(() => {
+    if (needsModel && localStorage.getItem(onboardingKey) !== "done")
+      setOnboarding(true);
+  }, [needsModel]);
+  function closeOnboarding() {
+    localStorage.setItem(onboardingKey, "done");
+    setOnboarding(false);
+  }
   const historyToggle = useRef<HTMLButtonElement>(null);
   const drawer = useRef<HTMLElement>(null);
   const textarea = useRef<HTMLTextAreaElement>(null);
@@ -170,12 +187,12 @@ export default function App() {
     setError("");
     textarea.current?.focus();
   }
-  async function send(retry = false) {
-    if (busy || (!retry && !draft.trim())) return;
+  async function send(retry = false, text = draft) {
+    if (busy || (!retry && !text.trim())) return;
     const user: Message = {
       id: crypto.randomUUID(),
       role: "user",
-      content: draft.trim(),
+      content: text.trim(),
       ...(context ? { context } : {}),
     };
     const lastUserIndex = messages.map((m) => m.role).lastIndexOf("user");
@@ -222,7 +239,7 @@ export default function App() {
         id="conversation-drawer"
         ref={drawer}
         className="sidebar"
-        inert={isPhone && !historyOpen}
+        inert={(isPhone && !historyOpen) || onboarding}
         {...(isPhone && {
           role: "dialog",
           "aria-modal": drawerOpen,
@@ -341,7 +358,7 @@ export default function App() {
           </button>
         </div>
       </aside>
-      <main inert={drawerOpen}>
+      <main inert={drawerOpen || onboarding}>
         <header>
           {compact && (
             <div className="extension-nav">
@@ -590,7 +607,13 @@ export default function App() {
                     ? "Connecting to Flare…"
                     : "Local server offline"}
               {status === "offline" && (
-                <button onClick={() => setShowSettings(true)}>
+                <button
+                  onClick={() =>
+                    onDevice && modelStore
+                      ? setOnboarding(true)
+                      : setShowSettings(true)
+                  }
+                >
                   {onDevice ? "Choose a model" : "Set up Flare"}{" "}
                   <ArrowUpRight size={11} />
                 </button>
@@ -600,9 +623,28 @@ export default function App() {
           </footer>
         </div>
       </main>
+      {onboarding && (
+        <Onboarding
+          settings={settings}
+          isPhone={isPhone}
+          onSkip={() => {
+            closeOnboarding();
+            setShowSettings(true);
+          }}
+          onFinish={(prompt) => {
+            closeOnboarding();
+            newChat();
+            if (prompt) void send(false, prompt);
+          }}
+        />
+      )}
       {showSettings && (
         <SettingsDialog
           settings={settings}
+          onGuide={() => {
+            setShowSettings(false);
+            setOnboarding(true);
+          }}
           onClose={() => setShowSettings(false)}
           onSave={(value) => {
             void desk.saveSettings(value).catch((e) => setError(String(e)));
@@ -614,14 +656,19 @@ export default function App() {
   );
 }
 
+const onboardingKey = "flare-desk-onboarding";
+
 function SettingsDialog({
   settings,
   onSave,
   onClose,
+  onGuide,
 }: {
   settings: Settings;
   onSave: (settings: Settings) => void;
   onClose: () => void;
+  /** Reopens the guided model setup. */
+  onGuide: () => void;
 }) {
   const [form, setForm] = useState(settings);
   const [result, setResult] = useState("");
@@ -734,16 +781,40 @@ function SettingsDialog({
         )}
         <p className="dialog-intro">
           {onDevice
-            ? "Choose a model saved on this device. "
+            ? "Download a model once and Flare runs it right here. "
             : "Connect Flare Desk to a Flare server running on this device. "}
           Conversations are saved here, in this app.
         </p>
         {onDevice ? (
-          <NativeModelFields
-            form={form}
-            onChange={(paths) => setForm((prev) => ({ ...prev, ...paths }))}
-            onState={onModelState}
-          />
+          <>
+            {modelStore && (
+              <ModelManager
+                settings={settings}
+                onActivated={(saved) =>
+                  setForm((prev) => ({
+                    ...prev,
+                    runtime: "native",
+                    model: saved.model,
+                    modelPath: saved.modelPath,
+                    tokenizerPath: saved.tokenizerPath,
+                  }))
+                }
+              />
+            )}
+            {modelStore && !settings.modelPath && (
+              <button type="button" className="guide-link" onClick={onGuide}>
+                Open guided setup <ArrowUpRight size={12} />
+              </button>
+            )}
+            <details>
+              <summary>Use your own model file</summary>
+              <NativeModelFields
+                form={form}
+                onChange={(paths) => setForm((prev) => ({ ...prev, ...paths }))}
+                onState={onModelState}
+              />
+            </details>
+          </>
         ) : (
           <>
             <label>

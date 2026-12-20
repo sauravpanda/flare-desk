@@ -1,0 +1,316 @@
+import { test, expect, type Page } from "@playwright/test";
+
+type MockOptions = { freeBytes?: number };
+
+/**
+ * Stands in for the app's Rust host: the desk commands, the model catalog and
+ * a download that streams progress events. Nothing touches the network.
+ */
+async function mockApp(page: Page, options: MockOptions = {}) {
+  await page.addInitScript((opts: MockOptions) => {
+    const MB = 1_000_000;
+    const total = 651 * MB;
+    const callbacks = new Map<number, (event: unknown) => void>();
+    let nextCallback = 1;
+    const state: any = {
+      submitted: [] as string[],
+      snapshot: {
+        version: 1,
+        deviceId: "phone",
+        conversations: [],
+        tasks: [],
+        settings: {
+          endpoint: "http://127.0.0.1:8080",
+          model: "flare-local",
+          systemPrompt: "Helpful",
+          runtime: "native",
+          modelPath: null,
+          tokenizerPath: null,
+        },
+      },
+      entry: {
+        id: "qwen3-0.6b-q8_0",
+        name: "Qwen3 0.6B",
+        summary: "Quick everyday chat that fits comfortably on a phone.",
+        goodFor: ["Short answers", "Rewording", "Brainstorming"],
+        recommended: true,
+        engine: {
+          architecture: "qwen3",
+          parameters: 6e8,
+          quantization: "Q8_0",
+        },
+        model: {
+          file: "m.gguf",
+          url: "https://huggingface.co/x",
+          bytes: total - 11 * MB,
+          sha256: "0".repeat(64),
+        },
+        tokenizer: {
+          file: "tokenizer.json",
+          url: "https://huggingface.co/y",
+          bytes: 11 * MB,
+          sha256: "1".repeat(64),
+        },
+        installed: null,
+        download: null,
+      },
+      timer: 0,
+    };
+    (window as any).mockState = state;
+    const emit = (progress: any) => {
+      state.entry.download = progress;
+      for (const cb of callbacks.values())
+        cb({ event: "model-download", id: 0, payload: progress });
+    };
+    const progress = (s: string, received: number) => ({
+      id: state.entry.id,
+      state: s,
+      received,
+      total,
+      bytesPerSec: 40 * MB,
+      message: null,
+    });
+    const commands: Record<string, (args: any) => unknown> = {
+      desk_initialize: () => state.snapshot,
+      desk_snapshot: () => state.snapshot,
+      desk_settings: ({ settings }) => {
+        state.snapshot = { ...state.snapshot, settings };
+      },
+      desk_models: () => ({
+        models: [state.entry],
+        freeBytes: opts.freeBytes ?? 48e9,
+      }),
+      desk_download_model: () => {
+        let received = state.entry.download?.received ?? 0;
+        emit(progress("downloading", received));
+        clearInterval(state.timer);
+        state.timer = setInterval(() => {
+          received = Math.min(total, received + 40 * MB);
+          if (received < total) return emit(progress("downloading", received));
+          clearInterval(state.timer);
+          emit(progress("verifying", total));
+          setTimeout(() => {
+            state.entry.installed = {
+              model: "/data/models/qwen3/m.gguf",
+              tokenizer: "/data/models/qwen3/tokenizer.json",
+            };
+            state.entry.download = null;
+            emit(progress("installed", total));
+          }, 100);
+        }, 60);
+      },
+      desk_pause_download: () => {
+        clearInterval(state.timer);
+        emit(progress("paused", state.entry.download.received));
+      },
+      desk_cancel_download: () => {
+        clearInterval(state.timer);
+        emit(progress("cancelled", 0));
+      },
+      desk_check_model: () => ({
+        name: "m",
+        bytes: total,
+        contextTokens: 512,
+        threads: 4,
+      }),
+      desk_submit: ({ input }) => {
+        const text = input.conversation.messages.at(-1).content;
+        state.submitted.push(text);
+        const task = {
+          id: "task-1",
+          ownerDevice: "phone",
+          conversationId: input.conversation.id,
+          state: "completed",
+          attempt: 1,
+          error: null,
+          cancellation: "none",
+        };
+        state.snapshot = {
+          ...state.snapshot,
+          tasks: [task],
+          conversations: [
+            {
+              ...input.conversation,
+              messages: [
+                ...input.conversation.messages,
+                {
+                  id: "a",
+                  role: "assistant",
+                  content: "Hello! I run on your phone.",
+                },
+              ],
+            },
+          ],
+        };
+        return task;
+      },
+      "plugin:event|listen": () => 1,
+      "plugin:event|unlisten": () => undefined,
+    };
+    Object.assign(window, {
+      isTauri: true,
+      __TAURI_INTERNALS__: {
+        transformCallback: (cb: (event: unknown) => void) => {
+          const id = nextCallback++;
+          callbacks.set(id, cb);
+          return id;
+        },
+        invoke: async (command: string, args: any) => {
+          const handler = commands[command];
+          if (!handler) throw new Error(`Unexpected command: ${command}`);
+          return handler(args ?? {});
+        },
+      },
+      __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: () => undefined },
+    });
+  }, options);
+}
+
+test.describe("first-run onboarding on a phone", () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
+
+  test("welcome, choose, download with pause and resume, then say hi", async ({
+    page,
+  }) => {
+    await mockApp(page);
+    await page.goto("/");
+    const dialog = page.getByRole("dialog", {
+      name: "Your own AI, on this phone.",
+    });
+    await expect(dialog).toBeVisible();
+    await expect(
+      page.getByText("Conversations never leave this device."),
+    ).toBeVisible();
+    await page.getByRole("button", { name: "Get started" }).click();
+
+    await expect(
+      page.getByRole("heading", { name: "Pick a model" }),
+    ).toBeVisible();
+    const card = page.getByRole("radio", { name: /Qwen3 0\.6B/ });
+    await expect(card).toBeChecked();
+    await expect(page.getByText("Recommended")).toBeVisible();
+    await expect(page.getByText("48.0 GB free on this device.")).toBeVisible();
+    await expect(page.getByText(/Use Wi-Fi/)).toBeVisible();
+    await page.getByRole("button", { name: "Download 651 MB" }).click();
+
+    const bar = page.getByRole("progressbar", {
+      name: "Downloading Qwen3 0.6B",
+    });
+    await expect(bar).toBeVisible();
+    await expect(page.getByText(/MB of 651 MB/)).toBeVisible();
+    await page.getByRole("button", { name: "Pause" }).click();
+    await expect(
+      page.getByRole("heading", { name: "Download paused" }),
+    ).toBeVisible();
+    const paused = Number(await bar.getAttribute("aria-valuenow"));
+    expect(paused).toBeGreaterThan(0);
+    expect(paused).toBeLessThan(100);
+    await page.getByRole("button", { name: "Resume" }).click();
+
+    await expect(
+      page.getByRole("heading", { name: "Flare is ready." }),
+    ).toBeVisible({ timeout: 10_000 });
+    const saved = await page.evaluate(
+      () => (window as any).mockState.snapshot.settings,
+    );
+    expect(saved).toMatchObject({
+      runtime: "native",
+      model: "Qwen3 0.6B",
+      modelPath: "/data/models/qwen3/m.gguf",
+      tokenizerPath: "/data/models/qwen3/tokenizer.json",
+    });
+
+    // Every control on the last screen is comfortably tappable.
+    for (const name of ["Say hi", "Start with an empty chat"]) {
+      const box = (await page.getByRole("button", { name }).boundingBox())!;
+      expect(box.height).toBeGreaterThanOrEqual(44);
+      expect(box.x + box.width).toBeLessThanOrEqual(390);
+    }
+    await page.getByRole("button", { name: "Say hi" }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(page.getByText("Hello! I run on your phone.")).toBeVisible();
+    expect(
+      await page.evaluate(() => (window as any).mockState.submitted),
+    ).toEqual(["Hi Flare! What can you help me with?"]);
+    await expect(page.getByText("Model runs on this device")).toBeVisible();
+  });
+
+  test("cancel returns to the model list; skip opens Settings and is remembered", async ({
+    page,
+  }) => {
+    await mockApp(page);
+    await page.goto("/");
+    await page.getByRole("button", { name: "Get started" }).click();
+    await page.getByRole("button", { name: "Download 651 MB" }).click();
+    await expect(page.getByRole("progressbar")).toBeVisible();
+    await page.getByRole("button", { name: "Cancel download" }).click();
+    await expect(
+      page.getByRole("heading", { name: "Pick a model" }),
+    ).toBeVisible();
+
+    for (const name of ["Back", "Skip to Settings"]) {
+      const box = (await page.getByRole("button", { name }).boundingBox())!;
+      expect(box.height).toBeGreaterThanOrEqual(44);
+    }
+    await page.getByRole("button", { name: "Skip to Settings" }).click();
+    await expect(
+      page.getByRole("heading", { name: "A home for your AI." }),
+    ).toBeVisible();
+    // The same models are managed in Settings; picking a file is the advanced path.
+    await expect(page.getByRole("heading", { name: "Models" })).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Download", exact: true }),
+    ).toBeVisible();
+    await expect(page.getByText("Use your own model file")).toBeVisible();
+
+    await page.reload();
+    await expect(
+      page.getByRole("heading", { name: "What’s on your mind?" }),
+    ).toBeVisible();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+  });
+
+  test("blocks the download when the device is short on storage", async ({
+    page,
+  }) => {
+    await mockApp(page, { freeBytes: 300e6 });
+    await page.goto("/");
+    await page.getByRole("button", { name: "Get started" }).click();
+    await expect(page.getByText(/only 300 MB is free/)).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Download 651 MB" }),
+    ).toBeDisabled();
+  });
+
+  test("dark mode keeps the onboarding readable", async ({ page }) => {
+    await page.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" });
+    await mockApp(page);
+    await page.goto("/");
+    const panel = page.locator(".onboarding");
+    await expect(panel).toBeVisible();
+    const colors = await panel.evaluate((el) => {
+      const style = getComputedStyle(el);
+      const heading = getComputedStyle(el.querySelector("h1")!);
+      const screen = getComputedStyle(el.querySelector(".onboarding-screen")!);
+      return {
+        bg: style.backgroundColor,
+        ink: heading.color,
+        animation: screen.animationName,
+      };
+    });
+    expect(colors.bg).toBe("rgb(21, 25, 19)");
+    expect(colors.ink).toBe("rgb(233, 238, 223)");
+    expect(colors.animation).toBe("none");
+  });
+});
+
+test("the browser panel never shows onboarding", async ({ page }) => {
+  await page.route("http://127.0.0.1:8080/v1/models", (route) =>
+    route.fulfill({ json: { data: [{ id: "flare-local" }] } }),
+  );
+  await page.goto("/");
+  await expect(
+    page.getByRole("heading", { name: "What’s on your mind?" }),
+  ).toBeVisible();
+  await expect(page.locator(".onboarding")).toHaveCount(0);
+});
