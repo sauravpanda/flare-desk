@@ -298,8 +298,13 @@ test.describe("first-run onboarding on a phone", () => {
         animation: screen.animationName,
       };
     });
-    expect(colors.bg).toBe("rgb(21, 25, 19)");
-    expect(colors.ink).toBe("rgb(233, 238, 223)");
+    // The app's dark tokens: a dark surface with light text.
+    const luminance = (rgb: string) => {
+      const [r, g, b] = rgb.match(/\d+/g)!.map(Number);
+      return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+    };
+    expect(luminance(colors.bg)).toBeLessThan(0.2);
+    expect(luminance(colors.ink)).toBeGreaterThan(0.75);
     expect(colors.animation).toBe("none");
   });
 });

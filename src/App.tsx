@@ -14,12 +14,15 @@ import {
   Flame,
   Leaf,
   MessageSquare,
+  Monitor,
+  Moon,
   Plus,
   Search,
   Settings2,
   ShieldCheck,
   Sparkles,
   Square,
+  Sun,
   Trash2,
   X,
   Zap,
@@ -37,6 +40,7 @@ import Onboarding from "./Onboarding";
 import ModelManager from "./ModelManager";
 import { modelStore } from "./models";
 import { phoneQuery, useKeyboardInset, useMediaQuery } from "./phone";
+import { parseAppearance, useTheme, type Appearance } from "./theme";
 
 const suggestions = [
   {
@@ -77,6 +81,11 @@ export default function App() {
     "checking",
   );
   const [showSettings, setShowSettings] = useState(false);
+  // Settings previews an appearance live; closing without saving reverts it.
+  const [previewAppearance, setPreviewAppearance] = useState<Appearance | null>(
+    null,
+  );
+  useTheme(previewAppearance ?? parseAppearance(settings.appearance));
   const [context, setContext] = useState<PageContext | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const isPhone = useMediaQuery(phoneQuery) && !isExtension;
@@ -645,9 +654,16 @@ export default function App() {
             setShowSettings(false);
             setOnboarding(true);
           }}
-          onClose={() => setShowSettings(false)}
+          onPreviewAppearance={setPreviewAppearance}
+          onClose={() => {
+            setPreviewAppearance(null);
+            setShowSettings(false);
+          }}
           onSave={(value) => {
-            void desk.saveSettings(value).catch((e) => setError(String(e)));
+            void desk
+              .saveSettings(value)
+              .catch((e) => setError(String(e)))
+              .finally(() => setPreviewAppearance(null));
             setShowSettings(false);
           }}
         />
@@ -657,18 +673,25 @@ export default function App() {
 }
 
 const onboardingKey = "flare-desk-onboarding";
+const appearanceOptions = [
+  { value: "system", label: "System", icon: Monitor },
+  { value: "light", label: "Light", icon: Sun },
+  { value: "dark", label: "Dark", icon: Moon },
+] as const;
 
 function SettingsDialog({
   settings,
   onSave,
   onClose,
   onGuide,
+  onPreviewAppearance,
 }: {
   settings: Settings;
   onSave: (settings: Settings) => void;
   onClose: () => void;
   /** Reopens the guided model setup. */
   onGuide: () => void;
+  onPreviewAppearance: (appearance: Appearance) => void;
 }) {
   const [form, setForm] = useState(settings);
   const [result, setResult] = useState("");
@@ -852,6 +875,27 @@ function SettingsDialog({
             </label>
           </>
         )}
+        <fieldset className="appearance-choice">
+          <legend>Appearance</legend>
+          <div className="segmented">
+            {appearanceOptions.map(({ value, label, icon: Icon }) => (
+              <label key={value}>
+                <input
+                  type="radio"
+                  name="appearance"
+                  value={value}
+                  checked={parseAppearance(form.appearance) === value}
+                  onChange={() => {
+                    setForm((prev) => ({ ...prev, appearance: value }));
+                    onPreviewAppearance(value);
+                  }}
+                />
+                <Icon size={14} aria-hidden="true" />
+                {label}
+              </label>
+            ))}
+          </div>
+        </fieldset>
         <label>
           Instructions for Flare
           <textarea

@@ -168,6 +168,46 @@ fn desk_settings(host: tauri::State<ManagedHost>, settings: Settings) -> Result<
 fn desk_delete(host: tauri::State<ManagedHost>, conversation_id: String) -> Result<(), String> {
     host.get()?.store.lock().unwrap().delete(&conversation_id)
 }
+/// Matches the native window chrome to the page's theme: the title bar on
+/// desktop, the status bar and system sheets on iOS. `None` follows the system.
+#[tauri::command]
+fn desk_appearance(window: tauri::WebviewWindow, theme: Option<Appearance>) {
+    let theme = match theme {
+        Some(Appearance::Light) => Some(tauri::Theme::Light),
+        Some(Appearance::Dark) => Some(tauri::Theme::Dark),
+        _ => None,
+    };
+    #[cfg(desktop)]
+    let _ = window.set_theme(theme);
+    #[cfg(target_os = "ios")]
+    override_interface_style(&window, theme);
+    #[cfg(not(any(desktop, target_os = "ios")))]
+    let _ = (window, theme);
+}
+/// iOS has no window theme API, so set the UIKit trait override directly. The
+/// status bar's default style follows it: dark text in light, light in dark.
+#[cfg(target_os = "ios")]
+fn override_interface_style(window: &tauri::WebviewWindow, theme: Option<tauri::Theme>) {
+    use objc2::{msg_send, runtime::AnyObject};
+    // UIUserInterfaceStyle: Unspecified, Light, Dark.
+    let style: isize = match theme {
+        Some(tauri::Theme::Light) => 1,
+        Some(tauri::Theme::Dark) => 2,
+        _ => 0,
+    };
+    let _ = window.with_webview(move |platform| unsafe {
+        let webview = platform.inner().cast::<AnyObject>();
+        let ui_window: *mut AnyObject = msg_send![webview, window];
+        if !ui_window.is_null() {
+            let _: () = msg_send![ui_window, setOverrideUserInterfaceStyle: style];
+        }
+        let controller = platform.view_controller().cast::<AnyObject>();
+        if !controller.is_null() {
+            let _: () = msg_send![controller, setOverrideUserInterfaceStyle: style];
+            let _: () = msg_send![controller, setNeedsStatusBarAppearanceUpdate];
+        }
+    });
+}
 /// Shared entry point. Desktop calls it from `main.rs`; iOS/Android call the
 /// generated `start_app` symbol that `mobile_entry_point` exports.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -234,7 +274,8 @@ pub fn run() {
             desk_download_model,
             desk_pause_download,
             desk_cancel_download,
-            desk_delete_model
+            desk_delete_model,
+            desk_appearance
         ])
         .run(tauri::generate_context!())
         .expect("failed to run Flare Desk");

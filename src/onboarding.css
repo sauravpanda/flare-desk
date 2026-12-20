@@ -1,19 +1,19 @@
 /* First-run setup and Settings' model list. Same sage palette, Georgia
-   headings and tilted flame tile as the chat's welcome screen. Colors come
-   from the app's theme tokens when they exist, else these fallbacks. */
+   headings and tilted flame tile as the chat's welcome screen. Colors are
+   the app's theme tokens, so Appearance (system, light, dark) applies. */
 .onboarding {
-  --ob-bg: var(--surface-canvas, #fafbf7);
-  --ob-surface: var(--surface-raised, #ffffff);
-  --ob-tint: var(--surface-accent-soft, #edf1e3);
-  --ob-line: var(--border, #dfe5d3);
-  --ob-ink: var(--text-strong, #2f3a29);
-  --ob-text: var(--text, #56654a);
-  --ob-muted: var(--text-secondary, #7f8b72);
-  --ob-accent: var(--accent-fill, #758b56);
-  --ob-accent-ink: var(--on-accent, #ffffff);
-  --ob-accent-deep: var(--accent, #5d7141);
-  --ob-spark: var(--accent-decor, #b6c493);
-  --ob-danger: var(--danger-text, #a4553f);
+  --ob-bg: var(--surface-canvas);
+  --ob-surface: var(--surface-raised);
+  --ob-tint: var(--surface-accent-soft);
+  --ob-line: var(--border);
+  --ob-ink: var(--text-strong);
+  --ob-text: var(--text);
+  --ob-muted: var(--text-secondary);
+  --ob-accent: var(--accent-fill);
+  --ob-accent-ink: var(--on-accent);
+  --ob-accent-deep: var(--accent);
+  --ob-spark: var(--accent-decor);
+  --ob-danger: var(--danger-text);
   position: fixed;
   inset: 0;
   z-index: 40;
@@ -21,24 +21,6 @@
   place-items: center;
   background: var(--ob-bg);
   color: var(--ob-text);
-  color-scheme: light;
-}
-@media (prefers-color-scheme: dark) {
-  .onboarding {
-    --ob-bg: var(--surface-canvas, #151913);
-    --ob-surface: var(--surface-raised, #1d2319);
-    --ob-tint: var(--surface-accent-soft, #252e1f);
-    --ob-line: var(--border, #323d2a);
-    --ob-ink: var(--text-strong, #e9eedf);
-    --ob-text: var(--text, #c9d1bc);
-    --ob-muted: var(--text-secondary, #96a287);
-    --ob-accent: var(--accent-fill, #a7bd82);
-    --ob-accent-ink: var(--on-accent, #172010);
-    --ob-accent-deep: var(--accent, #c3d6a1);
-    --ob-spark: var(--accent-decor, #cddaa6);
-    --ob-danger: var(--danger-text, #e3977d);
-    color-scheme: dark;
-  }
 }
 .onboarding-panel {
   width: min(460px, 100%);
@@ -312,8 +294,8 @@
   gap: 3px;
   padding: 2px 8px;
   border-radius: 999px;
-  background: var(--ob-accent, #758b56);
-  color: var(--ob-accent-ink, #fff);
+  background: var(--ob-accent);
+  color: var(--ob-accent-ink);
   font-size: 12px;
   font-weight: 600;
 }
@@ -321,13 +303,13 @@
   margin-left: auto;
   font-size: 14px;
   font-variant-numeric: tabular-nums;
-  color: var(--ob-muted, #909c83);
+  color: var(--ob-muted);
 }
 .model-summary {
   margin: 0;
   font-size: 15px;
   line-height: 1.45;
-  color: var(--ob-text, #56654a);
+  color: var(--ob-text);
 }
 .model-tags {
   display: flex;
@@ -482,7 +464,7 @@
   margin: 18px 0 8px;
   font-size: 11px;
   font-weight: 400;
-  color: var(--text-secondary, #6c7b5e);
+  color: var(--text-secondary);
 }
 .model-manager ul {
   list-style: none;
@@ -495,9 +477,9 @@
   display: grid;
   gap: 6px;
   padding: 12px;
-  border: 1px solid var(--border, #dce3d0);
+  border: 1px solid var(--border);
   border-radius: 8px;
-  background: var(--surface-raised, #fff);
+  background: var(--surface-raised);
 }
 .model-row-head {
   display: flex;
@@ -507,7 +489,7 @@
 .model-row-head strong {
   font-size: 13px;
   font-weight: 600;
-  color: var(--text, #56654a);
+  color: var(--text);
 }
 .model-row .model-badge {
   font-size: 10px;
@@ -517,7 +499,7 @@
 }
 .model-row .model-summary {
   font-size: 11px;
-  color: var(--text-muted, #909c83);
+  color: var(--text-muted);
 }
 .model-actions,
 .model-confirm {
@@ -529,7 +511,7 @@
 }
 .model-confirm span {
   flex-basis: 100%;
-  color: var(--text-secondary, #6c7b5e);
+  color: var(--text-secondary);
   line-height: 1.5;
 }
 .model-actions button,
@@ -538,24 +520,24 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  border: 1px solid var(--border, #dce3d0);
+  border: 1px solid var(--border);
   border-radius: 5px;
-  background: var(--surface-muted, #eef2e7);
+  background: var(--surface-muted);
   font-size: 11px;
   padding: 6px 9px;
-  color: var(--text, #56654a);
+  color: var(--text);
 }
 .model-confirm .danger {
-  background: var(--danger-text, #a4553f);
-  border-color: var(--danger-text, #a4553f);
-  color: var(--on-accent, #fff);
+  background: var(--danger-text);
+  border-color: var(--danger-text);
+  color: var(--on-accent);
 }
 .guide-link {
   margin-top: 10px;
   border: 0;
   background: transparent;
   padding: 6px 0;
-  color: var(--link, #778768);
+  color: var(--link);
   text-decoration: underline;
   text-underline-offset: 3px;
 }
@@ -566,23 +548,23 @@
 .model-progress .bar {
   height: 4px;
   border-radius: 2px;
-  background: var(--border-subtle, #e6eadd);
+  background: var(--border-subtle);
   overflow: hidden;
 }
 .model-progress .bar span {
   display: block;
   height: 100%;
-  background: var(--accent-fill, #758b56);
+  background: var(--accent-fill);
   transition: width 0.4s ease-out;
 }
 .model-progress small {
   font-size: 10px;
-  color: var(--text-muted, #879574);
+  color: var(--text-muted);
   font-variant-numeric: tabular-nums;
 }
 .model-manager > .error-text {
   font-size: 11px;
-  color: var(--danger-text, #a4553f);
+  color: var(--danger-text);
 }
 .phone-shell .model-manager h3,
 .phone-shell .model-row-head strong {

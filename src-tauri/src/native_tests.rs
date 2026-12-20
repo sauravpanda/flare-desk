@@ -230,4 +230,12 @@ fn runtime_selection_follows_settings() {
     .unwrap();
     assert_eq!(legacy.runtime, RuntimeKind::Http);
     assert_eq!(legacy.model_path, None);
+    assert_eq!(legacy.appearance, Appearance::System);
+    let dark: Settings = serde_json::from_value(serde_json::json!({
+        "endpoint": "http://127.0.0.1:8080", "model": "m", "systemPrompt": "s",
+        "appearance": "dark"
+    }))
+    .unwrap();
+    assert_eq!(dark.appearance, Appearance::Dark);
+    assert_eq!(serde_json::to_value(dark).unwrap()["appearance"], "dark");
 }
