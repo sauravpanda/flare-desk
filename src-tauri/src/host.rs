@@ -2,6 +2,7 @@ use crate::{
     contract::*,
     runtime::Runtime,
     store::{validate_conversation, Store},
+    tools::{self, Action, Folder},
 };
 use std::sync::{Arc, Mutex};
 use tokio::sync::{mpsc, watch};
@@ -15,6 +16,12 @@ pub struct Host {
     // foreground). The task then ends interrupted with this explanation.
     interrupt_reason: Mutex<Option<String>>,
 }
+/// Whether a worker keeps going after a step, or the task has settled.
+enum Flow {
+    Continue,
+    Done,
+}
+const TOOLS_DISABLED: &str = "Unknown or unauthorized tool rejected; tools are disabled for this task. Share a folder to enable them.";
 impl Host {
     pub fn new(mut store: Store, runtime: Arc<dyn Runtime>) -> Result<Arc<Self>, String> {
         store.recover()?;
@@ -38,7 +45,12 @@ impl Host {
         Ok(self.runtime.capabilities_for(&settings))
     }
     pub fn submit(self: &Arc<Self>, input: Submit) -> Result<Task, String> {
-        self.submit_budget(input, Budget::default())
+        let budget = if input.grant_id.is_some() {
+            Budget::with_tools()
+        } else {
+            Budget::default()
+        };
+        self.submit_budget(input, budget)
     }
     fn submit_budget(self: &Arc<Self>, input: Submit, budget: Budget) -> Result<Task, String> {
         // Registration and durable submission are serialized; no duplicate worker.
@@ -63,9 +75,13 @@ impl Host {
         }
         validate_conversation(&input.conversation)?;
         crate::runtime::endpoint(&input.settings.endpoint)?;
+        // Without a grant a task is one model step and no tools, as before.
+        let plain = input.grant_id.is_none() && (budget.model_steps != 1 || budget.tool_calls != 0);
         if input.idempotency_key.is_empty()
-            || budget.model_steps != 1
-            || budget.tool_calls != 0
+            || plain
+            || budget.model_steps == 0
+            || budget.model_steps > MAX_MODEL_STEPS
+            || budget.tool_calls > MAX_TOOL_CALLS
             || serde_json::to_vec(&input)
                 .map_err(|_| "Invalid input")?
                 .len()
@@ -73,12 +89,31 @@ impl Host {
         {
             return Err("Task exceeds the supported input or step budget.".into());
         }
+        if let Some(grant_id) = &input.grant_id {
+            // The grant is checked here and again before every call: a
+            // revocation between the two rejects the call, not just the task.
+            let grant = store.grant(grant_id)?;
+            if grant.device != store.device {
+                return Err("That folder was shared on another device.".into());
+            }
+            Folder::open(&grant)?;
+            if !self.runtime.capabilities_for(&input.settings).tools {
+                return Err("The selected runtime does not support tools.".into());
+            }
+        }
         if snapshot
             .tasks
             .iter()
             .any(|t| t.conversation_id == input.conversation.id && t.needs_review)
         {
             return Err("Review the uncertain action before continuing this conversation.".into());
+        }
+        if snapshot.tasks.iter().any(|t| {
+            t.conversation_id == input.conversation.id && t.state == Status::WaitingForApproval
+        }) {
+            return Err(
+                "Approve or deny the pending action before continuing this conversation.".into(),
+            );
         }
         let attempt = if let Some(previous) = &input.retry_of {
             let t = snapshot
@@ -108,20 +143,16 @@ impl Host {
         if conversation.messages.last().map(|m| m.role.as_str()) != Some("user") {
             return Err("A task must end with a user message.".into());
         }
-        let assistant_id = id();
-        conversation.messages.push(Message {
-            id: assistant_id.clone(),
-            role: "assistant".into(),
-            content: String::new(),
+        let assistant = Message {
             interrupted: true,
-            context: None,
-        });
+            ..Message::new("assistant", String::new())
+        };
         let mut task = Task {
             version: VERSION,
             id: id(),
             owner_device: store.device.clone(),
             conversation_id: conversation.id.clone(),
-            assistant_id,
+            assistant_id: assistant.id.clone(),
             idempotency_key: input.idempotency_key,
             retry_of: input.retry_of,
             attempt,
@@ -133,26 +164,71 @@ impl Host {
             needs_review: false,
             error: None,
             settings: input.settings,
+            grant_id: input.grant_id,
+            model_steps_used: 0,
+            tool_calls_used: 0,
         };
+        conversation.messages.push(assistant);
         store.save(&mut task, Some(&conversation), "submitted")?;
-        let (tx, rx) = watch::channel(false);
-        *cancel = Some((task.id.clone(), tx));
-        *self.interrupt_reason.lock().unwrap() = None;
-        let host = self.clone();
+        let rx = self.register(&mut cancel, &task.id);
         let output = task.clone();
-        // Worker is owned by the native host, not a webview promise/subscription.
+        self.spawn(task, conversation, rx, None);
+        Ok(output)
+    }
+    fn register(
+        &self,
+        cancel: &mut Option<(String, watch::Sender<bool>)>,
+        task_id: &str,
+    ) -> watch::Receiver<bool> {
+        let (tx, rx) = watch::channel(false);
+        *cancel = Some((task_id.to_string(), tx));
+        *self.interrupt_reason.lock().unwrap() = None;
+        rx
+    }
+    /// Worker is owned by the native host, not a webview promise/subscription.
+    fn spawn(
+        self: &Arc<Self>,
+        task: Task,
+        conversation: Conversation,
+        rx: watch::Receiver<bool>,
+        approval: Option<Approval>,
+    ) {
+        let host = self.clone();
         tauri::async_runtime::spawn(async move {
-            if let Err(error) = host.run(task, conversation, rx).await {
+            if let Err(error) = host.run(task, conversation, rx, approval).await {
                 *host.fault.lock().unwrap() = Some(error);
             }
             *host.cancel.lock().unwrap() = None;
         });
-        Ok(output)
     }
     pub fn cancel(&self, task_id: &str) -> Result<(), String> {
         let cancel = self.cancel.lock().unwrap();
         let mut store = self.store.lock().unwrap();
         let mut task = store.task(task_id)?;
+        if task.state == Status::WaitingForApproval && !task.needs_review {
+            // Stopping a paused task expires what it was waiting for.
+            let mut c = store.conversation(&task.conversation_id)?;
+            transition(&mut task, Status::Cancelled)?;
+            let mut expired = Vec::new();
+            for mut approval in store.approvals_for(task_id)? {
+                if approval.state == "pending" {
+                    approval.state = "expired".into();
+                    approval.decided_at = Some(now());
+                    c.messages.push(Message::tool_result(
+                        &approval_call(&approval),
+                        "The task was stopped before this action was approved; nothing was written.".into(),
+                        true,
+                    ));
+                    expired.push(approval);
+                }
+            }
+            return match expired.first() {
+                Some(approval) => {
+                    store.save_with_approval(&mut task, Some(&c), "cancelled", None, approval)
+                }
+                None => store.save(&mut task, Some(&c), "cancelled"),
+            };
+        }
         if !task.state.active() {
             return Ok(());
         }
@@ -186,12 +262,110 @@ impl Host {
         *self.interrupt_reason.lock().unwrap() = Some(reason.into());
         self.cancel(&task_id)
     }
+    /// Shares a folder with the file tools on this device.
+    pub fn grant_folder(&self, path: &str) -> Result<Grant, String> {
+        let (root, label) = tools::grant_root(path)?;
+        let mut store = self.store.lock().unwrap();
+        let grant = Grant {
+            id: id(),
+            device: store.device.clone(),
+            root: root.to_string_lossy().into_owned(),
+            label,
+            created_at: now(),
+            revoked_at: None,
+        };
+        store.save_grant(&grant)?;
+        Ok(grant)
+    }
+    /// Revokes a grant. Calls already queued against it are rejected when they
+    /// reach the executor; a pending approval fails when applied.
+    pub fn revoke_grant(&self, grant_id: &str) -> Result<(), String> {
+        let mut store = self.store.lock().unwrap();
+        let mut grant = store.grant(grant_id)?;
+        if grant.device != store.device {
+            return Err("That folder was shared on another device.".into());
+        }
+        if grant.revoked_at.is_none() {
+            grant.revoked_at = Some(now());
+            store.save_grant(&grant)?;
+        }
+        Ok(())
+    }
+    /// Takes a pending approval and its waiting task under the host locks, so
+    /// a decision is made once, on the owning device, with no worker running.
+    fn decide(&self, approval_id: &str) -> Result<(Approval, Task, Conversation), String> {
+        let store = self.store.lock().unwrap();
+        let approval = store.approval(approval_id)?;
+        let task = store.task(&approval.task_id)?;
+        if task.state != Status::WaitingForApproval || task.needs_review {
+            return Err("This task is not waiting for approval.".into());
+        }
+        if approval.state != "pending" {
+            return Err("This action was already decided.".into());
+        }
+        if approval.device != store.device {
+            return Err("Approve this action on the device that proposed it.".into());
+        }
+        let c = store.conversation(&task.conversation_id)?;
+        Ok((approval, task, c))
+    }
+    /// Approves the action and resumes the task. The approval and the state
+    /// change commit together; the executor re-checks the binding before writing.
+    pub fn approve(self: &Arc<Self>, approval_id: &str) -> Result<(), String> {
+        let mut cancel = self.cancel.lock().unwrap();
+        if cancel.is_some() {
+            return Err("A task is already running on this device.".into());
+        }
+        let (mut approval, mut task, c) = self.decide(approval_id)?;
+        approval.state = "approved".into();
+        approval.decided_at = Some(now());
+        transition(&mut task, Status::Running)?;
+        self.store
+            .lock()
+            .unwrap()
+            .save_with_approval(&mut task, None, "approved", None, &approval)?;
+        let rx = self.register(&mut cancel, &task.id);
+        self.spawn(task, c, rx, Some(approval));
+        Ok(())
+    }
+    /// Denies the action: nothing runs, the task ends cancelled, and the model
+    /// is told why in the conversation record.
+    pub fn deny(&self, approval_id: &str) -> Result<(), String> {
+        let _cancel = self.cancel.lock().unwrap();
+        let (mut approval, mut task, mut c) = self.decide(approval_id)?;
+        approval.state = "denied".into();
+        approval.decided_at = Some(now());
+        transition(&mut task, Status::Cancelled)?;
+        c.messages.push(Message::tool_result(
+            &approval_call(&approval),
+            "The user denied this action; nothing was written.".into(),
+            true,
+        ));
+        self.store.lock().unwrap().save_with_approval(
+            &mut task,
+            Some(&c),
+            "denied",
+            None,
+            &approval,
+        )
+    }
     fn persist(
         &self,
         task: &mut Task,
         c: &Conversation,
         state: Option<Status>,
         kind: &str,
+    ) -> Result<(), String> {
+        self.checkpoint(task, c, state, kind, None, None)
+    }
+    fn checkpoint(
+        &self,
+        task: &mut Task,
+        c: &Conversation,
+        state: Option<Status>,
+        kind: &str,
+        step: Option<(&str, &str)>,
+        approval: Option<&Approval>,
     ) -> Result<(), String> {
         let mut store = self.store.lock().unwrap();
         // Cancellation wins over a stale chunk/completion already in flight.
@@ -205,18 +379,333 @@ impl Host {
         if let Some(state) = state {
             transition(task, state)?;
         }
-        store.save(task, Some(c), kind)
+        match (step, approval) {
+            (_, Some(approval)) => store.save_with_approval(task, Some(c), kind, step, approval),
+            (Some(step), None) => store.save_step(task, Some(c), kind, step),
+            (None, None) => store.save(task, Some(c), kind),
+        }
+    }
+    /// Ends a task whose cancellation was requested, truthfully: `cancelled`
+    /// only when the runtime confirms inference stopped.
+    fn settle_cancel(&self, task: &mut Task, c: &mut Conversation) -> Result<(), String> {
+        if task.state != Status::Cancelling {
+            self.persist(task, c, Some(Status::Cancelling), "cancel-requested")?;
+        }
+        let confirmed = self.runtime.capabilities_for(&task.settings).cancellation == "confirmed";
+        task.cancellation = if confirmed {
+            "confirmed"
+        } else {
+            "client-disconnected-backend-unconfirmed"
+        }
+        .into();
+        let reason = self.interrupt_reason.lock().unwrap().take();
+        let interrupted = reason.is_some();
+        task.error = reason;
+        if let Some(last) = c.messages.last_mut() {
+            if last.role == "assistant" {
+                last.interrupted = true;
+            }
+        }
+        self.persist(
+            task,
+            c,
+            Some(if confirmed && !interrupted {
+                Status::Cancelled
+            } else {
+                Status::Interrupted
+            }),
+            "cancel-finished",
+        )
     }
     async fn run(
         &self,
         mut task: Task,
         mut c: Conversation,
         mut cancel: watch::Receiver<bool>,
+        approval: Option<Approval>,
     ) -> Result<(), String> {
-        self.persist(&mut task, &c, Some(Status::Running), "started")?;
+        match approval {
+            None => {
+                self.persist(&mut task, &c, Some(Status::Running), "started")?;
+                task.model_steps_used = 1;
+                if let Flow::Done = self.step(&mut task, &mut c, &mut cancel).await? {
+                    return Ok(());
+                }
+            }
+            Some(approval) => {
+                if let Flow::Done = self.apply(&mut task, &mut c, approval).await? {
+                    return Ok(());
+                }
+            }
+        }
+        loop {
+            if *cancel.borrow() || task.state == Status::Cancelling {
+                return self.settle_cancel(&mut task, &mut c);
+            }
+            let Some(call) = outstanding_calls(&c).into_iter().next() else {
+                let last = c.messages.last_mut().expect("conversation has messages");
+                if last.role == "assistant" {
+                    last.interrupted = false;
+                    self.persist(&mut task, &c, Some(Status::Completed), "finished")?;
+                    if task.state == Status::Cancelling {
+                        continue;
+                    }
+                    return Ok(());
+                }
+                // The model's calls are answered: give it another step.
+                task.model_steps_used += 1;
+                if task.model_steps_used > task.budget.model_steps {
+                    task.error = Some("Step budget exhausted before the model finished. Retry to start a new attempt.".into());
+                    self.persist(&mut task, &c, Some(Status::Failed), "step-budget")?;
+                    if task.state == Status::Cancelling {
+                        continue;
+                    }
+                    return Ok(());
+                }
+                let assistant = Message {
+                    interrupted: true,
+                    ..Message::new("assistant", String::new())
+                };
+                task.assistant_id = assistant.id.clone();
+                task.step_id = id();
+                c.messages.push(assistant);
+                self.persist(&mut task, &c, None, "step")?;
+                if task.state == Status::Cancelling {
+                    continue;
+                }
+                if let Flow::Done = self.step(&mut task, &mut c, &mut cancel).await? {
+                    return Ok(());
+                }
+                continue;
+            };
+            if let Flow::Done = self.handle_call(&mut task, &mut c, &call).await? {
+                return Ok(());
+            }
+        }
+    }
+    /// Validates one call the model made and either answers it (read scope),
+    /// pauses the task for approval (write scope), or records the rejection.
+    async fn handle_call(
+        &self,
+        task: &mut Task,
+        c: &mut Conversation,
+        call: &ToolCall,
+    ) -> Result<Flow, String> {
+        let Some(grant_id) = task.grant_id.clone() else {
+            task.error = Some(TOOLS_DISABLED.into());
+            self.persist(task, c, Some(Status::Failed), "tool-rejected")?;
+            return Ok(Flow::Done);
+        };
+        task.tool_calls_used += 1;
+        if task.tool_calls_used > task.budget.tool_calls {
+            task.error = Some(
+                "Tool budget exhausted before the model finished. Retry to start a new attempt."
+                    .into(),
+            );
+            self.persist(task, c, Some(Status::Failed), "tool-budget")?;
+            return Ok(Flow::Done);
+        }
+        let reject = |this: &Self, task: &mut Task, c: &mut Conversation, message: String| {
+            c.messages.push(Message::tool_result(call, message, true));
+            this.persist(task, c, None, "tool-rejected")
+        };
+        let action = match tools::parse(call) {
+            Ok(action) => action,
+            Err(message) => {
+                reject(self, task, c, message)?;
+                return Ok(Flow::Continue);
+            }
+        };
+        // Grants are enforced by the host at call time, never by model output.
+        let grant = self.store.lock().unwrap().grant(&grant_id)?;
+        let folder = match Folder::open(&grant) {
+            Ok(folder) => folder,
+            Err(message) => {
+                reject(self, task, c, message)?;
+                return Ok(Flow::Continue);
+            }
+        };
+        match action {
+            Action::WriteNote { path, content } => {
+                let expected = match folder.version(&path) {
+                    Ok(version) => version,
+                    Err(message) => {
+                        reject(self, task, c, message)?;
+                        return Ok(Flow::Continue);
+                    }
+                };
+                let arguments = serde_json::json!({"path": path, "content": content});
+                let approval = Approval {
+                    id: id(),
+                    task_id: task.id.clone(),
+                    tool_call_id: call.id.clone(),
+                    device: grant.device.clone(),
+                    tool: call.name.clone(),
+                    binding: tools::binding(
+                        &grant.device,
+                        &call.name,
+                        &arguments,
+                        expected.as_deref(),
+                    ),
+                    arguments,
+                    target: path,
+                    expected_version: expected,
+                    state: "pending".into(),
+                    created_at: now(),
+                    decided_at: None,
+                };
+                self.checkpoint(
+                    task,
+                    c,
+                    Some(Status::WaitingForApproval),
+                    "approval-requested",
+                    None,
+                    Some(&approval),
+                )?;
+                // The worker ends here; `approve` starts a new one.
+                Ok(if task.state == Status::Cancelling {
+                    Flow::Continue
+                } else {
+                    Flow::Done
+                })
+            }
+            read => {
+                let result = tokio::time::timeout(
+                    std::time::Duration::from_millis(tools::TOOL_TIMEOUT_MS),
+                    tokio::task::spawn_blocking(move || match read {
+                        Action::List { path } => folder.list(&path),
+                        Action::Search { query, path } => folder.search(&query, &path),
+                        Action::Read { path, offset } => folder.read(&path, offset),
+                        Action::WriteNote { .. } => unreachable!("handled above"),
+                    }),
+                )
+                .await
+                .map_err(|_| "The tool took too long and was abandoned.".to_string())
+                .and_then(|joined| joined.map_err(|_| "The tool stopped unexpectedly.".to_string()))
+                .and_then(|result| result);
+                let (text, is_error) = tools::render(&result);
+                c.messages.push(Message::tool_result(call, text, is_error));
+                self.persist(task, c, None, "tool-result")?;
+                Ok(Flow::Continue)
+            }
+        }
+    }
+    /// Runs an approved write. Intent (an `external-action` step, pending)
+    /// commits before the write and its outcome right after, so a crash in
+    /// between is recovered as "outcome unknown, review required" rather than
+    /// replayed.
+    async fn apply(
+        &self,
+        task: &mut Task,
+        c: &mut Conversation,
+        mut approval: Approval,
+    ) -> Result<Flow, String> {
+        let call = approval_call(&approval);
+        task.step_id = id();
+        let prepared = (|| -> Result<(Folder, String, String), String> {
+            let grant_id = task.grant_id.clone().ok_or(TOOLS_DISABLED)?;
+            let grant = self.store.lock().unwrap().grant(&grant_id)?;
+            if grant.device != approval.device {
+                return Err("Approve this action on the device that proposed it.".into());
+            }
+            let folder = Folder::open(&grant)?;
+            let Action::WriteNote { path, content } = tools::parse(&call)? else {
+                return Err("Only notes can be approved.".into());
+            };
+            let binding = tools::binding(
+                &approval.device,
+                &approval.tool,
+                &approval.arguments,
+                approval.expected_version.as_deref(),
+            );
+            if binding != approval.binding || path != approval.target {
+                return Err(
+                    "The approval does not match the proposed action; nothing was written.".into(),
+                );
+            }
+            Ok((folder, path, content))
+        })();
+        let (folder, path, content) = match prepared {
+            Ok(prepared) => prepared,
+            Err(message) => {
+                approval.state = "failed".into();
+                c.messages.push(Message::tool_result(&call, message, true));
+                self.checkpoint(task, c, None, "action-failed", None, Some(&approval))?;
+                return Ok(Flow::Continue);
+            }
+        };
+        self.checkpoint(
+            task,
+            c,
+            None,
+            "action-started",
+            Some(("external-action", "pending")),
+            None,
+        )?;
+        if task.state == Status::Cancelling {
+            // Nothing ran; the pending marker is cleared with the cancellation.
+            self.checkpoint(
+                task,
+                c,
+                None,
+                "action-skipped",
+                Some(("external-action", "skipped")),
+                None,
+            )?;
+            return Ok(Flow::Continue);
+        }
+        let expected = approval.expected_version.clone();
+        let result = tokio::time::timeout(
+            std::time::Duration::from_millis(tools::TOOL_TIMEOUT_MS),
+            tokio::task::spawn_blocking(move || {
+                folder.write_note(&path, &content, expected.as_deref())
+            }),
+        )
+        .await
+        .map_err(|_| "The write took too long; check the file before retrying.".to_string())
+        .and_then(|joined| {
+            joined.map_err(|_| {
+                "The write stopped unexpectedly; check the file before retrying.".to_string()
+            })
+        })
+        .and_then(|result| result);
+        let (text, is_error) = tools::render(&result);
+        let outcome: &str = if is_error { "failed" } else { "applied" };
+        approval.state = outcome.into();
+        c.messages.push(Message::tool_result(&call, text, is_error));
+        self.checkpoint(
+            task,
+            c,
+            None,
+            "action-finished",
+            Some(("external-action", outcome)),
+            Some(&approval),
+        )?;
+        Ok(Flow::Continue)
+    }
+    /// One generation step into the task's current assistant message. Tool
+    /// calls the model makes are recorded on that message for the loop to act on.
+    async fn step(
+        &self,
+        task: &mut Task,
+        c: &mut Conversation,
+        cancel: &mut watch::Receiver<bool>,
+    ) -> Result<Flow, String> {
         let messages = c.messages[..c.messages.len() - 1].to_vec();
+        let tools = match &task.grant_id {
+            Some(grant_id) => {
+                let grant = self.store.lock().unwrap().grant(grant_id)?;
+                Some(ToolContext {
+                    folder: grant.label,
+                    tools: tools::registry(),
+                })
+            }
+            None => None,
+        };
         let (tx, mut rx) = mpsc::channel(8);
-        let future = self.runtime.generate(task.settings.clone(), messages, tx);
+        let future = self
+            .runtime
+            .generate(task.settings.clone(), messages, tools, tx);
         tokio::pin!(future);
         let deadline = tokio::time::sleep(std::time::Duration::from_millis(task.budget.timeout_ms));
         tokio::pin!(deadline);
@@ -224,50 +713,23 @@ impl Host {
         let mut channel_open = true;
         loop {
             if *cancel.borrow() || task.state == Status::Cancelling {
-                if task.state != Status::Cancelling {
-                    self.persist(&mut task, &c, Some(Status::Cancelling), "cancel-requested")?;
-                }
-                let confirmed =
-                    self.runtime.capabilities_for(&task.settings).cancellation == "confirmed";
-                task.cancellation = if confirmed {
-                    "confirmed"
-                } else {
-                    "client-disconnected-backend-unconfirmed"
-                }
-                .into();
-                let reason = self.interrupt_reason.lock().unwrap().take();
-                let interrupted = reason.is_some();
-                task.error = reason;
-                self.persist(
-                    &mut task,
-                    &c,
-                    Some(if confirmed && !interrupted {
-                        Status::Cancelled
-                    } else {
-                        Status::Interrupted
-                    }),
-                    "cancel-finished",
-                )?;
-                return Ok(());
+                self.settle_cancel(task, c)?;
+                return Ok(Flow::Done);
             }
             if !channel_open {
                 if let Some(result) = result.take() {
-                    let state = match result {
-                        Ok(()) => {
-                            c.messages.last_mut().unwrap().interrupted = false;
-                            Status::Completed
-                        }
+                    return match result {
+                        Ok(()) => Ok(Flow::Continue),
                         Err(error) => {
                             task.error = Some(error);
-                            Status::Failed
+                            self.persist(task, c, Some(Status::Failed), "finished")?;
+                            if task.state == Status::Cancelling {
+                                c.messages.last_mut().unwrap().interrupted = true;
+                                continue;
+                            }
+                            Ok(Flow::Done)
                         }
                     };
-                    self.persist(&mut task, &c, Some(state), "finished")?;
-                    if task.state == Status::Cancelling {
-                        c.messages.last_mut().unwrap().interrupted = true;
-                        continue;
-                    }
-                    return Ok(());
                 }
             }
             tokio::select! {
@@ -276,9 +738,9 @@ impl Host {
                 _ = &mut deadline => {
                     task.error = Some("Task deadline exceeded. Backend cancellation is unconfirmed.".into());
                     task.cancellation = "client-disconnected-backend-unconfirmed".into();
-                    self.persist(&mut task, &c, Some(Status::Interrupted), "timeout")?;
+                    self.persist(task, c, Some(Status::Interrupted), "timeout")?;
                     if task.state == Status::Cancelling { continue; }
-                    return Ok(());
+                    return Ok(Flow::Done);
                 },
                 event = rx.recv(), if channel_open => match event {
                     Some(GenerationEvent::Text(text)) => {
@@ -286,24 +748,48 @@ impl Host {
                         if message.content.len() + text.len() > task.budget.output_bytes {
                             task.error = Some("Output budget exceeded. Backend cancellation is unconfirmed.".into());
                             task.cancellation = "client-disconnected-backend-unconfirmed".into();
-                            self.persist(&mut task, &c, Some(Status::Failed), "output-limit")?;
+                            self.persist(task, c, Some(Status::Failed), "output-limit")?;
                             if task.state == Status::Cancelling { continue; }
-                            return Ok(());
+                            return Ok(Flow::Done);
                         }
                         message.content.push_str(&text);
-                        self.persist(&mut task, &c, None, "output")?;
+                        self.persist(task, c, None, "output")?;
                     },
-                    Some(GenerationEvent::ToolRequest(request)) => {
-                        task.error = Some(validate_tool(&request).unwrap_err());
-                        self.persist(&mut task, &c, Some(Status::Failed), "tool-rejected")?;
-                        if task.state == Status::Cancelling { continue; }
-                        return Ok(());
+                    Some(GenerationEvent::ToolRequest(call)) => {
+                        // Recorded, not executed: the loop validates it afterwards.
+                        let message = c.messages.last_mut().unwrap();
+                        message.tool_calls.get_or_insert_with(Vec::new).push(call);
+                        self.persist(task, c, None, "tool-requested")?;
                     },
                     None => channel_open = false,
                 },
                 value = &mut future, if result.is_none() => result = Some(value),
             }
         }
+    }
+}
+/// The calls of the latest assistant message that no tool message answers yet.
+fn outstanding_calls(c: &Conversation) -> Vec<ToolCall> {
+    let Some(index) = c.messages.iter().rposition(|m| m.role == "assistant") else {
+        return Vec::new();
+    };
+    let answered: Vec<&str> = c.messages[index + 1..]
+        .iter()
+        .filter_map(|m| m.tool_call_id.as_deref())
+        .collect();
+    c.messages[index]
+        .tool_calls
+        .iter()
+        .flatten()
+        .filter(|call| !answered.contains(&call.id.as_str()))
+        .cloned()
+        .collect()
+}
+fn approval_call(approval: &Approval) -> ToolCall {
+    ToolCall {
+        id: approval.tool_call_id.clone(),
+        name: approval.tool.clone(),
+        arguments: approval.arguments.clone(),
     }
 }
 pub fn transition(task: &mut Task, next: Status) -> Result<(), String> {
@@ -315,12 +801,6 @@ pub fn transition(task: &mut Task, next: Status) -> Result<(), String> {
     }
     task.state = next;
     Ok(())
-}
-pub fn validate_tool(value: &serde_json::Value) -> Result<(), String> {
-    if !value.is_object() || !value["name"].is_string() || !value["arguments"].is_object() {
-        return Err("Malformed tool request rejected; no action was executed.".into());
-    }
-    Err("Unknown or unauthorized tool rejected; tools are disabled in this release.".into())
 }
 #[cfg(test)]
 #[path = "host_tests.rs"]

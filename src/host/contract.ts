@@ -40,6 +40,37 @@ export type Task = {
   needsReview: boolean;
   error: string | null;
   settings: Settings;
+  /** The folder grant that enables tools for this task (desktop app only). */
+  grantId?: string | null;
+  modelStepsUsed?: number;
+  toolCallsUsed?: number;
+};
+/** Permission to use the file tools inside one folder, on one device. */
+export type Grant = {
+  id: string;
+  device: string;
+  root: string;
+  label: string;
+  createdAt: number;
+  revokedAt: number | null;
+};
+/**
+ * One action the user must approve before it runs. Bound to the exact tool,
+ * arguments, device and the target's current content.
+ */
+export type Approval = {
+  id: string;
+  taskId: string;
+  toolCallId: string;
+  device: string;
+  tool: string;
+  arguments: Record<string, unknown>;
+  target: string;
+  expectedVersion: string | null;
+  binding: string;
+  state: "pending" | "approved" | "applied" | "failed" | "denied" | "expired";
+  createdAt: number;
+  decidedAt: number | null;
 };
 export type TaskEvent = {
   id: string;
@@ -54,12 +85,16 @@ export type Snapshot = {
   conversations: Conversation[];
   tasks: Task[];
   settings: Settings;
+  grants?: Grant[];
+  approvals?: Approval[];
 };
 export type Submit = {
   idempotencyKey: string;
   conversation: Conversation;
   settings: Settings;
   retryOf: string | null;
+  /** A live folder grant on this device enables the file tools. */
+  grantId?: string | null;
 };
 export type Capabilities = {
   version: number;
@@ -86,9 +121,19 @@ export interface DeskHost {
   cancel(taskId: string): Promise<void>;
   saveSettings(settings: Settings): Promise<void>;
   deleteConversation(id: string): Promise<void>;
+  /** Shares a folder with the file tools on this device. */
+  grantFolder(path: string): Promise<Grant>;
+  revokeGrant(grantId: string): Promise<void>;
+  /** Decides a pending action; approving resumes the task. */
+  approve(approvalId: string): Promise<void>;
+  deny(approvalId: string): Promise<void>;
 }
 export function isActive(task: Task) {
   return ["queued", "running", "cancelling"].includes(task.state);
+}
+/** Paused on a proposed action the user has not decided yet. */
+export function isWaiting(task: Task) {
+  return task.state === "waiting-for-approval" && !task.needsReview;
 }
 const transitions: Record<TaskState, TaskState[]> = {
   queued: ["running", "interrupted", "cancelling"],
@@ -99,7 +144,8 @@ const transitions: Record<TaskState, TaskState[]> = {
     "interrupted",
     "waiting-for-approval",
   ],
-  "waiting-for-approval": ["cancelled"],
+  // Approved: the worker resumes. Denied or stopped: cancelled.
+  "waiting-for-approval": ["running", "cancelled"],
   cancelling: ["cancelled", "interrupted"],
   cancelled: [],
   completed: [],
@@ -122,6 +168,8 @@ export function validateTool(request: unknown): never {
   )
     throw new Error("Malformed tool request rejected; no action was executed.");
   throw new Error(
-    "Unknown or unauthorized tool rejected; tools are disabled in this release.",
+    "Unknown or unauthorized tool rejected; tools are disabled in the browser panel.",
   );
 }
+export const desktopOnly =
+  "Folder tools are available in the Flare Desk app, not in the browser panel.";

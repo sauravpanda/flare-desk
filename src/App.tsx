@@ -12,6 +12,7 @@ import {
   ChevronDown,
   Code2,
   Flame,
+  FolderOpen,
   Leaf,
   MessageSquare,
   Monitor,
@@ -29,9 +30,10 @@ import {
 } from "lucide-react";
 import Markdown from "react-markdown";
 import { getModels, normalizeEndpoint } from "./api";
-import { desk, nativeModels } from "./host/client";
+import { desk, desktopTools, nativeModels } from "./host/client";
 import NativeModelFields, { fileName, type ModelState } from "./NativeModel";
-import { isActive } from "./host/contract";
+import { isActive, isWaiting } from "./host/contract";
+import { ApprovalCard, ToolCalls, ToolResult } from "./ToolActivity";
 import { defaults } from "./types";
 import type { Conversation, Message, Settings, PageContext } from "./types";
 import { isExtension } from "./browser-context";
@@ -118,6 +120,45 @@ export default function App() {
     .filter((t) => t.conversationId === activeId)
     .at(-1);
   const taskError = activeTask?.error ?? "";
+  // Folder tools: a live grant picked here, or the one this conversation's
+  // last task used. Revoked grants drop out of both.
+  const grants = (host.snapshot?.grants ?? []).filter((g) => !g.revokedAt);
+  const [pickedGrant, setPickedGrant] = useState<string | null>(null);
+  const grant =
+    grants.find((g) => g.id === pickedGrant) ??
+    grants.find((g) => g.id === activeTask?.grantId) ??
+    null;
+  const waiting = !!activeTask && isWaiting(activeTask);
+  const pendingApproval = waiting
+    ? (host.snapshot?.approvals ?? []).find(
+        (a) => a.taskId === activeTask.id && a.state === "pending",
+      )
+    : undefined;
+  async function shareFolder() {
+    setError("");
+    try {
+      const { open } = await import("@tauri-apps/plugin-dialog");
+      const picked = await open({
+        directory: true,
+        multiple: false,
+        title: "Share a folder with Flare",
+      });
+      if (typeof picked !== "string") return;
+      const shared = await desk.grantFolder(picked);
+      setPickedGrant(shared.id);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  }
+  async function decide(action: "approve" | "deny") {
+    if (!pendingApproval) return;
+    setError("");
+    try {
+      await desk[action](pendingApproval.id);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  }
   useEffect(() => {
     if (!activeId && runningTask) setActiveId(runningTask.conversationId);
   }, [activeId, runningTask?.conversationId]);
@@ -190,6 +231,7 @@ export default function App() {
   function newChat() {
     if (busy) return;
     setActiveId(null);
+    setPickedGrant(null);
     setContext(null);
     setHistoryOpen(false);
     setDraft("");
@@ -223,6 +265,7 @@ export default function App() {
         conversation: next,
         settings,
         retryOf: retry ? (activeTask?.id ?? null) : null,
+        grantId: grant?.id ?? null,
       });
       setActiveId(id);
       setContext(null);
@@ -307,6 +350,7 @@ export default function App() {
                   disabled={busy}
                   onClick={() => {
                     setActiveId(c.id);
+                    setPickedGrant(null);
                     setContext(null);
                     setHistoryOpen(false);
                     setDraft("");
@@ -447,49 +491,60 @@ export default function App() {
               aria-label="Chat messages"
               aria-busy={busy}
             >
-              {messages.map((m) => (
-                <article key={m.id} className={`message ${m.role}`}>
-                  <div className="message-avatar">
-                    {m.role === "assistant" ? <Flame size={18} /> : "Y"}
-                  </div>
-                  <div className="message-body">
-                    <div className="message-name">
-                      {m.role === "assistant" ? "Flare" : "You"}
-                      {m.role === "assistant" && <span>LOCAL</span>}
+              {messages.map((m) =>
+                m.role === "tool" ? (
+                  <ToolResult key={m.id} message={m} />
+                ) : (
+                  <article key={m.id} className={`message ${m.role}`}>
+                    <div className="message-avatar">
+                      {m.role === "assistant" ? <Flame size={18} /> : "Y"}
                     </div>
-                    <div className="markdown">
-                      <Markdown
-                        components={{
-                          img: ({ alt }) => (
-                            <span>[Image: {alt || "image"}]</span>
-                          ),
-                          a: ({ children }) => <span>{children}</span>,
-                        }}
-                      >
-                        {m.content ||
-                          (busy ? "Thinking…" : "Response stopped.")}
-                      </Markdown>
+                    <div className="message-body">
+                      <div className="message-name">
+                        {m.role === "assistant" ? "Flare" : "You"}
+                        {m.role === "assistant" && <span>LOCAL</span>}
+                      </div>
+                      {(m.content || !m.toolCalls?.length) && (
+                        <div className="markdown">
+                          <Markdown
+                            components={{
+                              img: ({ alt }) => (
+                                <span>[Image: {alt || "image"}]</span>
+                              ),
+                              a: ({ children }) => <span>{children}</span>,
+                            }}
+                          >
+                            {m.content ||
+                              (busy || waiting
+                                ? "Thinking…"
+                                : "Response stopped.")}
+                          </Markdown>
+                        </div>
+                      )}
+                      {!!m.toolCalls?.length && (
+                        <ToolCalls calls={m.toolCalls} />
+                      )}
+                      {m.context && (
+                        <details className="sent-context">
+                          <summary>
+                            {m.context.kind === "selection"
+                              ? "Selected text"
+                              : "Page text"}
+                            : {m.context.title}
+                          </summary>
+                          <small>{m.context.url}</small>
+                          <pre>{m.context.text}</pre>
+                        </details>
+                      )}
+                      {m.interrupted && !busy && !waiting && m.content && (
+                        <small className="interrupted">
+                          Response interrupted
+                        </small>
+                      )}
                     </div>
-                    {m.context && (
-                      <details className="sent-context">
-                        <summary>
-                          {m.context.kind === "selection"
-                            ? "Selected text"
-                            : "Page text"}
-                          : {m.context.title}
-                        </summary>
-                        <small>{m.context.url}</small>
-                        <pre>{m.context.text}</pre>
-                      </details>
-                    )}
-                    {m.interrupted && !busy && m.content && (
-                      <small className="interrupted">
-                        Response interrupted
-                      </small>
-                    )}
-                  </div>
-                </article>
-              ))}
+                  </article>
+                ),
+              )}
               <div ref={bottom} />
             </section>
           )}
@@ -500,6 +555,15 @@ export default function App() {
               value={context}
               onChange={setContext}
               busy={busy}
+            />
+          )}
+          {pendingApproval && (
+            <ApprovalCard
+              approval={pendingApproval}
+              folder={grant?.label ?? "the shared folder"}
+              busy={busy}
+              onApprove={() => void decide("approve")}
+              onDeny={() => void decide("deny")}
             />
           )}
           {(error || taskError || storageError) && (
@@ -527,6 +591,14 @@ export default function App() {
               {activeTask.needsReview && (
                 <span> · Action outcome unknown; review required.</span>
               )}
+              {waiting && <span> · Waiting for your decision above.</span>}
+              {!!activeTask.toolCallsUsed && (
+                <span>
+                  {" "}
+                  · {activeTask.toolCallsUsed}/{activeTask.budget.toolCalls}{" "}
+                  tool calls
+                </span>
+              )}
               {["interrupted", "cancelled"].includes(activeTask.state) &&
                 !taskError &&
                 !activeTask.needsReview && (
@@ -546,7 +618,14 @@ export default function App() {
             <textarea
               ref={textarea}
               aria-label="Message Flare"
-              placeholder="Let’s start with a thought…"
+              placeholder={
+                waiting
+                  ? "Approve or deny the proposed note to continue…"
+                  : grant
+                    ? `Ask about the files in ${grant.label}…`
+                    : "Let’s start with a thought…"
+              }
+              disabled={waiting}
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
               onKeyDown={(e) => {
@@ -572,10 +651,44 @@ export default function App() {
                 <span>{settings.model}</span>
                 <ChevronDown size={12} />
               </button>
+              {desktopTools &&
+                (grant ? (
+                  <span className="folder-chip" title={grant.root}>
+                    <FolderOpen size={13} aria-hidden="true" />
+                    <span>{grant.label}</span>
+                    <button
+                      type="button"
+                      aria-label={`Stop sharing ${grant.label}`}
+                      disabled={busy || waiting}
+                      onClick={() => {
+                        setPickedGrant(null);
+                        void desk
+                          .revokeGrant(grant.id)
+                          .catch((e) => setError(String(e)));
+                      }}
+                    >
+                      <X size={12} />
+                    </button>
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    className="folder-share"
+                    disabled={busy || waiting}
+                    onClick={() => void shareFolder()}
+                  >
+                    <FolderOpen size={13} aria-hidden="true" />
+                    <span>Share folder</span>
+                  </button>
+                ))}
               <span className="composer-hint">
                 {runningTask
-                  ? "Generating on your device"
-                  : "Shift + Enter for a new line"}
+                  ? activeTask?.toolCallsUsed
+                    ? "Working in your folder"
+                    : "Generating on your device"
+                  : grant
+                    ? "Reads run in the folder; notes wait for approval"
+                    : "Shift + Enter for a new line"}
               </span>
               {runningTask ? (
                 <button
@@ -596,7 +709,7 @@ export default function App() {
                   type="submit"
                   className="send"
                   aria-label="Send message"
-                  disabled={busy || !draft.trim()}
+                  disabled={busy || waiting || !draft.trim()}
                 >
                   <ArrowUp size={19} />
                 </button>

@@ -56,16 +56,61 @@ impl Default for RuntimeKind {
         }
     }
 }
+/// One tool invocation the model asked for. The id ties the request to the
+/// `tool` message that carries its result (or its rejection).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolCall {
+    pub id: String,
+    pub name: String,
+    pub arguments: Value,
+}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Message {
     pub id: String,
+    /// `user`, `assistant`, or `tool` (a tool result, always answering one of
+    /// the preceding assistant message's `tool_calls`).
     pub role: String,
     pub content: String,
     #[serde(default)]
     pub interrupted: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub context: Option<Value>,
+    /// Assistant only: the calls the host validated and acted on (or rejected).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_calls: Option<Vec<ToolCall>>,
+    /// Tool results only: which call this answers, and the tool's name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_call_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Tool results only: the call was rejected or failed; `content` says why.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_error: bool,
+}
+impl Message {
+    pub fn new(role: &str, content: String) -> Self {
+        Self {
+            id: id(),
+            role: role.into(),
+            content,
+            interrupted: false,
+            context: None,
+            tool_calls: None,
+            tool_call_id: None,
+            name: None,
+            is_error: false,
+        }
+    }
+    pub fn tool_result(call: &ToolCall, content: String, is_error: bool) -> Self {
+        Self {
+            tool_call_id: Some(call.id.clone()),
+            name: Some(call.name.clone()),
+            is_error,
+            ..Self::new("tool", content)
+        }
+    }
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -101,16 +146,24 @@ impl Status {
                     Completed | Failed | Cancelling | Interrupted | WaitingForApproval
                 )
                 | (Cancelling, Cancelled | Interrupted)
-                | (WaitingForApproval, Cancelled)
+                // Approved: the worker resumes. Denied or stopped: cancelled.
+                | (WaitingForApproval, Running | Cancelled)
         )
     }
 }
+/// Hard ceilings a task budget may never exceed, whatever the caller asks.
+pub const MAX_MODEL_STEPS: u32 = 8;
+pub const MAX_TOOL_CALLS: u32 = 12;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Budget {
+    /// Generation steps the task may take. Each tool round trip costs one.
     pub model_steps: u32,
+    /// Tool calls the host will validate; rejected calls count too.
     pub tool_calls: u32,
+    /// Deadline for one generation step, and for one tool execution.
     pub timeout_ms: u64,
+    /// Bytes of generated text per assistant message.
     pub output_bytes: usize,
     pub input_bytes: usize,
 }
@@ -122,6 +175,16 @@ impl Default for Budget {
             timeout_ms: 180_000,
             output_bytes: 65_536,
             input_bytes: 262_144,
+        }
+    }
+}
+impl Budget {
+    /// The budget a task gets when a folder grant enables tools.
+    pub fn with_tools() -> Self {
+        Self {
+            model_steps: 6,
+            tool_calls: 8,
+            ..Self::default()
         }
     }
 }
@@ -144,6 +207,50 @@ pub struct Task {
     pub needs_review: bool,
     pub error: Option<String>,
     pub settings: Settings,
+    /// The folder grant that enables tools for this task, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grant_id: Option<String>,
+    #[serde(default)]
+    pub model_steps_used: u32,
+    #[serde(default)]
+    pub tool_calls_used: u32,
+}
+/// Permission to use the file tools inside one folder, on one device. A grant
+/// is revoked, never deleted, so the activity record stays explainable.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Grant {
+    pub id: String,
+    pub device: String,
+    /// The folder's canonical path. Every tool path resolves inside it.
+    pub root: String,
+    /// The folder name, for display.
+    pub label: String,
+    pub created_at: u64,
+    pub revoked_at: Option<u64>,
+}
+/// One action the user must approve before it runs. It binds the exact tool,
+/// arguments, target device, and the target's current content; if any of them
+/// change, applying it fails and the model must ask again.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Approval {
+    pub id: String,
+    pub task_id: String,
+    pub tool_call_id: String,
+    pub device: String,
+    pub tool: String,
+    pub arguments: Value,
+    /// The file the action writes, relative to the grant root.
+    pub target: String,
+    /// SHA-256 of the target as it is now; `None` means it does not exist yet.
+    pub expected_version: Option<String>,
+    /// SHA-256 over device, tool, arguments and expected version.
+    pub binding: String,
+    /// `pending`, `approved`, `applied`, `failed`, `denied`, or `expired`.
+    pub state: String,
+    pub created_at: u64,
+    pub decided_at: Option<u64>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -162,6 +269,10 @@ pub struct Snapshot {
     pub conversations: Vec<Conversation>,
     pub tasks: Vec<Task>,
     pub settings: Settings,
+    #[serde(default)]
+    pub grants: Vec<Grant>,
+    #[serde(default)]
+    pub approvals: Vec<Approval>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -170,6 +281,33 @@ pub struct Submit {
     pub conversation: Conversation,
     pub settings: Settings,
     pub retry_of: Option<String>,
+    /// A live folder grant on this device enables the file tools.
+    #[serde(default)]
+    pub grant_id: Option<String>,
+}
+/// A tool the model may call, as the runtime describes it to the model.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolSpec {
+    pub name: String,
+    pub description: String,
+    /// JSON Schema for the arguments object.
+    pub parameters: Value,
+    /// `read` runs at once inside the grant; `write` waits for approval.
+    pub scope: ToolScope,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ToolScope {
+    Read,
+    Write,
+}
+/// What a runtime tells the model about the tools a task may use.
+#[derive(Clone, Debug)]
+pub struct ToolContext {
+    /// The shared folder's name, so the prompt can say what the tools reach.
+    pub folder: String,
+    pub tools: Vec<ToolSpec>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -184,5 +322,7 @@ pub struct Capabilities {
 #[derive(Clone, Debug)]
 pub enum GenerationEvent {
     Text(String),
-    ToolRequest(Value),
+    /// A complete call. Runtimes assemble streamed fragments before sending
+    /// one; a call they could not parse arrives with an empty name.
+    ToolRequest(ToolCall),
 }

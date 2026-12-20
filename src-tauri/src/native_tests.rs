@@ -1,7 +1,7 @@
 //! In-process adapter tests against flarellm's tiny Qwen3 fixture (a
 //! byte-level, 128-token vocabulary; see tests/fixtures/flare-native).
 use super::*;
-use crate::{contract::id, store::defaults};
+use crate::store::defaults;
 use tokio::sync::mpsc;
 
 fn fixture(name: &str) -> String {
@@ -19,13 +19,7 @@ fn settings() -> Settings {
     }
 }
 fn user(content: &str) -> Message {
-    Message {
-        id: id(),
-        role: "user".into(),
-        content: content.into(),
-        interrupted: false,
-        context: None,
-    }
+    Message::new("user", content.into())
 }
 fn engine() -> FlareNative {
     FlareNative::new(NonZeroUsize::new(2))
@@ -37,13 +31,13 @@ async fn complete(
     messages: Vec<Message>,
 ) -> Result<String, String> {
     let (tx, mut rx) = mpsc::channel(8);
-    let future = native.generate(settings, messages, tx);
+    let future = native.generate(settings, messages, None, tx);
     let reader = async {
         let mut text = String::new();
         while let Some(event) = rx.recv().await {
             match event {
                 GenerationEvent::Text(chunk) => text.push_str(&chunk),
-                GenerationEvent::ToolRequest(_) => panic!("native runtime has no tools"),
+                GenerationEvent::ToolRequest(_) => panic!("no tools were offered"),
             }
         }
         text
@@ -97,7 +91,7 @@ async fn dropping_the_future_cancels_between_tokens_and_frees_the_engine() {
     let native = engine();
     // A one-slot channel keeps the engine at most a token or two ahead.
     let (tx, mut rx) = mpsc::channel(1);
-    let mut future = native.generate(settings(), vec![user("ace")], tx);
+    let mut future = native.generate(settings(), vec![user("ace")], None, tx);
     tokio::select! {
         _ = &mut future => panic!("generation should still be running"),
         first = rx.recv() => assert!(matches!(first, Some(GenerationEvent::Text(_)))),

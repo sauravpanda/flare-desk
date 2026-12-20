@@ -1707,3 +1707,180 @@ details code {
     transition: none;
   }
 }
+
+/* Folder tools: the shared-folder chip, tool activity rows, and the approval
+   card for a proposed note. */
+.folder-share,
+.folder-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 220px;
+  padding: 6px 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 5px;
+  background: var(--surface-muted);
+  color: var(--accent);
+  font-size: 10px;
+  line-height: 1;
+}
+.folder-share:hover:not(:disabled) {
+  border-color: var(--border-accent);
+}
+.folder-chip > span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.folder-chip button {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  margin: -4px -4px -4px 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted);
+}
+.folder-chip button:hover:not(:disabled) {
+  background: var(--surface-selected);
+  color: var(--text-strong);
+}
+.tool-calls {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.tool-calls li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.tool-result {
+  margin: 0 0 14px 44px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: var(--surface-muted);
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.tool-result.is-error {
+  border-color: var(--warning-border);
+  background: var(--warning-surface);
+  color: var(--warning-text);
+}
+.tool-result summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  cursor: pointer;
+  list-style: none;
+}
+.tool-result summary::-webkit-details-marker {
+  display: none;
+}
+.tool-result-name {
+  font-weight: 600;
+  color: var(--text);
+}
+.tool-result.is-error .tool-result-name {
+  color: inherit;
+}
+.tool-result-brief {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.tool-result pre {
+  margin: 0;
+  padding: 0 12px 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 260px;
+  overflow: auto;
+  font:
+    11px/1.5 ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    monospace;
+}
+.approval-card {
+  margin-bottom: 12px;
+  border: 1px solid var(--border-accent);
+  border-radius: 10px;
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-2);
+  overflow: hidden;
+}
+.approval-card header {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 14px;
+  color: var(--text-strong);
+}
+.approval-card header small {
+  display: block;
+  margin-top: 2px;
+  color: var(--text-muted);
+  font-size: 11px;
+}
+.approval-card pre {
+  margin: 0;
+  padding: 12px 14px;
+  max-height: 240px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--code-surface);
+  color: var(--code-text);
+  font:
+    12px/1.6 ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    monospace;
+  border-top: 1px solid var(--border-subtle);
+  border-bottom: 1px solid var(--border-subtle);
+}
+.approval-actions {
+  display: flex;
+  gap: 8px;
+  padding: 10px 14px;
+}
+.approval-actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.approval-actions .approve {
+  border: 0;
+  background: var(--accent-fill);
+  color: var(--on-accent);
+}
+.approval-actions .deny {
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-secondary);
+}
+.approval-actions button:disabled {
+  opacity: 0.5;
+}
+.phone-shell .tool-result {
+  margin-left: 0;
+}
+.phone-shell .approval-actions button,
+.phone-shell .folder-share,
+.phone-shell .folder-chip {
+  min-height: 44px;
+}

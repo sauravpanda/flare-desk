@@ -3,6 +3,7 @@ mod host;
 mod models;
 mod runtime;
 mod store;
+mod tools;
 use contract::*;
 use host::Host;
 use models::{Downloads, ModelsView};
@@ -168,6 +169,25 @@ fn desk_settings(host: tauri::State<ManagedHost>, settings: Settings) -> Result<
 fn desk_delete(host: tauri::State<ManagedHost>, conversation_id: String) -> Result<(), String> {
     host.get()?.store.lock().unwrap().delete(&conversation_id)
 }
+/// Shares a folder the user picked with the file tools, on this device only.
+#[tauri::command]
+fn desk_grant_folder(host: tauri::State<ManagedHost>, path: String) -> Result<Grant, String> {
+    let path = local_path(&path)?;
+    host.get()?.grant_folder(&path.to_string_lossy())
+}
+#[tauri::command]
+fn desk_revoke_grant(host: tauri::State<ManagedHost>, grant_id: String) -> Result<(), String> {
+    host.get()?.revoke_grant(&grant_id)
+}
+/// The user approved a proposed action; the task resumes and applies it.
+#[tauri::command]
+fn desk_approve(host: tauri::State<ManagedHost>, approval_id: String) -> Result<(), String> {
+    host.get()?.approve(&approval_id)
+}
+#[tauri::command]
+fn desk_deny(host: tauri::State<ManagedHost>, approval_id: String) -> Result<(), String> {
+    host.get()?.deny(&approval_id)
+}
 /// Matches the native window chrome to the page's theme: the title bar on
 /// desktop, the status bar and system sheets on iOS. `None` follows the system.
 #[tauri::command]
@@ -268,6 +288,10 @@ pub fn run() {
             desk_cancel,
             desk_settings,
             desk_delete,
+            desk_grant_folder,
+            desk_revoke_grant,
+            desk_approve,
+            desk_deny,
             desk_check_model,
             desk_use_file,
             desk_models,
