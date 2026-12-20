@@ -179,6 +179,25 @@ test("panel reload aborts pending chat and retains interrupted history", async (
   ).toBeVisible();
 });
 
+test("the side panel follows the saved appearance without CSP errors", async () => {
+  const errors: string[] = [];
+  panel.on("console", (m) => m.type() === "error" && errors.push(m.text()));
+  await panel.emulateMedia({ colorScheme: "light" });
+  await panel.reload();
+  await expect(panel.locator("html")).toHaveAttribute("data-theme", "light");
+  await panel.getByRole("button", { name: "Settings" }).click();
+  await panel.getByRole("radio", { name: "Dark" }).check();
+  await panel.getByRole("button", { name: "Save settings" }).click();
+  await expect(panel.locator("html")).toHaveAttribute("data-theme", "dark");
+  await panel.reload();
+  await expect(panel.locator("html")).toHaveAttribute("data-theme", "dark");
+  await expect(panel.locator("body")).toHaveCSS(
+    "background-color",
+    "rgb(19, 22, 18)",
+  );
+  expect(errors.filter((e) => /Content Security Policy/i.test(e))).toEqual([]);
+});
+
 test("live local model responds in the packaged extension", async () => {
   test.skip(
     process.env.FLARE_LIVE !== "1",
