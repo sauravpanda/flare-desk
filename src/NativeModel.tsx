@@ -6,7 +6,7 @@ import type { Settings } from "./types";
 
 /** Mirrors the engine's allow-list (flare-native `NativeEngine::load`). */
 export const nativeLimits =
-  "Preview: dense Qwen3 models up to 0.6B parameters with Q8_0 or F32 weights, plus the model’s tokenizer.json. Replies share a 512-token context with the conversation. Nothing is downloaded.";
+  "Preview: dense Qwen3 models up to 0.6B parameters with Q8_0 or F32 weights, plus the model’s tokenizer.json. Replies share a 512-token context with the conversation.";
 
 // iOS and Android have no file type for .gguf, so filtering would hide it.
 const mobileOS = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);

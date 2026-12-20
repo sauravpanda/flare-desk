@@ -281,6 +281,21 @@ impl FlareNative {
         .await
         .map_err(|_| "The on-device model stopped unexpectedly.".to_string())?
     }
+    /// Frees the loaded engine if its model lives under `dir` (before that
+    /// model is deleted). Waits for a running generation to finish.
+    pub async fn unload_within(&self, dir: PathBuf) {
+        let slot = self.slot.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            let mut slot = slot.lock().unwrap_or_else(|e| e.into_inner());
+            if slot
+                .as_ref()
+                .is_some_and(|l| l.files.model.starts_with(&dir))
+            {
+                *slot = None;
+            }
+        })
+        .await;
+    }
     fn run(
         &self,
         files: ModelFiles,

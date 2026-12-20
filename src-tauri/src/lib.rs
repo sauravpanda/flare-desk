@@ -1,12 +1,14 @@
 mod contract;
 mod host;
+mod models;
 mod runtime;
 mod store;
 use contract::*;
 use host::Host;
+use models::{Downloads, ModelsView};
 use runtime::{FlareNative, ModelFiles, ModelInfo};
 use std::{path::PathBuf, sync::Arc};
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 
 // Keep the UI available to explain startup/storage errors without overwriting data.
 struct ManagedHost(Result<Arc<Host>, String>);
@@ -15,6 +17,12 @@ struct ManagedHost(Result<Arc<Host>, String>);
 struct ManagedNative {
     engine: FlareNative,
     models: Result<PathBuf, String>,
+    downloads: Result<Arc<Downloads>, String>,
+}
+impl ManagedNative {
+    fn downloads(&self) -> Result<&Arc<Downloads>, String> {
+        self.downloads.as_ref().map_err(Clone::clone)
+    }
 }
 impl ManagedHost {
     fn get(&self) -> Result<&Arc<Host>, String> {
@@ -113,6 +121,37 @@ fn import(source: &std::path::Path, models: &std::path::Path) -> Result<String, 
     }
     Ok(target.to_string_lossy().into_owned())
 }
+/// The model catalog with what is installed or downloading, and free space.
+#[tauri::command]
+fn desk_models(native: tauri::State<ManagedNative>) -> Result<ModelsView, String> {
+    Ok(native.downloads()?.list())
+}
+/// Starts or resumes a catalog download after an explicit tap. Progress
+/// arrives as `model-download` events.
+#[tauri::command]
+fn desk_download_model(native: tauri::State<ManagedNative>, id: String) -> Result<(), String> {
+    native.downloads()?.start(&id)
+}
+#[tauri::command]
+fn desk_pause_download(native: tauri::State<ManagedNative>, id: String) -> Result<(), String> {
+    native.downloads()?.pause(&id);
+    Ok(())
+}
+#[tauri::command]
+fn desk_cancel_download(native: tauri::State<ManagedNative>, id: String) -> Result<(), String> {
+    native.downloads()?.cancel(&id)
+}
+/// Deletes a downloaded model, first unloading it if the engine holds it.
+#[tauri::command]
+async fn desk_delete_model(
+    native: tauri::State<'_, ManagedNative>,
+    id: String,
+) -> Result<(), String> {
+    let downloads = native.downloads()?.clone();
+    let dir = downloads.model_dir(&id);
+    native.engine.unload_within(dir).await;
+    downloads.delete(&id)
+}
 #[tauri::command]
 fn desk_submit(host: tauri::State<ManagedHost>, input: Submit) -> Result<Task, String> {
     host.get()?.submit(input)
@@ -178,12 +217,25 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .setup(move |app| {
             let data = app.path().app_data_dir();
+            let models = data
+                .as_ref()
+                .map(|d| d.join("models"))
+                .map_err(|_| "Application data directory is unavailable".to_string());
+            let handle = app.handle().clone();
+            let downloads = models.clone().and_then(|root| {
+                Ok(Arc::new(Downloads::new(
+                    root,
+                    models::catalog().to_vec(),
+                    models::pinned_client()?,
+                    Arc::new(move |progress| {
+                        let _ = handle.emit("model-download", progress);
+                    }),
+                )))
+            });
             app.manage(ManagedNative {
                 engine: native.clone(),
-                models: data
-                    .as_ref()
-                    .map(|d| d.join("models"))
-                    .map_err(|_| "Application data directory is unavailable".to_string()),
+                models,
+                downloads,
             });
             let initialized = (|| -> Result<Arc<Host>, String> {
                 // Desktop: the OS per-user app data folder. iOS: the app sandbox's
@@ -218,6 +270,11 @@ pub fn run() {
             desk_delete,
             desk_check_model,
             desk_use_file,
+            desk_models,
+            desk_download_model,
+            desk_pause_download,
+            desk_cancel_download,
+            desk_delete_model,
             desk_appearance
         ])
         .run(tauri::generate_context!())
@@ -252,14 +309,30 @@ fn on_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
 // beginBackgroundTask / BGProcessingTask, an Android foreground service) once
 // inference runs in-process, so short generations can finish instead of being
 // interrupted.
+//
+// Model downloads stop the same way, keeping the bytes already fetched, and
+// pick up again with a Range request when the app returns. If iOS kills the
+// app meanwhile, the partial file is listed as resumable on next launch.
 #[cfg(mobile)]
 fn on_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
-    if let tauri::WindowEvent::Suspended = event {
-        if let Ok(host) = window.state::<ManagedHost>().get() {
-            let _ = host.interrupt(
-                "Flare Desk left the foreground, so this response was interrupted. Retry explicitly to start a new attempt.",
-            );
+    let downloads = window.state::<ManagedNative>().downloads().ok().cloned();
+    match event {
+        tauri::WindowEvent::Suspended => {
+            if let Ok(host) = window.state::<ManagedHost>().get() {
+                let _ = host.interrupt(
+                    "Flare Desk left the foreground, so this response was interrupted. Retry explicitly to start a new attempt.",
+                );
+            }
+            if let Some(downloads) = downloads {
+                downloads.suspend();
+            }
         }
+        tauri::WindowEvent::Resumed => {
+            if let Some(downloads) = downloads {
+                downloads.resume_suspended();
+            }
+        }
+        _ => {}
     }
 }
 
