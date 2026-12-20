@@ -74,7 +74,9 @@ Desktop conversations, tasks, settings, and events are saved in the native app d
 
 ## iOS (experimental)
 
-The same app runs as an iOS app shell (Xcode project in `src-tauri/gen/apple`). It still uses the HTTP runtime, so it needs a Flare server on loopback: in the iOS Simulator, `127.0.0.1:8080` is the Mac running the simulator. On-device inference is not wired in yet, so a physical iPhone has nothing to connect to.
+The same app runs as an iOS app shell (Xcode project in `src-tauri/gen/apple`). On iOS it runs models **on the device** by default: the [flarellm](https://github.com/sauravpanda/flarellm) engine is linked into the app (`flarellm-native`, CPU only, 4 threads on phones), so no server is involved. In Settings, choose a GGUF model and its `tokenizer.json` from Files; the app imports a copy into its own data folder and loads it right away to check it. Nothing is downloaded automatically.
+
+The engine is a preview: it accepts dense Qwen3 models up to 0.6B parameters with Q8_0 or F32 weights, and a 512-token context shared by the conversation and the reply (older turns are dropped to fit). Desktop keeps the loopback HTTP runtime as its default; **On this device** in Settings opts in to the same in-process engine. The HTTP runtime still only talks to `localhost`/`127.0.0.1` (in the iOS Simulator, that is the Mac).
 
 ```sh
 npm run tauri ios build -- --debug --target aarch64-sim   # Simulator .app in src-tauri/gen/apple/build/arm64-sim

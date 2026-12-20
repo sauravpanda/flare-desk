@@ -133,3 +133,27 @@ class Client {
   }
 }
 export const desk = new Client();
+
+/** What the on-device engine reports after loading a model. */
+export type ModelInfo = {
+  name: string;
+  bytes: number;
+  contextTokens: number;
+  threads: number | null;
+};
+/** On-device models; only the app (not the browser panel) can run them. */
+export const nativeModels = isTauri()
+  ? {
+      /** Loads the pair into the engine, so it is validated and warm. */
+      check(modelPath: string, tokenizerPath: string) {
+        return invoke<ModelInfo>("desk_check_model", {
+          modelPath,
+          tokenizerPath,
+        });
+      },
+      /** A picked file's lasting path (phones import a copy into the app). */
+      useFile(path: string) {
+        return invoke<string>("desk_use_file", { path });
+      },
+    }
+  : null;

@@ -32,8 +32,10 @@ impl Host {
         }
         self.store.lock().unwrap().snapshot()
     }
-    pub fn capabilities(&self) -> Capabilities {
-        self.runtime.capabilities()
+    /// Capabilities of the runtime the saved settings select.
+    pub fn capabilities(&self) -> Result<Capabilities, String> {
+        let settings = self.snapshot()?.settings;
+        Ok(self.runtime.capabilities_for(&settings))
     }
     pub fn submit(self: &Arc<Self>, input: Submit) -> Result<Task, String> {
         self.submit_budget(input, Budget::default())
@@ -225,7 +227,8 @@ impl Host {
                 if task.state != Status::Cancelling {
                     self.persist(&mut task, &c, Some(Status::Cancelling), "cancel-requested")?;
                 }
-                let confirmed = self.runtime.capabilities().cancellation == "confirmed";
+                let confirmed =
+                    self.runtime.capabilities_for(&task.settings).cancellation == "confirmed";
                 task.cancellation = if confirmed {
                     "confirmed"
                 } else {
