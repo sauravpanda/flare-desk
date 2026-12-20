@@ -28,18 +28,18 @@ import {
   X,
   Zap,
 } from "lucide-react";
-import Markdown from "react-markdown";
 import { getModels, normalizeEndpoint } from "./api";
 import { desk, desktopTools, nativeModels } from "./host/client";
 import NativeModelFields, { fileName, type ModelState } from "./NativeModel";
 import { isActive, isWaiting } from "./host/contract";
-import { ApprovalCard, ToolCalls, ToolResult } from "./ToolActivity";
+import { ApprovalCard } from "./ToolActivity";
 import { defaults } from "./types";
 import type { Conversation, Message, Settings, PageContext } from "./types";
 import { isExtension } from "./browser-context";
 import ContextAttachment from "./ContextAttachment";
 import Onboarding from "./Onboarding";
 import ModelManager from "./ModelManager";
+import { MessageList } from "./MessageList";
 import { modelStore } from "./models";
 import { phoneQuery, useKeyboardInset, useMediaQuery } from "./phone";
 import { parseAppearance, useTheme, type Appearance } from "./theme";
@@ -112,9 +112,9 @@ export default function App() {
   const historyToggle = useRef<HTMLButtonElement>(null);
   const drawer = useRef<HTMLElement>(null);
   const textarea = useRef<HTMLTextAreaElement>(null);
-  const bottom = useRef<HTMLDivElement>(null);
+  const scroller = useRef<HTMLDivElement>(null);
   const active = conversations.find((c) => c.id === activeId);
-  const messages = active?.messages ?? [];
+  const messages = active?.messages ?? noMessages;
 
   const activeTask = host.snapshot?.tasks
     .filter((t) => t.conversationId === activeId)
@@ -181,9 +181,6 @@ export default function App() {
       abort.abort();
     };
   }, [onDevice, settings.endpoint, settings.modelPath, settings.tokenizerPath]);
-  useEffect(() => {
-    bottom.current?.scrollIntoView({ behavior: busy ? "instant" : "smooth" });
-  }, [messages, busy]);
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "n") {
@@ -449,7 +446,7 @@ export default function App() {
             <span /> LOCAL FIRST
           </span>
         </header>
-        <div className="main-content">
+        <div className="main-content" ref={scroller}>
           {!messages.length ? (
             <section className="welcome">
               <div className="welcome-symbol">
@@ -486,67 +483,12 @@ export default function App() {
               </div>
             </section>
           ) : (
-            <section
-              className="messages"
-              aria-label="Chat messages"
-              aria-busy={busy}
-            >
-              {messages.map((m) =>
-                m.role === "tool" ? (
-                  <ToolResult key={m.id} message={m} />
-                ) : (
-                  <article key={m.id} className={`message ${m.role}`}>
-                    <div className="message-avatar">
-                      {m.role === "assistant" ? <Flame size={18} /> : "Y"}
-                    </div>
-                    <div className="message-body">
-                      <div className="message-name">
-                        {m.role === "assistant" ? "Flare" : "You"}
-                        {m.role === "assistant" && <span>LOCAL</span>}
-                      </div>
-                      {(m.content || !m.toolCalls?.length) && (
-                        <div className="markdown">
-                          <Markdown
-                            components={{
-                              img: ({ alt }) => (
-                                <span>[Image: {alt || "image"}]</span>
-                              ),
-                              a: ({ children }) => <span>{children}</span>,
-                            }}
-                          >
-                            {m.content ||
-                              (busy || waiting
-                                ? "Thinking…"
-                                : "Response stopped.")}
-                          </Markdown>
-                        </div>
-                      )}
-                      {!!m.toolCalls?.length && (
-                        <ToolCalls calls={m.toolCalls} />
-                      )}
-                      {m.context && (
-                        <details className="sent-context">
-                          <summary>
-                            {m.context.kind === "selection"
-                              ? "Selected text"
-                              : "Page text"}
-                            : {m.context.title}
-                          </summary>
-                          <small>{m.context.url}</small>
-                          <pre>{m.context.text}</pre>
-                        </details>
-                      )}
-                      {m.interrupted && !busy && !waiting && m.content && (
-                        <small className="interrupted">
-                          Response interrupted
-                        </small>
-                      )}
-                    </div>
-                  </article>
-                ),
-              )}
-              <div ref={bottom} />
-            </section>
+            <MessageList
+              conversationId={activeId}
+              messages={messages}
+              busy={busy || waiting}
+              scroller={scroller}
+            />
           )}
         </div>
         <div className="composer-area">
@@ -786,6 +728,7 @@ export default function App() {
 }
 
 const onboardingKey = "flare-desk-onboarding";
+const noMessages: Message[] = [];
 const appearanceOptions = [
   { value: "system", label: "System", icon: Monitor },
   { value: "light", label: "Light", icon: Sun },

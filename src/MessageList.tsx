@@ -1,0 +1,175 @@
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  type RefObject,
+} from "react";
+import { Flame } from "lucide-react";
+import Markdown, { type Components } from "react-markdown";
+import { ToolCalls, ToolResult } from "./ToolActivity";
+import type { Message } from "./types";
+
+// Within this distance of the end, the reader is "at the bottom" and a
+// growing reply keeps them there. Further up, they are reading: leave them.
+export const stickThreshold = 80;
+
+export function isNearBottom(
+  el: Pick<HTMLElement, "scrollHeight" | "scrollTop" | "clientHeight">,
+  threshold = stickThreshold,
+) {
+  return el.scrollHeight - el.scrollTop - el.clientHeight <= threshold;
+}
+
+/**
+ * The host publishes a fresh snapshot (new objects) on every poll while a
+ * reply streams, so compare what a message shows, not its identity.
+ */
+export function sameMessage(a: Message, b: Message) {
+  return (
+    a.id === b.id &&
+    a.role === b.role &&
+    a.content === b.content &&
+    !!a.interrupted === !!b.interrupted &&
+    !!a.isError === !!b.isError &&
+    sameCalls(a, b) &&
+    a.context?.kind === b.context?.kind &&
+    a.context?.title === b.context?.title &&
+    a.context?.url === b.context?.url &&
+    a.context?.text === b.context?.text
+  );
+}
+
+// Tool calls are appended to an assistant message as they stream in and never
+// edited, so the count and the last id say whether anything changed.
+function sameCalls(a: Message, b: Message) {
+  const x = a.toolCalls ?? [];
+  const y = b.toolCalls ?? [];
+  return x.length === y.length && x.at(-1)?.id === y.at(-1)?.id;
+}
+
+const markdownComponents: Components = {
+  img: ({ alt }) => <span>[Image: {alt || "image"}]</span>,
+  a: ({ children }) => <span>{children}</span>,
+};
+
+const MessageItem = memo(
+  function MessageItem({
+    message: m,
+    busy,
+  }: {
+    message: Message;
+    busy: boolean;
+  }) {
+    if (m.role === "tool") return <ToolResult message={m} />;
+    // A message that only carried tool calls has nothing to say yet; its
+    // activity rows stand in for the text.
+    const calls = m.toolCalls ?? [];
+    return (
+      <article className={`message ${m.role}`}>
+        <div className="message-avatar">
+          {m.role === "assistant" ? <Flame size={18} /> : "Y"}
+        </div>
+        <div className="message-body">
+          <div className="message-name">
+            {m.role === "assistant" ? "Flare" : "You"}
+            {m.role === "assistant" && <span>LOCAL</span>}
+          </div>
+          {(m.content || !calls.length) && (
+            <div className="markdown">
+              <Markdown components={markdownComponents}>
+                {m.content || (busy ? "Thinking…" : "Response stopped.")}
+              </Markdown>
+            </div>
+          )}
+          {calls.length > 0 && <ToolCalls calls={calls} />}
+          {m.context && (
+            <details className="sent-context">
+              <summary>
+                {m.context.kind === "selection" ? "Selected text" : "Page text"}
+                : {m.context.title}
+              </summary>
+              <small>{m.context.url}</small>
+              <pre>{m.context.text}</pre>
+            </details>
+          )}
+          {m.interrupted && !busy && m.content && (
+            <small className="interrupted">Response interrupted</small>
+          )}
+        </div>
+      </article>
+    );
+  },
+  // `busy` only changes what a message shows when it is empty or interrupted,
+  // so a finished message is never re-rendered (or re-parsed) while one streams.
+  (prev, next) =>
+    sameMessage(prev.message, next.message) &&
+    (prev.busy === next.busy ||
+      ((!!next.message.content || !!next.message.toolCalls?.length) &&
+        !next.message.interrupted)),
+);
+
+/**
+ * The conversation transcript. Memoized so typing in the composer does not
+ * re-render it. It scrolls its own container, never the document (on iOS that
+ * fights the keyboard), and only while the reader is already at the bottom.
+ */
+export const MessageList = memo(function MessageList({
+  conversationId,
+  messages,
+  busy,
+  scroller,
+}: {
+  conversationId: string | null;
+  messages: Message[];
+  busy: boolean;
+  scroller: RefObject<HTMLElement | null>;
+}) {
+  // Geometry as of the last time this list laid out. Whether the reader was
+  // at the bottom is judged against it, before new content or a resize (the
+  // iOS keyboard opening) moves the goalposts; scroll events can arrive late.
+  const laidOut = useRef({ scrollHeight: 0, clientHeight: 0 });
+  const seen = useRef({ conversationId, count: 0 });
+  const follow = useCallback(
+    (force: boolean) => {
+      const el = scroller.current;
+      if (!el) return;
+      const { scrollHeight, clientHeight } = laidOut.current;
+      if (
+        force ||
+        isNearBottom({ scrollHeight, clientHeight, scrollTop: el.scrollTop })
+      )
+        el.scrollTop = el.scrollHeight;
+      laidOut.current = {
+        scrollHeight: el.scrollHeight,
+        clientHeight: el.clientHeight,
+      };
+    },
+    [scroller],
+  );
+  useEffect(() => {
+    const el = scroller.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => follow(false));
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [scroller, follow]);
+  const last = messages.at(-1);
+  // Before paint, so a new token and its scroll land in the same frame.
+  useLayoutEffect(() => {
+    // Opening a conversation or sending a message always shows the end.
+    const force =
+      seen.current.conversationId !== conversationId ||
+      messages.length > seen.current.count;
+    seen.current = { conversationId, count: messages.length };
+    follow(force);
+  }, [follow, conversationId, messages.length, last?.content]);
+  return (
+    <section className="messages" aria-label="Chat messages" aria-busy={busy}>
+      {messages.map((m) => (
+        <MessageItem key={m.id} message={m} busy={busy} />
+      ))}
+    </section>
+  );
+});
