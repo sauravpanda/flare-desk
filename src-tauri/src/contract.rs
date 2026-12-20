@@ -26,6 +26,17 @@ pub struct Settings {
     pub model_path: Option<String>,
     #[serde(default)]
     pub tokenizer_path: Option<String>,
+    /// Light, dark, or follow the system. Older settings follow the system.
+    #[serde(default)]
+    pub appearance: Appearance,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Appearance {
+    #[default]
+    System,
+    Light,
+    Dark,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]

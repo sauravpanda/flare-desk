@@ -20,6 +20,7 @@ pub fn defaults() -> Settings {
         runtime: RuntimeKind::default(),
         model_path: None,
         tokenizer_path: None,
+        appearance: Appearance::default(),
     }
 }
 impl Store {
