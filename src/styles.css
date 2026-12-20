@@ -677,6 +677,87 @@ dialog textarea:focus {
 .connection-test span {
   color: #879574;
 }
+.connection-test .error-text {
+  color: #a4553f;
+}
+.connection-test button svg {
+  vertical-align: -2px;
+}
+.runtime-choice {
+  border: 0;
+  padding: 0;
+  margin: 18px 0 4px;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.runtime-choice legend {
+  padding: 0;
+  font-size: 11px;
+  color: #6c7b5e;
+  margin-bottom: 8px;
+}
+dialog .runtime-choice label {
+  margin: 0;
+  display: flex;
+  gap: 9px;
+  align-items: flex-start;
+  border: 1px solid #dce3d0;
+  border-radius: 8px;
+  padding: 10px;
+  background: #fff;
+  cursor: pointer;
+}
+dialog .runtime-choice label:has(input:checked) {
+  border-color: #8fa36f;
+  background: #f1f5ea;
+}
+dialog .runtime-choice input {
+  width: auto;
+  margin: 2px 0 0;
+  accent-color: #758b56;
+}
+.runtime-choice span {
+  display: grid;
+  gap: 3px;
+}
+.runtime-choice strong {
+  font-weight: 600;
+  color: #56654a;
+}
+.runtime-choice small {
+  color: #909c83;
+  line-height: 1.5;
+}
+.file-field {
+  display: grid;
+  gap: 8px;
+  margin: 14px 0;
+  font-size: 11px;
+  color: #6c7b5e;
+}
+.file-field button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: 1px dashed #c9d3b9;
+  border-radius: 6px;
+  background: #fff;
+  padding: 10px;
+  font-size: 12px;
+  color: #58694b;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.file-field button:disabled {
+  opacity: 0.6;
+}
+.native-limits {
+  font-size: 10px;
+  line-height: 1.6;
+  color: #929d87;
+  margin: 12px 0 0;
+}
 details {
   font-size: 11px;
   line-height: 1.7;
@@ -1295,6 +1376,29 @@ details code {
   padding: 12px 0;
 }
 .phone-shell details code {
+  font-size: 12px;
+}
+.phone-shell .runtime-choice {
+  grid-template-columns: 1fr;
+}
+.phone-shell .runtime-choice legend,
+.phone-shell .file-field {
+  font-size: 14px;
+}
+.phone-shell dialog .runtime-choice label {
+  min-height: 44px;
+  font-size: 14px;
+}
+.phone-shell dialog .runtime-choice input {
+  min-height: 0;
+  width: 18px;
+  height: 18px;
+}
+.phone-shell .file-field button {
+  min-height: 44px;
+  font-size: 15px;
+}
+.phone-shell .native-limits {
   font-size: 12px;
 }
 .phone-shell .dialog-footer {

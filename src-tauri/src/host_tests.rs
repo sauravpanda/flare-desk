@@ -594,3 +594,42 @@ async fn killed_after_interrupt_intent_recovers_as_interrupted() {
     assert_eq!(recovered.state, Status::Interrupted);
     assert_eq!(recovered.cancellation, "unknown-after-restart");
 }
+
+#[tokio::test]
+async fn native_runtime_runs_through_the_same_host() {
+    use crate::runtime::{FlareNative, Runtimes};
+    let fixture = |name: &str| {
+        Some(format!(
+            "{}/tests/fixtures/flare-native/{name}",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+    };
+    let db = Database::new();
+    let runtime = Arc::new(Runtimes {
+        http: FlareHttp,
+        native: FlareNative::new(None),
+    });
+    let host = Host::new(db.open(), runtime).unwrap();
+    let mut request = input();
+    request.conversation.messages[0].context = None;
+    request.settings.runtime = RuntimeKind::Native;
+    request.settings.model_path = fixture("tiny.gguf");
+    request.settings.tokenizer_path = fixture("tokenizer.json");
+    let task = host.submit(request.clone()).unwrap();
+    let done = settled(&host, &task.id).await;
+    assert_eq!(done.state, Status::Completed, "{:?}", done.error);
+    let reply = &host.snapshot().unwrap().conversations[0].messages[1];
+    assert!(!reply.content.is_empty() && !reply.interrupted);
+
+    // Engine failures end the task failed with a readable reason.
+    request.idempotency_key = id();
+    request.conversation.id = id();
+    request.settings.model_path = fixture("missing.gguf");
+    let task = host.submit(request).unwrap();
+    let failed = settled(&host, &task.id).await;
+    assert_eq!(failed.state, Status::Failed);
+    assert_eq!(
+        failed.error.as_deref(),
+        Some("Flare can't open the model file. Choose it again in Settings.")
+    );
+}

@@ -17,6 +17,9 @@ pub fn defaults() -> Settings {
         model: "flare-local".into(),
         system_prompt:
             "You are Flare, a helpful desktop assistant. Be clear, thoughtful, and concise.".into(),
+        runtime: RuntimeKind::default(),
+        model_path: None,
+        tokenizer_path: None,
     }
 }
 impl Store {

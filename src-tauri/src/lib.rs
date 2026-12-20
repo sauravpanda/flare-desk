@@ -4,11 +4,18 @@ mod runtime;
 mod store;
 use contract::*;
 use host::Host;
-use std::sync::Arc;
+use runtime::{FlareNative, ModelFiles, ModelInfo};
+use std::{path::PathBuf, sync::Arc};
 use tauri::Manager;
 
 // Keep the UI available to explain startup/storage errors without overwriting data.
 struct ManagedHost(Result<Arc<Host>, String>);
+// Shares the loaded engine with the host's runtime, so a model checked in
+// Settings is the one the next message uses.
+struct ManagedNative {
+    engine: FlareNative,
+    models: Result<PathBuf, String>,
+}
 impl ManagedHost {
     fn get(&self) -> Result<&Arc<Host>, String> {
         self.0.as_ref().map_err(Clone::clone)
@@ -29,7 +36,82 @@ fn desk_snapshot(host: tauri::State<ManagedHost>) -> Result<Snapshot, String> {
 }
 #[tauri::command]
 fn desk_capabilities(host: tauri::State<ManagedHost>) -> Result<Capabilities, String> {
-    Ok(host.get()?.capabilities())
+    host.get()?.capabilities()
+}
+/// Loads a model and tokenizer into the on-device engine, so Settings can
+/// report whether the engine accepts them before they are saved.
+#[tauri::command]
+async fn desk_check_model(
+    native: tauri::State<'_, ManagedNative>,
+    model_path: String,
+    tokenizer_path: String,
+) -> Result<ModelInfo, String> {
+    native
+        .engine
+        .prepare(ModelFiles {
+            model: local_path(&model_path)?,
+            tokenizer: local_path(&tokenizer_path)?,
+        })
+        .await
+}
+/// Resolves a file the user picked into a path the engine can keep opening.
+/// Phones hand the app a temporary copy, so mobile imports it into the app's
+/// own data folder; desktops use the file where it is.
+#[tauri::command]
+async fn desk_use_file(
+    native: tauri::State<'_, ManagedNative>,
+    path: String,
+) -> Result<String, String> {
+    let source = local_path(&path)?;
+    if !source.is_file() {
+        return Err("Flare can't open that file. Choose it again.".into());
+    }
+    if cfg!(desktop) {
+        return Ok(source.to_string_lossy().into_owned());
+    }
+    let models = native.models.clone()?;
+    tauri::async_runtime::spawn_blocking(move || import(&source, &models))
+        .await
+        .map_err(|_| "Importing the file failed.".to_string())?
+}
+fn local_path(input: &str) -> Result<PathBuf, String> {
+    let invalid = || "Choose a file on this device.".to_string();
+    if input.starts_with("file:") {
+        return reqwest::Url::parse(input)
+            .map_err(|_| invalid())?
+            .to_file_path()
+            .map_err(|_| invalid());
+    }
+    let path = PathBuf::from(input);
+    if path.is_absolute() {
+        Ok(path)
+    } else {
+        Err(invalid())
+    }
+}
+fn import(source: &std::path::Path, models: &std::path::Path) -> Result<String, String> {
+    let name = source.file_name().ok_or("Choose a file on this device.")?;
+    let target = models.join(name);
+    if source != target {
+        std::fs::create_dir_all(models).map_err(|_| "The models folder cannot be created.")?;
+        // Copy beside the target, then rename, so an interrupted import never
+        // leaves a truncated model under the real name.
+        let partial = target.with_extension("partial");
+        std::fs::copy(source, &partial).map_err(|_| {
+            let _ = std::fs::remove_file(&partial);
+            "Importing the file failed. Check that the device has enough free space."
+        })?;
+        std::fs::rename(&partial, &target).map_err(|_| "Importing the file failed.")?;
+        // The picker hands over a copy in the app's temporary folder; drop it,
+        // but never delete a file the app does not own.
+        let temp = std::env::temp_dir().canonicalize();
+        if let (Ok(temp), Ok(source)) = (temp, source.canonicalize()) {
+            if source.starts_with(temp) {
+                let _ = std::fs::remove_file(source);
+            }
+        }
+    }
+    Ok(target.to_string_lossy().into_owned())
 }
 #[tauri::command]
 fn desk_submit(host: tauri::State<ManagedHost>, input: Submit) -> Result<Task, String> {
@@ -51,8 +133,18 @@ fn desk_delete(host: tauri::State<ManagedHost>, conversation_id: String) -> Resu
 /// generated `start_app` symbol that `mobile_entry_point` exports.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let native = FlareNative::new(FlareNative::platform_threads());
     tauri::Builder::default()
-        .setup(|app| {
+        .plugin(tauri_plugin_dialog::init())
+        .setup(move |app| {
+            let data = app.path().app_data_dir();
+            app.manage(ManagedNative {
+                engine: native.clone(),
+                models: data
+                    .as_ref()
+                    .map(|d| d.join("models"))
+                    .map_err(|_| "Application data directory is unavailable".to_string()),
+            });
             let initialized = (|| -> Result<Arc<Host>, String> {
                 // Desktop: the OS per-user app data folder. iOS: the app sandbox's
                 // Library/Application Support (backed up, not purgeable like Caches).
@@ -64,7 +156,10 @@ pub fn run() {
                     .map_err(|_| "Application data directory cannot be created")?;
                 Host::new(
                     store::Store::open(&directory.join("desk-v1.sqlite3"))?,
-                    Arc::new(runtime::FlareHttp),
+                    Arc::new(runtime::Runtimes {
+                        http: runtime::FlareHttp,
+                        native,
+                    }),
                 )
             })();
             app.manage(ManagedHost(initialized));
@@ -80,7 +175,9 @@ pub fn run() {
             desk_submit,
             desk_cancel,
             desk_settings,
-            desk_delete
+            desk_delete,
+            desk_check_model,
+            desk_use_file
         ])
         .run(tauri::generate_context!())
         .expect("failed to run Flare Desk");

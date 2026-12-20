@@ -17,6 +17,33 @@ pub struct Settings {
     pub endpoint: String,
     pub model: String,
     pub system_prompt: String,
+    /// Where generation runs. Settings saved before this field existed get the
+    /// platform default.
+    #[serde(default)]
+    pub runtime: RuntimeKind,
+    /// On-device runtime only: a GGUF model and its `tokenizer.json`.
+    #[serde(default)]
+    pub model_path: Option<String>,
+    #[serde(default)]
+    pub tokenizer_path: Option<String>,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RuntimeKind {
+    /// A Flare server on this device's loopback interface.
+    Http,
+    /// The flarellm engine running inside this process.
+    Native,
+}
+impl Default for RuntimeKind {
+    // Phones have no local server to talk to, so they run models in-process.
+    fn default() -> Self {
+        if cfg!(mobile) {
+            Self::Native
+        } else {
+            Self::Http
+        }
+    }
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

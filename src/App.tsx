@@ -1,4 +1,10 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import {
   ArrowUp,
   ArrowUpRight,
@@ -20,7 +26,8 @@ import {
 } from "lucide-react";
 import Markdown from "react-markdown";
 import { getModels, normalizeEndpoint } from "./api";
-import { desk } from "./host/client";
+import { desk, nativeModels } from "./host/client";
+import NativeModelFields, { fileName, type ModelState } from "./NativeModel";
 import { isActive } from "./host/contract";
 import { defaults } from "./types";
 import type { Conversation, Message, Settings, PageContext } from "./types";
@@ -55,6 +62,7 @@ export default function App() {
   const host = useSyncExternalStore(desk.subscribe, desk.getState);
   const conversations = host.snapshot?.conversations ?? [];
   const settings = host.snapshot?.settings ?? defaults;
+  const onDevice = settings.runtime === "native";
   const runningTask = host.snapshot?.tasks.find(isActive);
   const busy = !!runningTask || !host.snapshot || !!host.error;
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -88,6 +96,13 @@ export default function App() {
     if (!activeId && runningTask) setActiveId(runningTask.conversationId);
   }, [activeId, runningTask?.conversationId]);
   useEffect(() => {
+    if (onDevice) {
+      // No server to probe; the engine validates the model when it loads.
+      setStatus(
+        settings.modelPath && settings.tokenizerPath ? "online" : "offline",
+      );
+      return;
+    }
     const abort = new AbortController();
     const timer = setTimeout(() => abort.abort(), 5000);
     setStatus("checking");
@@ -98,7 +113,7 @@ export default function App() {
       clearTimeout(timer);
       abort.abort();
     };
-  }, [settings.endpoint]);
+  }, [onDevice, settings.endpoint, settings.modelPath, settings.tokenizerPath]);
   useEffect(() => {
     bottom.current?.scrollIntoView({ behavior: busy ? "instant" : "smooth" });
   }, [messages, busy]);
@@ -565,14 +580,19 @@ export default function App() {
           <footer>
             <span>
               <span className={`status-dot ${status}`} />
-              {status === "online"
-                ? "Local server connected"
-                : status === "checking"
-                  ? "Connecting to Flare…"
-                  : "Local server offline"}
+              {onDevice
+                ? status === "online"
+                  ? "Model runs on this device"
+                  : "No model chosen"
+                : status === "online"
+                  ? "Local server connected"
+                  : status === "checking"
+                    ? "Connecting to Flare…"
+                    : "Local server offline"}
               {status === "offline" && (
                 <button onClick={() => setShowSettings(true)}>
-                  Set up Flare <ArrowUpRight size={11} />
+                  {onDevice ? "Choose a model" : "Set up Flare"}{" "}
+                  <ArrowUpRight size={11} />
                 </button>
               )}
             </span>
@@ -606,6 +626,13 @@ function SettingsDialog({
   const [form, setForm] = useState(settings);
   const [result, setResult] = useState("");
   const [testing, setTesting] = useState(false);
+  const [modelState, setModelState] = useState<ModelState>("idle");
+  // Only the app can run models in-process; the browser panel has no choice.
+  const onDevice = !!nativeModels && form.runtime === "native";
+  const onModelState = useCallback(
+    (state: ModelState) => setModelState(state),
+    [],
+  );
   const [models, setModels] = useState<string[]>([]);
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
@@ -651,7 +678,9 @@ function SettingsDialog({
             onSave({
               ...form,
               endpoint: normalizeEndpoint(form.endpoint),
-              model: form.model.trim(),
+              model: onDevice
+                ? fileName(form.modelPath).replace(/\.gguf$/i, "") || form.model
+                : form.model.trim(),
             });
           } catch (error) {
             setResult(
@@ -674,43 +703,84 @@ function SettingsDialog({
             <X size={20} />
           </button>
         </div>
+        {nativeModels && (
+          <fieldset className="runtime-choice">
+            <legend>Where Flare runs</legend>
+            <label>
+              <input
+                type="radio"
+                name="runtime"
+                checked={onDevice}
+                onChange={() => setForm({ ...form, runtime: "native" })}
+              />
+              <span>
+                <strong>On this device</strong>
+                <small>Runs a model inside the app. No server needed.</small>
+              </span>
+            </label>
+            <label>
+              <input
+                type="radio"
+                name="runtime"
+                checked={!onDevice}
+                onChange={() => setForm({ ...form, runtime: "http" })}
+              />
+              <span>
+                <strong>Local server</strong>
+                <small>Connects to a Flare server on this device.</small>
+              </span>
+            </label>
+          </fieldset>
+        )}
         <p className="dialog-intro">
-          Connect Flare Desk to a Flare server running on this computer.
+          {onDevice
+            ? "Choose a model saved on this device. "
+            : "Connect Flare Desk to a Flare server running on this device. "}
           Conversations are saved here, in this app.
         </p>
-        <label>
-          Server address
-          <input
-            autoFocus
-            required
-            value={form.endpoint}
-            onChange={(e) => {
-              setForm({ ...form, endpoint: e.target.value });
-              setResult("");
-              setModels([]);
-            }}
+        {onDevice ? (
+          <NativeModelFields
+            form={form}
+            onChange={(paths) => setForm((prev) => ({ ...prev, ...paths }))}
+            onState={onModelState}
           />
-        </label>
-        <div className="connection-test">
-          <button type="button" onClick={testConnection} disabled={testing}>
-            {testing ? "Checking…" : "Test connection"}
-          </button>
-          <span role="status">{result}</span>
-        </div>
-        <label>
-          Model
-          <input
-            required
-            list="models"
-            value={form.model}
-            onChange={(e) => setForm({ ...form, model: e.target.value })}
-          />
-          <datalist id="models">
-            {models.map((model) => (
-              <option key={model}>{model}</option>
-            ))}
-          </datalist>
-        </label>
+        ) : (
+          <>
+            <label>
+              Server address
+              <input
+                autoFocus
+                required
+                value={form.endpoint}
+                onChange={(e) => {
+                  setForm({ ...form, endpoint: e.target.value });
+                  setResult("");
+                  setModels([]);
+                }}
+              />
+            </label>
+            <div className="connection-test">
+              <button type="button" onClick={testConnection} disabled={testing}>
+                {testing ? "Checking…" : "Test connection"}
+              </button>
+              <span role="status">{result}</span>
+            </div>
+            <label>
+              Model
+              <input
+                required
+                list="models"
+                value={form.model}
+                onChange={(e) => setForm({ ...form, model: e.target.value })}
+              />
+              <datalist id="models">
+                {models.map((model) => (
+                  <option key={model}>{model}</option>
+                ))}
+              </datalist>
+            </label>
+          </>
+        )}
         <label>
           Instructions for Flare
           <textarea
@@ -719,15 +789,17 @@ function SettingsDialog({
             onChange={(e) => setForm({ ...form, systemPrompt: e.target.value })}
           />
         </label>
-        <details>
-          <summary>Start your Flare server</summary>
-          <p>From your flarellm checkout, run:</p>
-          <code>
-            cargo run --release -p flarellm-server --bin flare-server -- --host
-            127.0.0.1 --port 8080 --model /path/to/model.gguf
-          </code>
-          <p>The server must have a model loaded before you can chat.</p>
-        </details>
+        {!onDevice && (
+          <details>
+            <summary>Start your Flare server</summary>
+            <p>From your flarellm checkout, run:</p>
+            <code>
+              cargo run --release -p flarellm-server --bin flare-server --
+              --host 127.0.0.1 --port 8080 --model /path/to/model.gguf
+            </code>
+            <p>The server must have a model loaded before you can chat.</p>
+          </details>
+        )}
         <div className="dialog-footer">
           <span>
             <ShieldCheck size={14} /> This device only
@@ -735,7 +807,14 @@ function SettingsDialog({
           <button
             className="primary"
             type="submit"
-            disabled={testing || !form.model.trim()}
+            disabled={
+              onDevice
+                ? modelState === "busy" ||
+                  modelState === "error" ||
+                  !form.modelPath ||
+                  !form.tokenizerPath
+                : testing || !form.model.trim()
+            }
           >
             <Check size={16} /> Save settings
           </button>

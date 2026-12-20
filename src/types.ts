@@ -17,10 +17,17 @@ export type Conversation = {
   messages: Message[];
   updatedAt: number;
 };
+/** Where generation runs: a loopback Flare server, or in-process (app only). */
+export type RuntimeKind = "http" | "native";
 export type Settings = {
   endpoint: string;
   model: string;
   systemPrompt: string;
+  /** Absent in the browser host and in settings saved by older versions. */
+  runtime?: RuntimeKind;
+  /** On-device runtime: a GGUF model and its tokenizer.json. */
+  modelPath?: string | null;
+  tokenizerPath?: string | null;
 };
 export const defaults: Settings = {
   endpoint: "http://127.0.0.1:8080",
