@@ -288,6 +288,11 @@
   font-weight: 600;
   color: var(--ob-ink);
 }
+.model-badge,
+.model-label,
+.model-size {
+  white-space: nowrap;
+}
 .model-badge {
   display: inline-flex;
   align-items: center;
@@ -501,8 +506,9 @@
 }
 .model-row-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 4px 8px;
 }
 .model-row-head strong {
   font-size: 13px;
