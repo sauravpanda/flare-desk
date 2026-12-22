@@ -33,8 +33,11 @@ const ALLOWED_HOST_SUFFIXES: [&str; 2] = [".huggingface.co", ".hf.co"];
 /// What the on-device engine can load today (flare-native's allow-list).
 /// Widen these together with flarellm, never ahead of it.
 const ENGINE_ARCHITECTURES: [&str; 1] = ["qwen3"];
-const ENGINE_QUANTIZATIONS: [&str; 2] = ["Q8_0", "F32"];
-const ENGINE_MAX_PARAMETERS: u64 = 600_000_000;
+/// Q4_K_M files mix Q4_K and Q6_K tensors; Q4_0 files keep a few Q4_1 ones
+/// (both run since sauravpanda/flarellm#568).
+const ENGINE_QUANTIZATIONS: [&str; 4] = ["Q8_0", "Q4_K_M", "Q4_0", "F32"];
+/// Dense Qwen3 up to 1.7B (hidden 2048, 28 layers).
+const ENGINE_MAX_PARAMETERS: u64 = 2_000_000_000;
 
 /// Free space to leave on the device beyond the download itself.
 pub const STORAGE_HEADROOM: u64 = 200 * 1024 * 1024;
@@ -62,7 +65,13 @@ pub struct EngineRequirements {
 pub struct CatalogModel {
     pub id: String,
     pub name: String,
+    /// One word that sets the choices apart, such as "Fast" or "Better".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
     pub summary: String,
+    /// What the choice costs or gains next to the others, in one sentence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tradeoff: Option<String>,
     pub good_for: Vec<String>,
     #[serde(default)]
     pub recommended: bool,
@@ -133,6 +142,16 @@ pub fn validate(models: &[CatalogModel]) -> Result<(), String> {
         }
         if m.name.trim().is_empty() || m.summary.trim().is_empty() {
             return Err(format!("{}: name and summary are required", m.id));
+        }
+        if m.label
+            .as_deref()
+            .is_some_and(|l| l.trim().is_empty() || l.len() > 16)
+            || m.tradeoff.as_deref().is_some_and(|t| t.trim().is_empty())
+        {
+            return Err(format!(
+                "{}: a label is one short word and a tradeoff is not empty",
+                m.id
+            ));
         }
         let e = &m.engine;
         if !ENGINE_ARCHITECTURES.contains(&e.architecture.as_str())

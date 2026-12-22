@@ -299,6 +299,14 @@
   font-size: 12px;
   font-weight: 600;
 }
+.model-label {
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--ob-accent);
+  color: var(--ob-accent-deep);
+  font-size: 12px;
+  font-weight: 600;
+}
 .model-size {
   margin-left: auto;
   font-size: 14px;
@@ -310,6 +318,12 @@
   font-size: 15px;
   line-height: 1.45;
   color: var(--ob-text);
+}
+.model-tradeoff {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.4;
+  color: var(--ob-muted);
 }
 .model-tags {
   display: flex;
@@ -346,6 +360,10 @@
 .onboarding-hints svg {
   flex: none;
   margin-top: 1px;
+}
+.onboarding-hints .onboarding-caution {
+  color: var(--ob-ink);
+  font-weight: 500;
 }
 .onboarding-hints .onboarding-warning {
   color: var(--ob-danger);
@@ -501,6 +519,27 @@
   font-size: 11px;
   color: var(--text-muted);
 }
+.model-row .model-label {
+  padding: 0 6px;
+  font-size: 10px;
+}
+.model-row .model-tradeoff {
+  font-size: inherit;
+  color: var(--text-muted);
+}
+.model-caution {
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+.model-caution svg {
+  flex: none;
+  margin-top: 2px;
+}
 .model-actions,
 .model-confirm {
   display: flex;
@@ -571,6 +610,7 @@
   font-size: 15px;
 }
 .phone-shell .model-row .model-summary,
+.phone-shell .model-caution,
 .phone-shell .model-confirm span,
 .phone-shell .model-progress small {
   font-size: 13px;

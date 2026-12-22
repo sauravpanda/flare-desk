@@ -6,7 +6,9 @@ import {
   formatEta,
   fraction,
   isActiveModel,
+  isLargeDownload,
   modelBytes,
+  networkHint,
   type ModelEntry,
 } from "./models";
 import { defaults } from "./types";
@@ -54,6 +56,18 @@ describe("model download helpers", () => {
     expect(formatEta(30e6, 1e6)).toBe("Less than a minute left");
     expect(formatEta(600e6, 5e6)).toBe("About 2 min left");
     expect(formatEta(4_000e6, 1e6)).toBe("About 1 h 7 min left");
+  });
+  it("warns harder about Wi-Fi for downloads of a gigabyte or more", () => {
+    const small = entry();
+    const big = entry({
+      model: { ...entry().model, bytes: 1_107_409_472 },
+    });
+    expect(isLargeDownload(small)).toBe(false);
+    expect(isLargeDownload(big)).toBe(true);
+    expect(networkHint(small)).toMatch(/if your data plan is limited/);
+    expect(networkHint(big)).toBe(
+      "1.1 GB is a big download. Use Wi-Fi: on mobile data it can take a long time and use much of your plan.",
+    );
   });
   it("clamps the progress fraction", () => {
     expect(fraction({ received: 50, total: 200 })).toBe(0.25);

@@ -25,8 +25,10 @@ import {
   formatBytes,
   formatEta,
   fraction,
+  isLargeDownload,
   modelBytes,
   modelStore,
+  networkHint,
   useModels,
   type ModelEntry,
 } from "./models";
@@ -231,6 +233,9 @@ export default function Onboarding({
                     />
                     <span className="model-card-head">
                       <strong>{m.name}</strong>
+                      {m.label && (
+                        <span className="model-label">{m.label}</span>
+                      )}
                       {m.recommended && (
                         <span className="model-badge">Recommended</span>
                       )}
@@ -239,6 +244,9 @@ export default function Onboarding({
                       </span>
                     </span>
                     <span className="model-summary">{m.summary}</span>
+                    {m.tradeoff && (
+                      <span className="model-tradeoff">{m.tradeoff}</span>
+                    )}
                     <span className="model-tags">
                       {m.goodFor.map((g) => (
                         <span key={g}>{g}</span>
@@ -254,11 +262,13 @@ export default function Onboarding({
               </div>
               {chosen && view && (
                 <div className="onboarding-hints">
-                  <p>
+                  <p
+                    className={
+                      isLargeDownload(chosen) ? "onboarding-caution" : undefined
+                    }
+                  >
                     <Wifi size={16} />
-                    <span>
-                      A large download. Use Wi-Fi if your data plan is limited.
-                    </span>
+                    <span>{networkHint(chosen)}</span>
                   </p>
                   {view.freeBytes !== null && (
                     <p
@@ -271,7 +281,7 @@ export default function Onboarding({
                       <HardDrive size={16} />
                       <span>
                         {enoughSpace(chosen, view)
-                          ? `${formatBytes(view.freeBytes)} free on this device.`
+                          ? `Needs ${formatBytes(modelBytes(chosen))} of the ${formatBytes(view.freeBytes)} free on this device.`
                           : `Needs ${formatBytes(modelBytes(chosen))}, and only ${formatBytes(view.freeBytes)} is free. Free up some space first.`}
                       </span>
                     </p>
