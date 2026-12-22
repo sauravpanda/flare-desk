@@ -309,6 +309,27 @@ test.describe("first-run onboarding on a phone", () => {
   });
 });
 
+test.describe("folder sharing", () => {
+  test("is offered in the desktop app", async ({ page }) => {
+    await mockApp(page);
+    await page.goto("/");
+    await expect(page.getByText("Share folder")).toHaveCount(1);
+  });
+  test.describe("on an iPhone", () => {
+    test.use({
+      userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X)",
+    });
+    test("is hidden, because iOS has no folder picker here", async ({
+      page,
+    }) => {
+      await mockApp(page);
+      await page.goto("/");
+      await expect(page.getByLabel("Message Flare")).toHaveCount(1);
+      await expect(page.getByText("Share folder")).toHaveCount(0);
+    });
+  });
+});
+
 test("the browser panel never shows onboarding", async ({ page }) => {
   await page.route("http://127.0.0.1:8080/v1/models", (route) =>
     route.fulfill({ json: { data: [{ id: "flare-local" }] } }),

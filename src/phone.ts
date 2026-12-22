@@ -4,6 +4,18 @@ import { useEffect, useSyncExternalStore } from "react";
 // 720px minimum width, and the Chrome side panel keeps its own compact layout.
 export const phoneQuery = "(max-width: 600px)";
 
+/** Whether this is a phone or tablet, whatever the window's width. */
+export function isMobileDevice({
+  userAgent,
+  maxTouchPoints,
+}: Pick<Navigator, "userAgent" | "maxTouchPoints">) {
+  // iPads report a Mac user agent; no Mac has a touch screen.
+  return (
+    /iPhone|iPad|iPod|Android/.test(userAgent) ||
+    (/Macintosh/.test(userAgent) && maxTouchPoints > 1)
+  );
+}
+
 export function useMediaQuery(query: string) {
   return useSyncExternalStore(
     (onChange) => {
