@@ -1884,3 +1884,44 @@ details code {
 .phone-shell .folder-chip {
   min-height: 44px;
 }
+
+/* Phone control developer screen (Android only, inside Settings). */
+.phone-dev {
+  display: grid;
+  gap: 8px;
+  margin-top: 8px;
+}
+.phone-dev-status {
+  font-size: 11px;
+  color: var(--text-muted);
+  margin: 0;
+}
+.phone-dev-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+.phone-dev-row input {
+  flex: 1 1 140px;
+  min-width: 0;
+}
+.phone-dev-shot {
+  width: 100%;
+  height: auto;
+  max-width: 240px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.phone-dev-tree,
+.phone-dev-log {
+  max-height: 220px;
+  overflow: auto;
+  font-size: 10px;
+  line-height: 1.5;
+  padding: 8px;
+  border-radius: 8px;
+  background: var(--code-surface);
+  color: var(--code-text);
+  white-space: pre;
+}

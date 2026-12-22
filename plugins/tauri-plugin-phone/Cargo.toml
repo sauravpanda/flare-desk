@@ -1,0 +1,21 @@
+[package]
+name = "tauri-plugin-phone"
+version = "0.1.0"
+description = "Flare Desk's Android actuator: an accessibility-service-backed API to read the screen and act on it."
+edition = "2021"
+license = "MIT"
+# Required by tauri-plugin's build script so the CLI can find the Android module.
+links = "tauri-plugin-phone"
+
+[lib]
+name = "tauri_plugin_phone"
+path = "src/lib.rs"
+
+[build-dependencies]
+tauri-plugin = { version = "2", features = ["build"] }
+
+[dependencies]
+tauri = { version = "2", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"

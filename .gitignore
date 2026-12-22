@@ -9,3 +9,7 @@ playwright-report/
 test-results/
 
 dist-extension/
+
+# Plugin crates build standalone for their own tests; the app Cargo.lock is the source of truth.
+plugins/*/target/
+plugins/*/Cargo.lock
