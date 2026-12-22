@@ -4,6 +4,7 @@ import { FakeRuntime } from "./runtime";
 import {
   defaultBudget,
   isActive,
+  isWaiting,
   transition,
   validateTool,
   type Submit,
@@ -251,6 +252,33 @@ describe("durable browser host", () => {
       expect(t.state).toBe("failed");
       expect(() => transition(t, "running")).toThrow("Illegal");
     }
+  });
+  it("keeps folder tools out of the panel while sharing the approval states", async () => {
+    const host = new BrowserHost(new MemoryStorage(), new FakeRuntime([]));
+    const snapshot = await host.initialize();
+    expect(snapshot.grants).toEqual([]);
+    expect(snapshot.approvals).toEqual([]);
+    await expect(host.grantFolder("/tmp")).rejects.toThrow("Flare Desk app");
+    await expect(host.approve("a")).rejects.toThrow("Flare Desk app");
+    await expect(host.deny("a")).rejects.toThrow("Flare Desk app");
+    await expect(host.revokeGrant("g")).rejects.toThrow("Flare Desk app");
+    await expect(host.submit({ ...input(), grantId: "grant" })).rejects.toThrow(
+      "Flare Desk app",
+    );
+    expect((await host.snapshot()).tasks).toEqual([]);
+    // The shared state machine: approval resumes a paused task, denial ends it.
+    const paused = {
+      ...(await host.submit(input())),
+      state: "waiting-for-approval" as const,
+    };
+    await settled(host);
+    expect(isWaiting(paused)).toBe(true);
+    expect(isWaiting({ ...paused, needsReview: true })).toBe(false);
+    transition(paused, "running");
+    expect(paused.state).toBe("running");
+    const denied = { ...paused, state: "waiting-for-approval" as const };
+    transition(denied, "cancelled");
+    expect(() => transition(denied, "running")).toThrow("Illegal");
   });
   it("persists intent before invoking a runtime and fails closed on exhausted storage", async () => {
     const storage = new MemoryStorage();

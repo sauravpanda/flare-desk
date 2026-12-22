@@ -8,6 +8,7 @@ import {
 } from "react";
 import { Flame } from "lucide-react";
 import Markdown, { type Components } from "react-markdown";
+import { ToolCalls, ToolResult } from "./ToolActivity";
 import type { Message } from "./types";
 
 // Within this distance of the end, the reader is "at the bottom" and a
@@ -31,11 +32,21 @@ export function sameMessage(a: Message, b: Message) {
     a.role === b.role &&
     a.content === b.content &&
     !!a.interrupted === !!b.interrupted &&
+    !!a.isError === !!b.isError &&
+    sameCalls(a, b) &&
     a.context?.kind === b.context?.kind &&
     a.context?.title === b.context?.title &&
     a.context?.url === b.context?.url &&
     a.context?.text === b.context?.text
   );
+}
+
+// Tool calls are appended to an assistant message as they stream in and never
+// edited, so the count and the last id say whether anything changed.
+function sameCalls(a: Message, b: Message) {
+  const x = a.toolCalls ?? [];
+  const y = b.toolCalls ?? [];
+  return x.length === y.length && x.at(-1)?.id === y.at(-1)?.id;
 }
 
 const markdownComponents: Components = {
@@ -51,6 +62,10 @@ const MessageItem = memo(
     message: Message;
     busy: boolean;
   }) {
+    if (m.role === "tool") return <ToolResult message={m} />;
+    // A message that only carried tool calls has nothing to say yet; its
+    // activity rows stand in for the text.
+    const calls = m.toolCalls ?? [];
     return (
       <article className={`message ${m.role}`}>
         <div className="message-avatar">
@@ -61,11 +76,14 @@ const MessageItem = memo(
             {m.role === "assistant" ? "Flare" : "You"}
             {m.role === "assistant" && <span>LOCAL</span>}
           </div>
-          <div className="markdown">
-            <Markdown components={markdownComponents}>
-              {m.content || (busy ? "Thinking…" : "Response stopped.")}
-            </Markdown>
-          </div>
+          {(m.content || !calls.length) && (
+            <div className="markdown">
+              <Markdown components={markdownComponents}>
+                {m.content || (busy ? "Thinking…" : "Response stopped.")}
+              </Markdown>
+            </div>
+          )}
+          {calls.length > 0 && <ToolCalls calls={calls} />}
           {m.context && (
             <details className="sent-context">
               <summary>
@@ -88,7 +106,8 @@ const MessageItem = memo(
   (prev, next) =>
     sameMessage(prev.message, next.message) &&
     (prev.busy === next.busy ||
-      (!!next.message.content && !next.message.interrupted)),
+      ((!!next.message.content || !!next.message.toolCalls?.length) &&
+        !next.message.interrupted)),
 );
 
 /**

@@ -10,10 +10,11 @@ Flare Desk is an early desktop chat app for [Flare](https://github.com/sauravpan
 - Streamed response display, stop, error recovery, and retry.
 - Saved conversations, search, and deletion.
 - Durable native tasks with stable IDs/device ownership, bounded execution, and explicit restart recovery.
+- Scoped folder tools (desktop app): share one folder, and the model can list, search and read text files inside it and propose a note you approve before it is written.
 - Local server settings, model discovery, and system instructions.
 - Desktop app shell and a browser development preview.
 
-On the desktop, this first version uses a separately running Flare server by default; the app can also run a downloaded model in-process (see the iOS section). It does not manage the server process, read files, or control desktop apps. Flare's current server can buffer generation before delivering its SSE response; token-by-token delivery depends on the server implementation. Stopping a response closes the client request; it may not stop computation in the server.
+On the desktop, this first version uses a separately running Flare server by default; the app can also run a downloaded model in-process (see the iOS section). It does not manage the server process or control desktop apps. File access is limited to a folder you share, is read-only except for approved notes, and is revocable from the composer; whether a given small model uses the tools well is not yet validated (see [task foundations](docs/task-foundations.md)). Flare's current server can buffer generation before delivering its SSE response; token-by-token delivery depends on the server implementation. Stopping a response closes the client request; it may not stop computation in the server.
 
 ## Run
 
@@ -58,7 +59,7 @@ cargo check --locked --manifest-path src-tauri/Cargo.toml
 npm run tauri build     # Native application and platform bundles
 ```
 
-The UI lives in `src/App.tsx`; the native task host, runtime adapter, and SQLite repository are in `src-tauri/src/`. Typed bridge contracts and the browser/Chrome host are in `src/host/`; the browser API decoder is in `src/api.ts`. No general filesystem or shell access is exposed. See [task foundations](docs/task-foundations.md) and [quality gates](docs/quality-gates.md) for acceptance coverage, lifecycle guarantees, and remaining work.
+The UI lives in `src/App.tsx`; the native task host, runtime adapter, and SQLite repository are in `src-tauri/src/`. Typed bridge contracts and the browser/Chrome host are in `src/host/`; the browser API decoder is in `src/api.ts`. The folder tools and their path checks are in `src-tauri/src/tools.rs`. No general filesystem or shell access is exposed. See [task foundations](docs/task-foundations.md) and [quality gates](docs/quality-gates.md) for acceptance coverage, lifecycle guarantees, and remaining work.
 
 ## Data and privacy
 
@@ -69,7 +70,7 @@ Desktop conversations, tasks, settings, and events are saved in the native app d
 - Managed Flare process lifecycle and model setup.
 - Explicitly selected file context with source references.
 - Portable export/import and richer task history.
-- Opt-in desktop tools with scoped permissions.
+- Opt-in desktop tools with scoped permissions (first slice: one shared folder, reviewed notes; next: more tools and real-model validation).
 - Signed release builds and platform testing.
 
 ## iOS (experimental)

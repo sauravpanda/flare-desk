@@ -1,0 +1,115 @@
+import { AlertTriangle, Check, FilePen, Wrench, X } from "lucide-react";
+import type { Approval } from "./host/contract";
+import type { Message, ToolCall } from "./types";
+
+const text = (value: unknown) => (typeof value === "string" ? value : "");
+
+/** A short, human line for what a call does, from its validated arguments. */
+export function describeCall(call: ToolCall): string {
+  const path = text(call.arguments.path) || ".";
+  switch (call.name) {
+    case "list_files":
+      return `List ${path}`;
+    case "search_files":
+      return `Search “${text(call.arguments.query)}” in ${path}`;
+    case "read_file":
+      return `Read ${path}`;
+    case "write_note":
+      return `Propose note ${path}`;
+    case "":
+      return "Unreadable tool call";
+    default:
+      return `Call ${call.name}`;
+  }
+}
+
+/** The calls an assistant message made, listed under its text. */
+export function ToolCalls({ calls }: { calls: ToolCall[] }) {
+  return (
+    <ul className="tool-calls" aria-label="Tool calls">
+      {calls.map((call) => (
+        <li key={call.id}>
+          <Wrench size={12} aria-hidden="true" />
+          <span>{describeCall(call)}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** One tool result: a collapsed row that expands to the full, bounded output. */
+export function ToolResult({ message }: { message: Message }) {
+  const name = message.name || "tool";
+  return (
+    <details
+      className={`tool-result ${message.isError ? "is-error" : ""}`}
+      aria-label={`${name} result`}
+    >
+      <summary>
+        {message.isError ? (
+          <AlertTriangle size={13} aria-hidden="true" />
+        ) : (
+          <Check size={13} aria-hidden="true" />
+        )}
+        <span className="tool-result-name">{name}</span>
+        <span className="tool-result-brief">
+          {message.isError ? message.content : "Result"}
+        </span>
+      </summary>
+      <pre>{message.content}</pre>
+    </details>
+  );
+}
+
+/**
+ * A proposed write, shown exactly as it will be applied: the target, whether it
+ * creates or replaces the file, and the complete content. The approval binds to
+ * this content; a changed file fails the write instead of being overwritten.
+ */
+export function ApprovalCard({
+  approval,
+  folder,
+  busy,
+  onApprove,
+  onDeny,
+}: {
+  approval: Approval;
+  folder: string;
+  busy: boolean;
+  onApprove: () => void;
+  onDeny: () => void;
+}) {
+  const content = text(approval.arguments.content);
+  return (
+    <section className="approval-card" aria-label="Action needs your approval">
+      <header>
+        <FilePen size={16} aria-hidden="true" />
+        <div>
+          <strong>
+            {approval.expectedVersion ? "Replace" : "Create"} {approval.target}
+          </strong>
+          <small>
+            in {folder} · {new TextEncoder().encode(content).length} bytes
+            {approval.expectedVersion
+              ? " · replaces the current file; it fails if the file changes first"
+              : ""}
+          </small>
+        </div>
+      </header>
+      <pre>{content}</pre>
+      <div className="approval-actions">
+        <button
+          type="button"
+          className="approve"
+          disabled={busy}
+          onClick={onApprove}
+        >
+          <Check size={14} aria-hidden="true" /> Approve and write
+        </button>
+        <button type="button" className="deny" disabled={busy} onClick={onDeny}>
+          <X size={14} aria-hidden="true" /> Deny
+        </button>
+      </div>
+    </section>
+  );
+}

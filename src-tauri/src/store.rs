@@ -3,6 +3,9 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
 use std::path::Path;
 
+/// SQLite schema version. The wire contract (`VERSION`) is separate: additive
+/// JSON fields do not bump either.
+pub const SCHEMA: u32 = 2;
 pub struct Store {
     _ownership_lock: std::fs::File,
     pub db: Connection,
@@ -43,19 +46,28 @@ impl Store {
         let version: u32 = db
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .map_err(err)?;
-        if version > VERSION {
+        if version > SCHEMA {
             return Err("This database requires a newer Flare Desk. It was not changed.".into());
         }
-        db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;
+        // Schema 1 had approvals without a data column; schema 2 adds it and
+        // the grants table. Everything else is additive JSON.
+        let upgrade = if version == 1 {
+            "ALTER TABLE approvals ADD COLUMN data TEXT NOT NULL DEFAULT '{}';"
+        } else {
+            ""
+        };
+        db.execute_batch(&format!("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;
             BEGIN IMMEDIATE;
             CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS conversations(id TEXT PRIMARY KEY, data TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY, idempotency_key TEXT NOT NULL UNIQUE, data TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS steps(id TEXT PRIMARY KEY, task_id TEXT NOT NULL, kind TEXT NOT NULL, outcome TEXT NOT NULL);
-            CREATE TABLE IF NOT EXISTS approvals(id TEXT PRIMARY KEY, task_id TEXT NOT NULL, state TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS approvals(id TEXT PRIMARY KEY, task_id TEXT NOT NULL, state TEXT NOT NULL, data TEXT NOT NULL DEFAULT '{{}}');
             CREATE TABLE IF NOT EXISTS events(id TEXT PRIMARY KEY, task_id TEXT NOT NULL, sequence INTEGER NOT NULL, data TEXT NOT NULL, UNIQUE(task_id,sequence));
             CREATE TABLE IF NOT EXISTS tombstones(id TEXT PRIMARY KEY, deleted_at INTEGER NOT NULL);
-            PRAGMA user_version=1; COMMIT;").map_err(err)?;
+            CREATE TABLE IF NOT EXISTS grants(id TEXT PRIMARY KEY, data TEXT NOT NULL);
+            {upgrade}
+            PRAGMA user_version={SCHEMA}; COMMIT;")).map_err(err)?;
         let device = db
             .query_row("SELECT value FROM meta WHERE key='device'", [], |r| {
                 r.get(0)
@@ -90,6 +102,14 @@ impl Store {
             .iter()
             .map(|s| serde_json::from_str(s).map_err(err))
             .collect::<Result<_, _>>()?;
+        let grants = read("SELECT data FROM grants ORDER BY rowid")?
+            .iter()
+            .map(|s| serde_json::from_str(s).map_err(err))
+            .collect::<Result<_, _>>()?;
+        let approvals = read("SELECT data FROM approvals WHERE data<>'{}' ORDER BY rowid")?
+            .iter()
+            .map(|s| serde_json::from_str(s).map_err(err))
+            .collect::<Result<_, _>>()?;
         let settings: String = self
             .db
             .query_row("SELECT value FROM meta WHERE key='settings'", [], |r| {
@@ -102,6 +122,8 @@ impl Store {
             conversations,
             tasks,
             settings: serde_json::from_str(&settings).map_err(err)?,
+            grants,
+            approvals,
         })
     }
     pub fn task(&self, id: &str) -> Result<Task, String> {
@@ -111,11 +133,95 @@ impl Store {
             .map_err(err)?;
         serde_json::from_str(&raw).map_err(err)
     }
+    pub fn conversation(&self, id: &str) -> Result<Conversation, String> {
+        let raw: String = self
+            .db
+            .query_row("SELECT data FROM conversations WHERE id=?1", [id], |r| {
+                r.get(0)
+            })
+            .map_err(err)?;
+        serde_json::from_str(&raw).map_err(err)
+    }
+    pub fn grant(&self, id: &str) -> Result<Grant, String> {
+        let raw: String = self
+            .db
+            .query_row("SELECT data FROM grants WHERE id=?1", [id], |r| r.get(0))
+            .optional()
+            .map_err(err)?
+            .ok_or("That folder grant does not exist on this device.")?;
+        serde_json::from_str(&raw).map_err(err)
+    }
+    pub fn save_grant(&mut self, grant: &Grant) -> Result<(), String> {
+        self.db
+            .execute(
+                "INSERT INTO grants VALUES(?1,?2) ON CONFLICT(id) DO UPDATE SET data=excluded.data",
+                params![grant.id, serde_json::to_string(grant).map_err(err)?],
+            )
+            .map_err(err)?;
+        Ok(())
+    }
+    pub fn approval(&self, id: &str) -> Result<Approval, String> {
+        let raw: String = self
+            .db
+            .query_row("SELECT data FROM approvals WHERE id=?1", [id], |r| r.get(0))
+            .optional()
+            .map_err(err)?
+            .ok_or("That approval does not exist.")?;
+        serde_json::from_str(&raw).map_err(err)
+    }
+    pub fn approvals_for(&self, task_id: &str) -> Result<Vec<Approval>, String> {
+        let mut stmt = self
+            .db
+            .prepare("SELECT data FROM approvals WHERE task_id=?1 AND data<>'{}' ORDER BY rowid")
+            .map_err(err)?;
+        let rows = stmt
+            .query_map([task_id], |r| r.get::<_, String>(0))
+            .map_err(err)?;
+        rows.map(|r| {
+            r.map_err(err)
+                .and_then(|s| serde_json::from_str(&s).map_err(err))
+        })
+        .collect()
+    }
+    /// Checkpoints a task and, in the same transaction, an approval decision.
+    /// Used so "approved" and "running" (or "denied" and "cancelled") commit
+    /// together and recovery never sees one without the other.
+    pub fn save_with_approval(
+        &mut self,
+        task: &mut Task,
+        conversation: Option<&Conversation>,
+        kind: &str,
+        step: Option<(&str, &str)>,
+        approval: &Approval,
+    ) -> Result<(), String> {
+        self.checkpoint(task, conversation, kind, step, Some(approval))
+    }
+    /// Checkpoints a task with the current step's kind and outcome. A step that
+    /// is `external-action` + `pending` is what restart recovery quarantines.
+    pub fn save_step(
+        &mut self,
+        task: &mut Task,
+        conversation: Option<&Conversation>,
+        kind: &str,
+        step: (&str, &str),
+    ) -> Result<(), String> {
+        self.checkpoint(task, conversation, kind, Some(step), None)
+    }
     pub fn save(
         &mut self,
         task: &mut Task,
         conversation: Option<&Conversation>,
         kind: &str,
+    ) -> Result<(), String> {
+        self.checkpoint(task, conversation, kind, None, None)
+    }
+    fn checkpoint(
+        &mut self,
+        task: &mut Task,
+        conversation: Option<&Conversation>,
+        kind: &str,
+        step: Option<(&str, &str)>,
+        approval: Option<&Approval>,
     ) -> Result<(), String> {
         let sequence = task.sequence + 1;
         let mut saved = task.clone();
@@ -140,14 +246,23 @@ impl Store {
         if let Some(c) = conversation {
             tx.execute("INSERT INTO conversations VALUES(?1,?2) ON CONFLICT(id) DO UPDATE SET data=excluded.data", params![c.id, serde_json::to_string(c).map_err(err)?]).map_err(err)?;
         }
-        tx.execute(
-            "INSERT OR IGNORE INTO steps VALUES(?1,?2,'generation','pending')",
-            params![task.step_id, task.id],
-        )
-        .map_err(err)?;
-        if !task.state.active() {
+        match step {
+            Some((step_kind, outcome)) => tx
+                .execute(
+                    "INSERT INTO steps VALUES(?1,?2,?3,?4) ON CONFLICT(id) DO UPDATE SET kind=excluded.kind, outcome=excluded.outcome",
+                    params![task.step_id, task.id, step_kind, outcome],
+                )
+                .map_err(err)?,
+            None => tx
+                .execute(
+                    "INSERT OR IGNORE INTO steps VALUES(?1,?2,'generation','pending')",
+                    params![task.step_id, task.id],
+                )
+                .map_err(err)?,
+        };
+        if !task.state.active() && task.state != Status::WaitingForApproval {
             tx.execute(
-                "UPDATE steps SET outcome=?1 WHERE id=?2",
+                "UPDATE steps SET outcome=?1 WHERE id=?2 AND outcome='pending'",
                 params![
                     if task.state == Status::Completed {
                         "completed"
@@ -155,6 +270,18 @@ impl Store {
                         "interrupted"
                     },
                     task.step_id
+                ],
+            )
+            .map_err(err)?;
+        }
+        if let Some(approval) = approval {
+            tx.execute(
+                "INSERT INTO approvals VALUES(?1,?2,?3,?4) ON CONFLICT(id) DO UPDATE SET state=excluded.state, data=excluded.data",
+                params![
+                    approval.id,
+                    approval.task_id,
+                    approval.state,
+                    serde_json::to_string(approval).map_err(err)?
                 ],
             )
             .map_err(err)?;
@@ -292,11 +419,45 @@ impl Store {
 }
 pub fn validate_conversation(c: &Conversation) -> Result<(), String> {
     let mut ids = std::collections::HashSet::new();
+    let mut open_calls: Vec<String> = Vec::new();
     if c.id.is_empty()
         || c.messages.iter().any(|m| {
+            let role_ok = match m.role.as_str() {
+                "user" => m.tool_calls.is_none() && m.tool_call_id.is_none(),
+                "assistant" => {
+                    // Tool calls are answered by the tool messages that follow.
+                    open_calls = m
+                        .tool_calls
+                        .iter()
+                        .flatten()
+                        .map(|t| t.id.clone())
+                        .collect();
+                    m.tool_call_id.is_none()
+                        && m.tool_calls.as_ref().is_none_or(|calls| {
+                            calls
+                                .iter()
+                                .all(|t| !t.id.is_empty() && t.arguments.is_object())
+                        })
+                }
+                "tool" => {
+                    // A result must answer a call of the preceding assistant message.
+                    let answers = m
+                        .tool_call_id
+                        .as_ref()
+                        .and_then(|id| open_calls.iter().position(|open| open == id));
+                    if let Some(index) = answers {
+                        open_calls.remove(index);
+                    }
+                    answers.is_some() && m.context.is_none()
+                }
+                _ => false,
+            };
+            if m.role != "tool" && m.role != "assistant" {
+                open_calls.clear();
+            }
             m.id.is_empty()
                 || !ids.insert(&m.id)
-                || !matches!(m.role.as_str(), "user" | "assistant")
+                || !role_ok
                 || m.context.as_ref().is_some_and(|v| {
                     !matches!(v["kind"].as_str(), Some("page" | "selection"))
                         || ["title", "url", "text"].iter().any(|k| !v[*k].is_string())

@@ -4,12 +4,26 @@ export type PageContext = {
   url: string;
   text: string;
 };
+/** One tool invocation the model asked for; a `tool` message answers it. */
+export type ToolCall = {
+  id: string;
+  name: string;
+  arguments: Record<string, unknown>;
+};
 export type Message = {
   id: string;
-  role: "user" | "assistant";
+  /** `tool` messages carry a tool result for one of the preceding assistant message's calls. */
+  role: "user" | "assistant" | "tool";
   content: string;
   interrupted?: boolean;
   context?: PageContext;
+  /** Assistant only: calls the host validated and acted on (or rejected). */
+  toolCalls?: ToolCall[];
+  /** Tool results only. */
+  toolCallId?: string;
+  name?: string;
+  /** Tool results only: the call was rejected or failed; `content` says why. */
+  isError?: boolean;
 };
 export type Conversation = {
   id: string;

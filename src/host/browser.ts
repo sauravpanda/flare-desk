@@ -4,11 +4,13 @@ import type { Conversation, Settings } from "../types";
 import {
   contractVersion,
   defaultBudget,
+  desktopOnly,
   isActive,
   transition,
   validateTool,
   type Budget,
   type DeskHost,
+  type Grant,
   type Runtime,
   type Snapshot,
   type Submit,
@@ -125,7 +127,20 @@ export class BrowserHost implements DeskHost {
   async snapshot(): Promise<Snapshot> {
     if (this.fault) throw new Error(this.fault);
     if (!this.data) throw new Error("Task storage has not initialized.");
-    return structuredClone(this.data);
+    // The panel has no filesystem: never any grants or approvals.
+    return { ...structuredClone(this.data), grants: [], approvals: [] };
+  }
+  async grantFolder(_path: string): Promise<Grant> {
+    throw new Error(desktopOnly);
+  }
+  async revokeGrant(_grantId: string): Promise<void> {
+    throw new Error(desktopOnly);
+  }
+  async approve(_approvalId: string): Promise<void> {
+    throw new Error(desktopOnly);
+  }
+  async deny(_approvalId: string): Promise<void> {
+    throw new Error(desktopOnly);
   }
   private event(data: Stored, task: Task, kind: string) {
     task.sequence++;
@@ -160,6 +175,7 @@ export class BrowserHost implements DeskHost {
     if (existing) return existing;
     if (this.controller || data.tasks.some(isActive))
       throw new Error("A task is already running on this device.");
+    if (input.grantId) throw new Error(desktopOnly);
     normalizeEndpoint(input.settings.endpoint);
     validateLegacy(
       JSON.stringify({

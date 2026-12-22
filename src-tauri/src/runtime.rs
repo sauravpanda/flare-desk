@@ -27,10 +27,14 @@ pub trait Runtime: Send + Sync {
     fn capabilities_for(&self, _settings: &Settings) -> Capabilities {
         self.capabilities()
     }
+    /// One generation step. `tools`, when present, are described to the model;
+    /// calls it makes arrive as `GenerationEvent::ToolRequest` for the host to
+    /// validate. Runtimes never execute anything.
     fn generate(
         &self,
         settings: Settings,
         messages: Vec<Message>,
+        tools: Option<ToolContext>,
         events: Sender<GenerationEvent>,
     ) -> RuntimeFuture;
 }
@@ -59,6 +63,200 @@ fn with_context(m: Message) -> String {
         m.content
     }
 }
+/// A chat turn as both adapters send it. Tool calls and results use the
+/// Qwen/Hermes text convention, so any OpenAI-compatible server and the
+/// on-device Qwen3 template see the same prompt without a `tools` request field.
+pub struct Turn {
+    pub role: &'static str,
+    pub content: String,
+}
+pub fn render(
+    settings: &Settings,
+    messages: Vec<Message>,
+    tools: Option<&ToolContext>,
+) -> Vec<Turn> {
+    let mut system = format!("{}\n{UNTRUSTED_ATTACHMENTS}", settings.system_prompt);
+    if let Some(tools) = tools {
+        system.push_str("\n\n");
+        system.push_str(&crate::tools::prompt(&tools.tools, &tools.folder));
+    }
+    let mut turns = vec![Turn {
+        role: "system",
+        content: system,
+    }];
+    for m in messages {
+        match m.role.as_str() {
+            "tool" => turns.push(Turn {
+                // The tool result is data: it is wrapped as a tool_response
+                // user turn, never as an assistant or system turn.
+                role: "user",
+                content: format!(
+                    "<tool_response>\n{}\n</tool_response>",
+                    json!({"name": m.name, "error": m.is_error, "result": m.content})
+                ),
+            }),
+            "assistant" => {
+                let mut content = m.content.clone();
+                for call in m.tool_calls.iter().flatten() {
+                    if !content.is_empty() {
+                        content.push('\n');
+                    }
+                    content.push_str(&format!(
+                        "<tool_call>\n{}\n</tool_call>",
+                        json!({"name": call.name, "arguments": call.arguments})
+                    ));
+                }
+                if !content.is_empty() {
+                    turns.push(Turn {
+                        role: "assistant",
+                        content,
+                    });
+                }
+            }
+            _ => {
+                if !m.content.is_empty() {
+                    turns.push(Turn {
+                        role: "user",
+                        content: with_context(m),
+                    });
+                }
+            }
+        }
+    }
+    turns
+}
+const TOOL_CALL_OPEN: &str = "<tool_call>";
+const TOOL_CALL_CLOSE: &str = "</tool_call>";
+const MAX_TOOL_CALL_BYTES: usize = 64 * 1024;
+/// Splits streamed model text into plain text and complete `<tool_call>`
+/// blocks, holding back a partial tag at a chunk boundary. A block that is not
+/// a `{name, arguments}` object becomes a call with an empty name, so the host
+/// rejects it with a message the model can learn from.
+#[derive(Default)]
+pub struct ToolCallParser {
+    buffer: String,
+    in_call: bool,
+}
+impl ToolCallParser {
+    pub fn feed(&mut self, chunk: &str) -> Vec<GenerationEvent> {
+        self.buffer.push_str(chunk);
+        let mut out = Vec::new();
+        loop {
+            if self.in_call {
+                if let Some(end) = self.buffer.find(TOOL_CALL_CLOSE) {
+                    let body = self.buffer[..end].to_string();
+                    // Models put a newline after the closing tag; it is not content.
+                    self.buffer = self.buffer[end + TOOL_CALL_CLOSE.len()..]
+                        .trim_start()
+                        .to_string();
+                    self.in_call = false;
+                    out.push(GenerationEvent::ToolRequest(parse_call(&body)));
+                } else {
+                    if self.buffer.len() > MAX_TOOL_CALL_BYTES {
+                        let body = std::mem::take(&mut self.buffer);
+                        self.in_call = false;
+                        out.push(GenerationEvent::ToolRequest(parse_call(&body)));
+                    }
+                    break;
+                }
+            } else if let Some(start) = self.buffer.find(TOOL_CALL_OPEN) {
+                let text = self.buffer[..start].to_string();
+                if !text.trim().is_empty() {
+                    out.push(GenerationEvent::Text(text));
+                }
+                self.buffer = self.buffer[start + TOOL_CALL_OPEN.len()..].to_string();
+                self.in_call = true;
+            } else {
+                let keep = partial_suffix(&self.buffer, TOOL_CALL_OPEN);
+                let emit = self.buffer.len() - keep;
+                if emit > 0 {
+                    out.push(GenerationEvent::Text(self.buffer[..emit].to_string()));
+                    self.buffer = self.buffer[emit..].to_string();
+                }
+                break;
+            }
+        }
+        out
+    }
+    pub fn finish(&mut self) -> Vec<GenerationEvent> {
+        let rest = std::mem::take(&mut self.buffer);
+        if self.in_call {
+            self.in_call = false;
+            vec![GenerationEvent::ToolRequest(parse_call(&rest))]
+        } else if rest.is_empty() {
+            vec![]
+        } else {
+            vec![GenerationEvent::Text(rest)]
+        }
+    }
+}
+/// Length of the longest proper prefix of `tag` that `text` ends with.
+fn partial_suffix(text: &str, tag: &str) -> usize {
+    (1..tag.len().min(text.len() + 1))
+        .rev()
+        .find(|&k| text.is_char_boundary(text.len() - k) && text.ends_with(&tag[..k]))
+        .unwrap_or(0)
+}
+pub fn parse_call(body: &str) -> ToolCall {
+    let call_id = format!("call-{}", id());
+    match serde_json::from_str::<Value>(body.trim()) {
+        Ok(value) if value["name"].is_string() && value["arguments"].is_object() => ToolCall {
+            id: call_id,
+            name: value["name"].as_str().unwrap_or_default().into(),
+            arguments: value["arguments"].clone(),
+        },
+        _ => ToolCall {
+            id: call_id,
+            name: String::new(),
+            arguments: Value::String(body.trim().chars().take(400).collect()),
+        },
+    }
+}
+/// OpenAI-style streamed `tool_calls` fragments, assembled per index.
+#[derive(Default)]
+struct FragmentCalls(Vec<(Option<String>, String, String)>);
+impl FragmentCalls {
+    fn feed(&mut self, fragments: &Value) {
+        for fragment in fragments.as_array().into_iter().flatten() {
+            let index = fragment["index"].as_u64().unwrap_or(0) as usize;
+            if self.0.len() <= index {
+                self.0
+                    .resize(index + 1, (None, String::new(), String::new()));
+            }
+            let slot = &mut self.0[index];
+            if let Some(id) = fragment["id"].as_str() {
+                slot.0 = Some(id.into());
+            }
+            if let Some(name) = fragment["function"]["name"].as_str() {
+                slot.1.push_str(name);
+            }
+            if let Some(arguments) = fragment["function"]["arguments"].as_str() {
+                slot.2.push_str(arguments);
+            }
+        }
+    }
+    fn finish(self) -> Vec<ToolCall> {
+        self.0
+            .into_iter()
+            .map(|(id, name, arguments)| {
+                let mut call = parse_call(&json!({"name": name, "arguments": serde_json::from_str::<Value>(&arguments).unwrap_or(Value::Null)}).to_string());
+                if let Some(id) = id {
+                    call.id = id;
+                }
+                call
+            })
+            .collect()
+    }
+}
+async fn send_all(
+    events: &Sender<GenerationEvent>,
+    batch: Vec<GenerationEvent>,
+) -> Result<(), String> {
+    for event in batch {
+        events.send(event).await.map_err(|_| "Host disconnected")?;
+    }
+    Ok(())
+}
 pub struct FlareHttp;
 impl Runtime for FlareHttp {
     fn capabilities(&self) -> Capabilities {
@@ -68,23 +266,34 @@ impl Runtime for FlareHttp {
             incremental: false,
             cancellation: "client-disconnect-only".into(),
             context_tokens: None,
-            tools: false,
+            // Prompt-described tools; calls are parsed from text or tool_calls deltas.
+            tools: true,
         }
     }
     fn generate(
         &self,
         settings: Settings,
         messages: Vec<Message>,
+        tools: Option<ToolContext>,
         events: Sender<GenerationEvent>,
     ) -> RuntimeFuture {
         Box::pin(async move {
-            let mut input = vec![
-                json!({"role":"system", "content":format!("{}\n{UNTRUSTED_ATTACHMENTS}", settings.system_prompt)}),
-            ];
-            for m in messages.into_iter().filter(|m| !m.content.is_empty()) {
-                let role = m.role.clone();
-                input.push(json!({"role":role,"content":with_context(m)}));
-            }
+            let input: Vec<Value> = render(&settings, messages, tools.as_ref())
+                .into_iter()
+                .map(|turn| json!({"role": turn.role, "content": turn.content}))
+                .collect();
+            let mut parser = ToolCallParser::default();
+            let mut fragments = FragmentCalls::default();
+            let finish = |parser: &mut ToolCallParser, fragments: FragmentCalls| {
+                let mut batch = parser.finish();
+                batch.extend(
+                    fragments
+                        .finish()
+                        .into_iter()
+                        .map(GenerationEvent::ToolRequest),
+                );
+                batch
+            };
             // Do not follow redirects away from the loopback-only endpoint.
             let client = reqwest::Client::builder()
                 .no_proxy()
@@ -120,6 +329,7 @@ impl Runtime for FlareHttp {
                             .join("\n");
                         if !data.is_empty() {
                             if data == "[DONE]" {
+                                send_all(&events, finish(&mut parser, fragments)).await?;
                                 return Ok(());
                             }
                             let v: Value = serde_json::from_str(&data)
@@ -129,18 +339,13 @@ impl Runtime for FlareHttp {
                             }
                             let choice = &v["choices"][0];
                             if let Some(tool) = choice["delta"].get("tool_calls") {
-                                events
-                                    .send(GenerationEvent::ToolRequest(tool.clone()))
-                                    .await
-                                    .map_err(|_| "Host disconnected")?;
+                                fragments.feed(tool);
                             }
                             if let Some(text) = choice["delta"]["content"].as_str() {
-                                events
-                                    .send(GenerationEvent::Text(text.into()))
-                                    .await
-                                    .map_err(|_| "Host disconnected")?;
+                                send_all(&events, parser.feed(text)).await?;
                             }
                             if choice["finish_reason"].as_str().is_some() {
+                                send_all(&events, finish(&mut parser, fragments)).await?;
                                 return Ok(());
                             }
                         }
@@ -177,9 +382,11 @@ impl Runtime for Runtimes {
         &self,
         settings: Settings,
         messages: Vec<Message>,
+        tools: Option<ToolContext>,
         events: Sender<GenerationEvent>,
     ) -> RuntimeFuture {
-        self.pick(&settings).generate(settings, messages, events)
+        self.pick(&settings)
+            .generate(settings, messages, tools, events)
     }
 }
 
@@ -305,21 +512,31 @@ impl FlareNative {
     ) -> Result<(), String> {
         let mut slot = self.slot.lock().unwrap_or_else(|e| e.into_inner());
         ensure_loaded(&mut slot, &files, self.options, &self.loads)?;
+        let mut parser = ToolCallParser::default();
         let result = (|| {
             let engine = &mut slot.as_mut().expect("loaded above").engine;
             let request = fit_request(engine, messages)?;
             engine.generate(request, &cancel, |chunk| {
-                match events.blocking_send(GenerationEvent::Text(chunk.into())) {
-                    Ok(()) => ControlFlow::Continue(()),
-                    Err(_) => ControlFlow::Break(()),
+                for event in parser.feed(chunk) {
+                    if events.blocking_send(event).is_err() {
+                        return ControlFlow::Break(());
+                    }
                 }
+                ControlFlow::Continue(())
             })
         })();
         match result {
             Ok(completion) if completion.reason == FinishReason::Cancelled => {
                 Err("Generation was cancelled.".into())
             }
-            Ok(_) => Ok(()),
+            Ok(_) => {
+                for event in parser.finish() {
+                    events
+                        .blocking_send(event)
+                        .map_err(|_| "Host disconnected".to_string())?;
+                }
+                Ok(())
+            }
             Err(error) => {
                 let (message, reload) = describe(&error);
                 if reload {
@@ -406,23 +623,23 @@ fn model_name(path: &Path) -> String {
         .unwrap_or_else(|| "on-device model".into())
 }
 
-/// Same untrusted-attachment framing as the HTTP adapter.
-fn chat_messages(settings: &Settings, messages: Vec<Message>) -> Vec<ChatMessage> {
-    let mut chat = vec![ChatMessage {
-        role: Role::System,
-        content: format!("{}\n{UNTRUSTED_ATTACHMENTS}", settings.system_prompt),
-    }];
-    for m in messages.into_iter().filter(|m| !m.content.is_empty()) {
-        let role = match m.role.as_str() {
-            "assistant" => Role::Assistant,
-            _ => Role::User,
-        };
-        chat.push(ChatMessage {
-            role,
-            content: with_context(m),
-        });
-    }
-    chat
+/// Same prompt as the HTTP adapter, in the engine's message type.
+fn chat_messages(
+    settings: &Settings,
+    messages: Vec<Message>,
+    tools: Option<&ToolContext>,
+) -> Vec<ChatMessage> {
+    render(settings, messages, tools)
+        .into_iter()
+        .map(|turn| ChatMessage {
+            role: match turn.role {
+                "system" => Role::System,
+                "assistant" => Role::Assistant,
+                _ => Role::User,
+            },
+            content: turn.content,
+        })
+        .collect()
 }
 
 /// Sets the engine's cancellation flag when the host drops the generation
@@ -443,19 +660,21 @@ impl Runtime for FlareNative {
             // In-process: the engine checks the flag before every token.
             cancellation: "confirmed".into(),
             context_tokens: Some(NATIVE_CONTEXT as u32),
-            tools: false,
+            // Prompt-described tools, parsed from the Qwen3 <tool_call> format.
+            tools: true,
         }
     }
     fn generate(
         &self,
         settings: Settings,
         messages: Vec<Message>,
+        tools: Option<ToolContext>,
         events: Sender<GenerationEvent>,
     ) -> RuntimeFuture {
         let this = self.clone();
         Box::pin(async move {
             let files = ModelFiles::from_settings(&settings)?;
-            let messages = chat_messages(&settings, messages);
+            let messages = chat_messages(&settings, messages, tools.as_ref());
             let cancel = Arc::new(AtomicBool::new(false));
             let _guard = CancelOnDrop(cancel.clone());
             tokio::task::spawn_blocking(move || this.run(files, messages, events, cancel))
@@ -487,10 +706,16 @@ impl Runtime for FakeRuntime {
             }
             .into(),
             context_tokens: Some(4096),
-            tools: false,
+            tools: true,
         }
     }
-    fn generate(&self, _: Settings, _: Vec<Message>, tx: Sender<GenerationEvent>) -> RuntimeFuture {
+    fn generate(
+        &self,
+        _: Settings,
+        _: Vec<Message>,
+        _: Option<ToolContext>,
+        tx: Sender<GenerationEvent>,
+    ) -> RuntimeFuture {
         let (events, delay, error) = (self.events.clone(), self.delay_ms, self.error.clone());
         Box::pin(async move {
             for event in events {
@@ -502,6 +727,52 @@ impl Runtime for FakeRuntime {
             } else {
                 Ok(())
             }
+        })
+    }
+}
+/// A fake that plays a different script on each generation step and records
+/// what the host sent it, for multi-step tool tests.
+#[cfg(test)]
+pub struct ScriptedRuntime {
+    pub steps: Mutex<std::collections::VecDeque<Vec<GenerationEvent>>>,
+    pub seen: Mutex<Vec<(Vec<Message>, Option<ToolContext>)>>,
+}
+#[cfg(test)]
+impl ScriptedRuntime {
+    pub fn new(steps: Vec<Vec<GenerationEvent>>) -> Arc<Self> {
+        Arc::new(Self {
+            steps: Mutex::new(steps.into()),
+            seen: Mutex::new(Vec::new()),
+        })
+    }
+}
+#[cfg(test)]
+impl Runtime for ScriptedRuntime {
+    fn capabilities(&self) -> Capabilities {
+        Capabilities {
+            version: VERSION,
+            provider: "scripted".into(),
+            incremental: true,
+            cancellation: "confirmed".into(),
+            context_tokens: Some(4096),
+            tools: true,
+        }
+    }
+    fn generate(
+        &self,
+        _: Settings,
+        messages: Vec<Message>,
+        tools: Option<ToolContext>,
+        tx: Sender<GenerationEvent>,
+    ) -> RuntimeFuture {
+        self.seen.lock().unwrap().push((messages, tools));
+        let events = self.steps.lock().unwrap().pop_front();
+        Box::pin(async move {
+            let events = events.ok_or("Scripted runtime has no more steps")?;
+            for event in events {
+                tx.send(event).await.map_err(|_| "Host disconnected")?;
+            }
+            Ok(())
         })
     }
 }

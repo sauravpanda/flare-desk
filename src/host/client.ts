@@ -4,12 +4,15 @@ import { FlareHttpRuntime } from "./runtime";
 import {
   isActive,
   type DeskHost,
+  type Grant,
   type Snapshot,
   type Submit,
   type Task,
 } from "./contract";
 import type { Settings } from "../types";
 import { storageKey } from "../storage";
+/** Folder tools need the native host; the browser panel has no filesystem. */
+export const desktopTools = isTauri();
 class NativeHost implements DeskHost {
   initialize() {
     return invoke<Snapshot>("desk_initialize", {
@@ -31,6 +34,18 @@ class NativeHost implements DeskHost {
   async deleteConversation(conversationId: string) {
     localStorage.removeItem(storageKey);
     await invoke<void>("desk_delete", { conversationId });
+  }
+  grantFolder(path: string) {
+    return invoke<Grant>("desk_grant_folder", { path });
+  }
+  revokeGrant(grantId: string) {
+    return invoke<void>("desk_revoke_grant", { grantId });
+  }
+  approve(approvalId: string) {
+    return invoke<void>("desk_approve", { approvalId });
+  }
+  deny(approvalId: string) {
+    return invoke<void>("desk_deny", { approvalId });
   }
 }
 // Module-owned service: React only subscribes. Native workers continue through
@@ -130,6 +145,18 @@ class Client {
   }
   deleteConversation(id: string) {
     return this.perform(() => this.host.deleteConversation(id));
+  }
+  grantFolder(path: string) {
+    return this.perform(() => this.host.grantFolder(path));
+  }
+  revokeGrant(id: string) {
+    return this.perform(() => this.host.revokeGrant(id));
+  }
+  approve(id: string) {
+    return this.perform(() => this.host.approve(id));
+  }
+  deny(id: string) {
+    return this.perform(() => this.host.deny(id));
   }
 }
 export const desk = new Client();

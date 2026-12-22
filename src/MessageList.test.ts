@@ -24,6 +24,20 @@ describe("sameMessage", () => {
     );
     expect(sameMessage(message(), message({ interrupted: true }))).toBe(false);
     expect(sameMessage(message(), message({ id: "m2" }))).toBe(false);
+    const call = { id: "c1", name: "read_file", arguments: { path: "a.md" } };
+    expect(sameMessage(message(), message({ toolCalls: [call] }))).toBe(false);
+    expect(
+      sameMessage(
+        message({ toolCalls: [call] }),
+        message({ toolCalls: [{ ...call }] }),
+      ),
+    ).toBe(true);
+    expect(
+      sameMessage(
+        message({ role: "tool", content: "x" }),
+        message({ role: "tool", content: "x", isError: true }),
+      ),
+    ).toBe(false);
     expect(
       sameMessage(
         message(),
