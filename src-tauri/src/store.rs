@@ -70,6 +70,9 @@ impl Store {
             [serde_json::to_string(&defaults()).unwrap()],
         )
         .map_err(err)?;
+        if let Some(data) = path.parent() {
+            relocate_model_paths(&db, data)?;
+        }
         Ok(Self {
             db,
             device,
@@ -306,4 +309,112 @@ pub fn validate_conversation(c: &Conversation) -> Result<(), String> {
         return Err("Invalid conversation; original data retained.".into());
     }
     Ok(())
+}
+
+/// iOS gives the app a new data container (a new UUID in its path) when it is
+/// reinstalled, so model and tokenizer paths saved as absolute paths stop
+/// resolving even though the files moved with the container. On open, point any
+/// saved path that no longer exists at the same file under the current app data
+/// folder, and save that, so the chosen model keeps working.
+fn relocate_model_paths(db: &Connection, data: &Path) -> Result<(), String> {
+    let raw: String = db
+        .query_row("SELECT value FROM meta WHERE key='settings'", [], |r| {
+            r.get(0)
+        })
+        .map_err(err)?;
+    let Ok(mut settings) = serde_json::from_str::<Settings>(&raw) else {
+        return Ok(());
+    };
+    let mut moved = false;
+    for path in [&mut settings.model_path, &mut settings.tokenizer_path] {
+        if let Some(found) = path.as_deref().and_then(|p| relocate(p, data)) {
+            *path = Some(found);
+            moved = true;
+        }
+    }
+    if moved {
+        db.execute(
+            "UPDATE meta SET value=?1 WHERE key='settings'",
+            [serde_json::to_string(&settings).map_err(err)?],
+        )
+        .map_err(err)?;
+    }
+    Ok(())
+}
+
+/// The same file under `data` when `stored` is missing and names a file inside
+/// an app data folder with `data`'s name, e.g.
+/// `/…/Application/<old>/Library/Application Support/<app>/models/m.gguf`.
+pub(crate) fn relocate(stored: &str, data: &Path) -> Option<String> {
+    let stored = Path::new(stored);
+    if !stored.is_absolute() || stored.exists() {
+        return None;
+    }
+    let name = data.file_name()?;
+    let parts: Vec<_> = stored.components().collect();
+    let at = parts.iter().rposition(|c| c.as_os_str() == name)?;
+    let rest: std::path::PathBuf = parts[at + 1..].iter().collect();
+    if rest.as_os_str().is_empty() {
+        return None;
+    }
+    let candidate = data.join(rest);
+    candidate
+        .is_file()
+        .then(|| candidate.to_string_lossy().into_owned())
+}
+
+#[cfg(test)]
+mod relocate_tests {
+    use super::*;
+
+    fn data_dir() -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!("desk-relocate-{}", id()));
+        let data = root.join("new").join("com.example.desk");
+        std::fs::create_dir_all(data.join("models/qwen")).unwrap();
+        std::fs::write(data.join("models/qwen/model.gguf"), b"gguf").unwrap();
+        std::fs::write(data.join("models/qwen/tokenizer.json"), b"{}").unwrap();
+        data
+    }
+    fn old(file: &str) -> String {
+        format!("/private/var/mobile/Containers/Data/Application/OLD-UUID/Library/Application Support/com.example.desk/models/qwen/{file}")
+    }
+
+    #[test]
+    fn missing_paths_move_to_the_current_data_folder() {
+        let data = data_dir();
+        let found = relocate(&old("model.gguf"), &data).unwrap();
+        assert_eq!(Path::new(&found), data.join("models/qwen/model.gguf"));
+    }
+
+    #[test]
+    fn existing_foreign_and_absent_files_are_left_alone() {
+        let data = data_dir();
+        let here = data.join("models/qwen/model.gguf");
+        assert_eq!(relocate(here.to_str().unwrap(), &data), None);
+        assert_eq!(relocate("/Users/me/Downloads/model.gguf", &data), None);
+        assert_eq!(relocate(&old("gone.gguf"), &data), None);
+        assert_eq!(relocate("models/qwen/model.gguf", &data), None);
+    }
+
+    #[test]
+    fn opening_the_store_repairs_saved_paths() {
+        let data = data_dir();
+        let db = data.join("desk-v1.sqlite3");
+        {
+            let mut store = Store::open(&db).unwrap();
+            let mut settings = defaults();
+            settings.model_path = Some(old("model.gguf"));
+            settings.tokenizer_path = Some(old("tokenizer.json"));
+            store.settings(settings).unwrap();
+        }
+        let settings = Store::open(&db).unwrap().snapshot().unwrap().settings;
+        assert_eq!(
+            settings.model_path.as_deref().map(Path::new),
+            Some(data.join("models/qwen/model.gguf").as_path())
+        );
+        assert_eq!(
+            settings.tokenizer_path.as_deref().map(Path::new),
+            Some(data.join("models/qwen/tokenizer.json").as_path())
+        );
+    }
 }
