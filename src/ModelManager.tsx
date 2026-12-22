@@ -1,5 +1,13 @@
 import { useState } from "react";
-import { Check, Download, Pause, Play, RotateCw, Trash2 } from "lucide-react";
+import {
+  Check,
+  Download,
+  Pause,
+  Play,
+  RotateCw,
+  Trash2,
+  Wifi,
+} from "lucide-react";
 import {
   activate,
   enoughSpace,
@@ -8,8 +16,10 @@ import {
   formatEta,
   fraction,
   isActiveModel,
+  isLargeDownload,
   modelBytes,
   modelStore,
+  networkHint,
   useModels,
   type ModelEntry,
 } from "./models";
@@ -75,6 +85,7 @@ export default function ModelManager({
             <li key={m.id} className="model-row">
               <div className="model-row-head">
                 <strong>{m.name}</strong>
+                {m.label && <span className="model-label">{m.label}</span>}
                 {active && (
                   <span className="model-badge">
                     <Check size={12} /> In use
@@ -82,7 +93,24 @@ export default function ModelManager({
                 )}
                 <span className="model-size">{formatBytes(modelBytes(m))}</span>
               </div>
-              <p className="model-summary">{m.summary}</p>
+              <p className="model-summary">
+                {m.summary}
+                {m.tradeoff && (
+                  <span className="model-tradeoff"> {m.tradeoff}</span>
+                )}
+              </p>
+              {status === "available" && isLargeDownload(m) && view && (
+                <p
+                  className={`model-caution ${enoughSpace(m, view) ? "" : "error-text"}`}
+                >
+                  <Wifi size={12} aria-hidden="true" />
+                  <span>
+                    {enoughSpace(m, view)
+                      ? networkHint(m)
+                      : `Needs ${formatBytes(modelBytes(m))}, and only ${formatBytes(view.freeBytes ?? 0)} is free. Free up some space first.`}
+                  </span>
+                </p>
+              )}
               {(status === "downloading" ||
                 status === "verifying" ||
                 status === "paused" ||

@@ -138,7 +138,9 @@ fn entry(server: &str, model: &[u8], tokenizer: &[u8]) -> CatalogModel {
     CatalogModel {
         id: "tiny".into(),
         name: "Tiny".into(),
+        label: None,
         summary: "Test model".into(),
+        tradeoff: None,
         good_for: vec!["Tests".into()],
         recommended: true,
         engine: EngineRequirements {
@@ -227,6 +229,22 @@ fn shipped_catalog_is_valid_and_runnable_by_the_engine() {
         .url
         .contains("/resolve/23749fefcc72300e3a2ad315e1317431b06b590a/"));
     assert_eq!(qwen.model.bytes, 639_446_688);
+    assert_eq!(qwen.label.as_deref(), Some("Fast"));
+    // Exactly one default, and every entry explains how it differs.
+    assert_eq!(models.iter().filter(|m| m.recommended).count(), 1);
+    assert!(models
+        .iter()
+        .all(|m| m.label.is_some() && m.tradeoff.is_some()));
+    let better = models.iter().find(|m| m.id == "qwen3-1.7b-q4_k_m").unwrap();
+    assert_eq!(
+        (better.label.as_deref(), better.engine.quantization.as_str()),
+        (Some("Better"), "Q4_K_M")
+    );
+    assert_eq!(better.model.bytes, 1_107_409_472);
+    // All Qwen3 sizes share one tokenizer.
+    assert!(models
+        .iter()
+        .all(|m| m.tokenizer.sha256 == qwen.tokenizer.sha256));
 }
 
 #[test]
@@ -274,11 +292,20 @@ fn catalog_validation_rejects_unsafe_or_unrunnable_entries() {
         ("not gguf", Box::new(|m| m.model.file = "model.bin".into())),
         (
             "too large for the engine",
-            Box::new(|m| m.engine.parameters = 1_500_000_000),
+            Box::new(|m| m.engine.parameters = 4_000_000_000),
         ),
         (
-            "Q4 not supported yet",
-            Box::new(|m| m.engine.quantization = "Q4_K_M".into()),
+            "quantization without a kernel",
+            Box::new(|m| m.engine.quantization = "IQ2_XS".into()),
+        ),
+        ("empty label", Box::new(|m| m.label = Some(" ".into()))),
+        (
+            "label that is a sentence",
+            Box::new(|m| m.label = Some("The best one for most people".into())),
+        ),
+        (
+            "empty tradeoff",
+            Box::new(|m| m.tradeoff = Some(String::new())),
         ),
         (
             "other architecture",

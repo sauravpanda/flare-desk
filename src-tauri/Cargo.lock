@@ -840,7 +840,7 @@ dependencies = [
 [[package]]
 name = "flarellm-core"
 version = "0.1.0"
-source = "git+https://github.com/sauravpanda/flarellm?rev=fcfeb5231a37ff5eb0dec88ddd09865e01a33de0#fcfeb5231a37ff5eb0dec88ddd09865e01a33de0"
+source = "git+https://github.com/sauravpanda/flarellm?rev=5ca1b6946487c48bb4a842a49928fbff4c747c93#5ca1b6946487c48bb4a842a49928fbff4c747c93"
 dependencies = [
  "byteorder",
  "log",
@@ -855,7 +855,7 @@ dependencies = [
 [[package]]
 name = "flarellm-loader"
 version = "0.1.0"
-source = "git+https://github.com/sauravpanda/flarellm?rev=fcfeb5231a37ff5eb0dec88ddd09865e01a33de0#fcfeb5231a37ff5eb0dec88ddd09865e01a33de0"
+source = "git+https://github.com/sauravpanda/flarellm?rev=5ca1b6946487c48bb4a842a49928fbff4c747c93#5ca1b6946487c48bb4a842a49928fbff4c747c93"
 dependencies = [
  "byteorder",
  "flarellm-core",
@@ -869,7 +869,7 @@ dependencies = [
 [[package]]
 name = "flarellm-native"
 version = "0.1.0"
-source = "git+https://github.com/sauravpanda/flarellm?rev=fcfeb5231a37ff5eb0dec88ddd09865e01a33de0#fcfeb5231a37ff5eb0dec88ddd09865e01a33de0"
+source = "git+https://github.com/sauravpanda/flarellm?rev=5ca1b6946487c48bb4a842a49928fbff4c747c93#5ca1b6946487c48bb4a842a49928fbff4c747c93"
 dependencies = [
  "flarellm-core",
  "flarellm-loader",
