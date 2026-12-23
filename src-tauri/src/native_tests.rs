@@ -135,6 +135,39 @@ async fn long_conversations_drop_old_turns_to_fit_the_context() {
     assert!(error.contains("512-token context"), "{error}");
 }
 
+/// Decoding past a full context is the engine's least-travelled path
+/// (flarellm#574), so no request may leave room for a reply to get there.
+#[test]
+fn a_fitted_prompt_and_its_whole_reply_stay_inside_the_context() {
+    let options = LoadOptions {
+        context: NATIVE_CONTEXT,
+        threads: NonZeroUsize::new(2),
+    };
+    let mut engine =
+        NativeEngine::load(fixture("tiny.gguf"), fixture("tokenizer.json"), options).unwrap();
+    let never = AtomicBool::new(false);
+    let mut filled = 0;
+    for length in 1..NATIVE_CONTEXT {
+        let messages = chat_messages(&settings(), vec![user(&"a".repeat(length))], None);
+        let request = match fit_request(&mut engine, messages) {
+            Ok(request) => request,
+            Err(EngineError::ContextOverflow) => break,
+            Err(error) => panic!("{error}"),
+        };
+        let prompt = engine.begin(request.clone()).unwrap().prompt_tokens;
+        engine.reset().unwrap();
+        let total = prompt + request.max_tokens;
+        assert!(total <= NATIVE_CONTEXT, "{total} tokens at length {length}");
+        if total == NATIVE_CONTEXT {
+            filled += 1;
+            engine
+                .generate(request, &never, |_| ControlFlow::Continue(()))
+                .unwrap();
+        }
+    }
+    assert!(filled > 0, "some request should fill the context exactly");
+}
+
 #[tokio::test]
 async fn load_and_selection_errors_are_reported_for_people() {
     let native = engine();
