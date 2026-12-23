@@ -1,6 +1,7 @@
 {
   "name": "flare-desk",
   "version": "0.1.0",
+  "description": "Experimental local-first AI chat app for desktop, iOS and Chrome that runs open models on your own device with the Flare engine.",
   "private": true,
   "type": "module",
   "license": "MIT",
