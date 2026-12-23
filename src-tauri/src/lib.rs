@@ -1,5 +1,7 @@
 mod contract;
 mod host;
+#[cfg(test)]
+mod http_tests;
 mod models;
 // Phone tools: the registry and executor the host will use once phone control
 // joins the model loop. Not called by the host yet.

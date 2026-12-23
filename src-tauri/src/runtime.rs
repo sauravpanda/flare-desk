@@ -257,6 +257,21 @@ async fn send_all(
     }
     Ok(())
 }
+/// The reason an OpenAI-style error body gives, shortened for display.
+fn server_error(body: &Value) -> Option<String> {
+    const MAX: usize = 300;
+    let message = body["error"]["message"].as_str()?.trim();
+    if message.is_empty() {
+        return None;
+    }
+    let short: String = message.chars().take(MAX).collect();
+    let more = if short.len() < message.len() {
+        "…"
+    } else {
+        ""
+    };
+    Some(format!("Flare: {short}{more}"))
+}
 pub struct FlareHttp;
 impl Runtime for FlareHttp {
     fn capabilities(&self) -> Capabilities {
@@ -303,13 +318,20 @@ impl Runtime for FlareHttp {
             let response = client.post(format!("{}/v1/chat/completions", endpoint(&settings.endpoint)?))
                 .json(&json!({"model": settings.model, "messages": input, "stream": true, "max_tokens":512,"temperature":0.7}))
                 .send().await.map_err(|_| "Could not reach Flare. Start your local server and check Settings.")?;
-            if !response.status().is_success() {
-                return Err(format!(
-                    "Flare returned HTTP {}.",
-                    response.status().as_u16()
-                ));
-            }
+            let status = response.status();
             let mut stream = response.bytes_stream();
+            if !status.is_success() {
+                let mut body = Vec::new();
+                while let Some(Ok(chunk)) = stream.next().await {
+                    body.extend_from_slice(&chunk);
+                    if body.len() > 16_384 {
+                        break;
+                    }
+                }
+                let body = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                return Err(server_error(&body)
+                    .unwrap_or_else(|| format!("Flare returned HTTP {}.", status.as_u16())));
+            }
             let mut buffer = Vec::new();
             while let Some(chunk) = stream.next().await {
                 let chunk = chunk.map_err(|_| "Response connection interrupted")?;
@@ -335,7 +357,8 @@ impl Runtime for FlareHttp {
                             let v: Value = serde_json::from_str(&data)
                                 .map_err(|_| "Malformed response event")?;
                             if v.get("error").is_some() {
-                                return Err("Runtime generation failed".into());
+                                return Err(server_error(&v)
+                                    .unwrap_or_else(|| "Runtime generation failed".into()));
                             }
                             let choice = &v["choices"][0];
                             if let Some(tool) = choice["delta"].get("tool_calls") {
