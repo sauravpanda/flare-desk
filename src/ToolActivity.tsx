@@ -109,6 +109,14 @@ export function ApprovalCard({
           </small>
         </div>
       </header>
+      {approval.withoutReading && (
+        <p className="approval-warning">
+          <AlertTriangle size={13} aria-hidden="true" />
+          <span>
+            Written without reading any file in the folder: check its facts.
+          </span>
+        </p>
+      )}
       <pre>{content}</pre>
       <div className="approval-actions">
         <button

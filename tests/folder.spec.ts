@@ -20,6 +20,10 @@ class FakeHost {
   /** The note's current version when proposed; `null` creates a new file. */
   existing: string | null = null;
   changesAfterApproval = false;
+  /** The model proposed the note without reading any file (the card says so). */
+  withoutReading = false;
+  /** The model narrated a call, was nudged, and the task then failed. */
+  nudgedFailure = false;
   snapshot: any = {
     version: 1,
     deviceId: "desktop",
@@ -99,6 +103,51 @@ class FakeHost {
     if (input.grantId && (!grant || grant.revokedAt))
       throw "The folder grant was revoked.";
     const n = this.snapshot.tasks.length + 1;
+    if (grant && this.nudgedFailure) {
+      const task = {
+        id: `task-${n}`,
+        ownerDevice: "desktop",
+        conversationId: input.conversation.id,
+        state: "failed",
+        attempt: 1,
+        error:
+          "The conversation does not fit the on-device model's 512-token context.",
+        cancellation: "none",
+        needsReview: false,
+        grantId: input.grantId,
+        budget: { toolCalls: 8 },
+        toolCallsUsed: 1,
+        nudged: true,
+      };
+      this.snapshot.tasks.push(task);
+      this.snapshot.conversations = [
+        {
+          ...input.conversation,
+          messages: [
+            ...input.conversation.messages,
+            {
+              id: `narration-${n}`,
+              role: "assistant",
+              content: "Let me read the file.",
+            },
+            {
+              id: `nudge-${n}`,
+              role: "user",
+              name: "host",
+              content:
+                "You described using a tool but made no call. If you need it, reply with only its <tool_call> block now; otherwise answer the user from the tool results above.",
+            },
+            {
+              id: `reply-${n}`,
+              role: "assistant",
+              content: "",
+              interrupted: true,
+            },
+          ],
+        },
+      ];
+      return task;
+    }
     const task = {
       id: `task-${n}`,
       ownerDevice: "desktop",
@@ -169,6 +218,7 @@ class FakeHost {
         state: "pending",
         createdAt: 1,
         decidedAt: null,
+        ...(this.withoutReading ? { withoutReading: true } : {}),
       });
     return task;
   }
@@ -333,6 +383,29 @@ test.describe("sharing a folder", () => {
     expect(retryOf).toBeNull();
   });
 
+  test("Retry after a nudged failure restarts from the question, not the host's note", async ({
+    page,
+  }) => {
+    await host.attach(page);
+    await shareFolder(page);
+    host.nudgedFailure = true;
+    await ask(page, "What does inbox.md say?");
+    await expect(page.getByRole("alert")).toContainText("512-token context");
+    // The host's note reads as a note, never as something the user said.
+    const note = page.getByLabel("Note from Flare Desk");
+    await expect(note).toContainText("made no call");
+    await expect(page.getByText("You", { exact: true })).toHaveCount(1);
+    host.nudgedFailure = false;
+    await page.getByRole("button", { name: "Retry" }).click();
+    await expect.poll(() => host.sent("desk_submit").length).toBe(2);
+    const { conversation, retryOf } = host.sent("desk_submit")[1].input;
+    expect(retryOf).toBe("task-1");
+    expect(
+      conversation.messages.map((m: any) => [m.role, m.name ?? ""]),
+    ).toEqual([["user", ""]]);
+    expect(conversation.messages[0].content).toBe("What does inbox.md say?");
+  });
+
   test("still shows the folder as shared when stopping fails", async ({
     page,
   }) => {
@@ -465,6 +538,22 @@ test.describe("reviewing a proposed note", () => {
     await expect(composer(page)).toBeEnabled();
     expect(host.sent("desk_approve")).toEqual([{ approvalId: "approval-1" }]);
     expect(host.sent("desk_deny")).toEqual([]);
+  });
+
+  test("a note proposed without reading any file is marked, and still decided by the user", async ({
+    page,
+  }) => {
+    await host.attach(page);
+    await shareFolder(page);
+    host.withoutReading = true;
+    await ask(page, "Save a note saying buy milk");
+    await expect(card(page)).toContainText("Create summary.md");
+    await expect(card(page)).toContainText(
+      "Written without reading any file in the folder",
+    );
+    await card(page).getByRole("button", { name: "Approve and write" }).click();
+    await expect(page.getByText("Saved summary.md.")).toBeVisible();
+    expect(host.sent("desk_approve")).toEqual([{ approvalId: "approval-1" }]);
   });
 
   test("denying writes nothing and says so", async ({ page }) => {

@@ -1229,6 +1229,9 @@ fn damaged_calls_are_still_refused() {
             "{name} {arguments}"
         );
     }
+}
+
+#[tokio::test]
 async fn a_note_proposed_before_any_read_is_refused_and_the_task_goes_on() {
     let shared = Shared::new();
     let db = Database::new();
@@ -1268,6 +1271,105 @@ async fn a_note_proposed_before_any_read_is_refused_and_the_task_goes_on() {
     assert!(!results[1].is_error && results[1].name.as_deref() == Some("read_file"));
     assert_eq!((waiting.model_steps_used, waiting.tool_calls_used), (2, 3));
     assert!(!shared.file("summary.md").exists());
+    assert!(!approvals[0].without_reading);
+}
+
+#[tokio::test]
+async fn a_dictated_note_is_refused_once_then_shown_marked_as_unread() {
+    let shared = Shared::new();
+    let db = Database::new();
+    let runtime = ScriptedRuntime::new(vec![
+        vec![call(
+            "c1",
+            "write_note",
+            json!({"path": "todo.md", "content": "Buy milk."}),
+        )],
+        vec![call(
+            "c2",
+            "write_note",
+            json!({"path": "todo.md", "content": "Buy milk."}),
+        )],
+        vec![text("Saved todo.md.")],
+    ]);
+    let host = Host::new(db.open(), runtime).unwrap();
+    let grant = host.grant_folder(&shared.root()).unwrap();
+    let mut request = with_tools(&grant);
+    request.conversation.messages[0].content =
+        "Save a note called todo.md saying: Buy milk.".into();
+    let task = host.submit(request.clone()).unwrap();
+    let waiting = settled(&host, &task.id).await;
+    assert_eq!(
+        waiting.state,
+        Status::WaitingForApproval,
+        "{:?}",
+        waiting.error
+    );
+    assert!(waiting.note_refused);
+    let results = tool_messages(&host, &request.conversation.id);
+    assert_eq!(results.len(), 1);
+    assert!(results[0].is_error && results[0].content.contains("propose it again"));
+    // The second proposal reaches the user, marked; the user still decides.
+    let approval = host.snapshot().unwrap().approvals[0].clone();
+    assert!(approval.without_reading);
+    assert_eq!(approval.target, "todo.md");
+    host.approve(&approval.id).unwrap();
+    let done = settled(&host, &task.id).await;
+    assert_eq!(done.state, Status::Completed, "{:?}", done.error);
+    assert_eq!(
+        std::fs::read_to_string(shared.file("todo.md")).unwrap(),
+        "Buy milk."
+    );
+}
+
+#[tokio::test]
+async fn a_read_in_an_earlier_turn_lets_a_later_note_through_unmarked() {
+    let shared = Shared::new();
+    let db = Database::new();
+    let runtime = ScriptedRuntime::new(vec![
+        vec![call("c1", "read_file", json!({"path": "notes.md"}))],
+        vec![text("The notes say hello (notes.md).")],
+        vec![call(
+            "c2",
+            "write_note",
+            json!({"path": "hello.md", "content": "From notes.md: hello."}),
+        )],
+        vec![text("Saved hello.md.")],
+    ]);
+    let host = Host::new(db.open(), runtime).unwrap();
+    let grant = host.grant_folder(&shared.root()).unwrap();
+    let first = with_tools(&grant);
+    let task = host.submit(first.clone()).unwrap();
+    let done = settled(&host, &task.id).await;
+    assert_eq!(done.state, Status::Completed, "{:?}", done.error);
+    // The next turn carries the whole conversation, reads included.
+    let mut second = first.clone();
+    second.idempotency_key = id();
+    second.conversation.messages = messages(&host, &first.conversation.id);
+    second
+        .conversation
+        .messages
+        .push(Message::new("user", "Now save that as a note.".into()));
+    let task = host.submit(second.clone()).unwrap();
+    let waiting = settled(&host, &task.id).await;
+    assert_eq!(
+        waiting.state,
+        Status::WaitingForApproval,
+        "{:?}",
+        waiting.error
+    );
+    assert!(!waiting.note_refused);
+    let approval = host
+        .snapshot()
+        .unwrap()
+        .approvals
+        .into_iter()
+        .find(|a| a.task_id == task.id)
+        .unwrap();
+    assert!(!approval.without_reading);
+    assert_eq!(approval.target, "hello.md");
+    // A retry of this turn starts from the user's message, host notes aside.
+    let notes = messages(&host, &first.conversation.id);
+    assert!(notes.iter().all(|m| !m.is_host_note()));
 }
 
 #[tokio::test]

@@ -23,7 +23,7 @@ enum Flow {
 }
 const TOOLS_DISABLED: &str = "Unknown or unauthorized tool rejected; tools are disabled for this task. Share a folder to enable them.";
 /// Told to the model when it proposes a note before reading anything.
-pub const NOTE_NEEDS_READ: &str = "No note was proposed: nothing has been read in this task. Read or search the files first, then write the note from what you read.";
+pub const NOTE_NEEDS_READ: &str = "No note was proposed: nothing has been read in this conversation. Read or search the files first, then write the note from what you read. If the user gave you the note's content themselves, propose it again as it is.";
 /// The host's one nudge when a reply describes a call but makes none.
 pub const NUDGE: &str = "You described using a tool but made no call. If you need it, reply with only its <tool_call> block now; otherwise answer the user from the tool results above.";
 impl Host {
@@ -172,6 +172,7 @@ impl Host {
             model_steps_used: 0,
             tool_calls_used: 0,
             nudged: false,
+            note_refused: false,
         };
         conversation.messages.push(assistant);
         store.save(&mut task, Some(&conversation), "submitted")?;
@@ -542,10 +543,15 @@ impl Host {
         };
         match action {
             Action::WriteNote { path, content } => {
-                // A note is written from what was read. Every model size
-                // tried proposing one first, with invented facts; the refusal
-                // reaches the model before anything is shown to the user.
-                if !has_read(c) {
+                // A note is written from what was read: every model size
+                // tried proposing one first, with invented facts. The first
+                // such proposal is refused, to the model, before anything is
+                // shown to the user. A second one may be dictated content
+                // ("save a note saying buy milk"), so it reaches the user,
+                // marked as written without reading.
+                let without_reading = !has_read(c);
+                if without_reading && !task.note_refused {
+                    task.note_refused = true;
                     reject(self, task, c, NOTE_NEEDS_READ.into())?;
                     return Ok(Flow::Continue);
                 }
@@ -577,6 +583,7 @@ impl Host {
                     state: "pending".into(),
                     created_at: now(),
                     decided_at: None,
+                    without_reading,
                 };
                 self.checkpoint(
                     task,
@@ -792,21 +799,17 @@ impl Host {
         }
     }
 }
-/// Whether a read tool has returned a result in the current task: since the
-/// user's latest message, not counting the host's own notes.
+/// Whether a read tool has returned a result anywhere in the conversation: a
+/// note in a later turn may rest on what an earlier turn read.
 fn has_read(c: &Conversation) -> bool {
-    c.messages
-        .iter()
-        .rev()
-        .take_while(|m| m.role != "user" || m.is_host_note())
-        .any(|m| {
-            m.role == "tool"
-                && !m.is_error
-                && matches!(
-                    m.name.as_deref(),
-                    Some("list_files" | "search_files" | "read_file")
-                )
-        })
+    c.messages.iter().any(|m| {
+        m.role == "tool"
+            && !m.is_error
+            && matches!(
+                m.name.as_deref(),
+                Some("list_files" | "search_files" | "read_file")
+            )
+    })
 }
 /// A short reply that announces a tool action ("Let me read the file.") or
 /// denies having access to the files, with no call made. Deliberately narrow:

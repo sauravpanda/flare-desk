@@ -1872,6 +1872,17 @@ details code {
   align-items: center;
   gap: 6px;
 }
+.approval-warning {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 8px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: var(--warning-surface);
+  color: var(--warning-text);
+  font-size: 12px;
+}
 .host-note {
   display: flex;
   align-items: center;

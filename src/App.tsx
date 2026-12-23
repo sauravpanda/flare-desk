@@ -255,7 +255,15 @@ export default function App() {
       content: text.trim(),
       ...(context ? { context } : {}),
     };
-    const lastUserIndex = messages.map((m) => m.role).lastIndexOf("user");
+    // The user's latest message, not a note the host wrote to the model (a
+    // user turn with name "host"): a retry restarts from the real question.
+    let lastUserIndex = messages.length - 1;
+    while (
+      lastUserIndex >= 0 &&
+      (messages[lastUserIndex].role !== "user" ||
+        messages[lastUserIndex].name === "host")
+    )
+      lastUserIndex -= 1;
     if (retry && lastUserIndex < 0) return;
     const history = retry
       ? messages.slice(0, lastUserIndex + 1)

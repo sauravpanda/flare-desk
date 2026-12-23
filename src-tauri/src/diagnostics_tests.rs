@@ -89,6 +89,7 @@ fn planted() -> (Store, std::path::PathBuf) {
             model_steps_used: 2,
             tool_calls_used: 1,
             nudged: false,
+            note_refused: false,
         };
         let approval = Approval {
             id: secret(&format!("approval {i}")),
@@ -103,6 +104,7 @@ fn planted() -> (Store, std::path::PathBuf) {
             state: secret("state"),
             created_at: 1,
             decided_at: None,
+            without_reading: false,
         };
         store
             .save_with_approval(&mut task, Some(&c), &secret("event"), None, &approval)

@@ -232,6 +232,10 @@ pub struct Task {
     /// instead of making one has been spent.
     #[serde(default)]
     pub nudged: bool,
+    /// The one refusal of a note proposed before any read has been spent; the
+    /// next such proposal reaches the user, marked.
+    #[serde(default)]
+    pub note_refused: bool,
 }
 /// Permission to use the file tools inside one folder, on one device. A grant
 /// is revoked, never deleted, so the activity record stays explainable.
@@ -269,6 +273,10 @@ pub struct Approval {
     pub state: String,
     pub created_at: u64,
     pub decided_at: Option<u64>,
+    /// The model proposed this note without any read tool having returned a
+    /// result in the conversation; the card says so.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub without_reading: bool,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
