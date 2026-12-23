@@ -1,4 +1,5 @@
 mod contract;
+mod diagnostics;
 mod export;
 mod host;
 #[cfg(test)]
@@ -272,6 +273,39 @@ async fn desk_import(
     .await
     .map_err(|_| "The import failed. Nothing was changed.".to_string())?
 }
+/// The diagnostic report as the exact text to show and save. Works without
+/// storage, so a start-up failure can be reported too.
+#[tauri::command]
+fn desk_diagnostics(
+    host: tauri::State<ManagedHost>,
+    native: tauri::State<ManagedNative>,
+) -> Result<String, String> {
+    let snapshot = host.get().and_then(|host| host.snapshot());
+    let models = native.downloads().ok().map(|downloads| downloads.list());
+    let report = diagnostics::report(snapshot.as_ref().map_err(|e| e.as_str()), models.as_ref());
+    serde_json::to_string_pretty(&report).map_err(|_| "The report failed.".into())
+}
+/// Saves the report the user was shown, unchanged, to a file they pick.
+/// Returns false when it was cancelled.
+#[tauri::command]
+async fn desk_save_diagnostics(app: tauri::AppHandle, text: String) -> Result<bool, String> {
+    if text.len() > diagnostics::MAX_BYTES {
+        return Err("The report is too large to save.".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let dialog = app.dialog().file();
+        let dialog = dialog
+            .set_file_name("flare-desk-diagnostics.json")
+            .add_filter("Diagnostic report", &["json"]);
+        let Some(path) = picked(dialog.blocking_save_file())? else {
+            return Ok(false);
+        };
+        export::write_file(&path, text.as_bytes())?;
+        Ok(true)
+    })
+    .await
+    .map_err(|_| "The report couldn't be saved.".to_string())?
+}
 /// Matches the native window chrome to the page's theme: the title bar on
 /// desktop, the status bar and system sheets on iOS. `None` follows the system.
 #[tauri::command]
@@ -382,6 +416,8 @@ pub fn run() {
             desk_deny,
             desk_export,
             desk_import,
+            desk_diagnostics,
+            desk_save_diagnostics,
             desk_check_model,
             desk_use_file,
             desk_models,

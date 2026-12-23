@@ -64,7 +64,7 @@ test("exports and imports the history, and says what an import left out", async 
     });
     return { added: 1, unchanged: 2, kept: 1, deleted: 1, interrupted: 1 };
   });
-  const status = section(page).getByRole("status");
+  const status = section(page).getByRole("status").first();
   // Closing the file dialog claims nothing.
   await section(page).getByRole("button", { name: "Export…" }).click();
   await section(page).getByRole("button", { name: "Import…" }).click();
@@ -96,6 +96,40 @@ test("a refused import explains why and allows another try", async ({
   await expect(
     section(page).getByRole("button", { name: "Import…" }),
   ).toBeEnabled();
+});
+
+test("shows the whole diagnostic report and saves exactly that", async ({
+  page,
+}) => {
+  const report = '{\n  "app": { "version": "0.1.0" },\n  "tasks": 3\n}';
+  let made = 0;
+  let disk = "full";
+  const host = await openSettings(page, (command) => {
+    if (command === "desk_diagnostics") {
+      made++;
+      return report;
+    }
+    if (disk === "full") throw "The file couldn't be saved.";
+    return true;
+  });
+  // Nothing is collected until the user opens it.
+  expect(host.calls).toEqual([]);
+  await section(page).getByText("Diagnostic report", { exact: true }).click();
+  await expect(
+    section(page).getByLabel("Diagnostic report contents"),
+  ).toHaveText(report);
+  const save = section(page).getByRole("button", { name: "Save this report…" });
+  await save.click();
+  await expect(section(page).getByRole("alert")).toContainText("saved");
+  disk = "free";
+  await save.click();
+  await expect(section(page).getByText("The report was saved.")).toBeVisible();
+  await expect(section(page).getByRole("alert")).toHaveCount(0);
+  expect(host.calls.at(-1)).toEqual({
+    command: "desk_save_diagnostics",
+    args: { text: report },
+  });
+  expect(made).toBe(1);
 });
 
 test("the browser panel offers no export", async ({ page }) => {
