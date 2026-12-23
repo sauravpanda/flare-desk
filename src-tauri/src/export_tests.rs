@@ -61,6 +61,7 @@ fn task(c: &Conversation, state: Status) -> Task {
         tool_calls_used: 1,
         nudged: false,
         note_refused: false,
+        direct: false,
     }
 }
 fn approval(task: &Task, state: &str) -> Approval {

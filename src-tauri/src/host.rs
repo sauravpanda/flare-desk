@@ -176,6 +176,7 @@ impl Host {
             tool_calls_used: 0,
             nudged: false,
             note_refused: false,
+            direct: false,
         };
         conversation.messages.push(assistant);
         store.save(&mut task, Some(&conversation), "submitted")?;
@@ -270,6 +271,125 @@ impl Host {
         };
         *self.interrupt_reason.lock().unwrap() = Some(reason.into());
         self.cancel(&task_id)
+    }
+    /// What "Save as note" would write for an answer: the answer's text and
+    /// the files its task really read or matched, from the recorded tool
+    /// results (never from the model's words), under a name taken from the
+    /// question. The user edits both before anything is proposed.
+    pub fn note_draft(
+        &self,
+        conversation_id: &str,
+        message_id: &str,
+        grant_id: &str,
+    ) -> Result<NoteDraft, String> {
+        let store = self.store.lock().unwrap();
+        let c = store.conversation(conversation_id)?;
+        let grant = store.grant(grant_id)?;
+        let folder = Folder::open(&grant)?;
+        let (answer, question, sources) = answer_in(&c, message_id)?;
+        let path = default_note_path(&question);
+        Ok(NoteDraft {
+            exists: folder.version(&path)?.is_some(),
+            path,
+            content: note_text(&answer, &sources),
+            sources,
+        })
+    }
+    /// Saves a finished answer as a note the user asked for. The host, not
+    /// the model, prepares it; it then takes the one way files are written:
+    /// an approval bound to the file's current version, and the same write.
+    /// No model is needed, so it works with none loaded.
+    pub fn save_note(self: &Arc<Self>, input: SaveNote) -> Result<Task, String> {
+        let cancel = self.cancel.lock().unwrap();
+        let mut store = self.store.lock().unwrap();
+        let snapshot = store.snapshot()?;
+        if let Some(existing) = snapshot
+            .tasks
+            .iter()
+            .find(|t| t.idempotency_key == input.idempotency_key)
+        {
+            return Ok(existing.clone());
+        }
+        if self.fault.lock().unwrap().is_some() {
+            return Err(
+                "Storage failed. Restart after repairing storage before submitting more work."
+                    .into(),
+            );
+        }
+        if input.idempotency_key.is_empty() {
+            return Err("Task exceeds the supported input or step budget.".into());
+        }
+        if cancel.is_some() || snapshot.tasks.iter().any(|t| t.state.active()) {
+            return Err("A task is already running on this device.".into());
+        }
+        if snapshot.tasks.iter().any(|t| {
+            t.conversation_id == input.conversation_id
+                && (t.needs_review || t.state == Status::WaitingForApproval)
+        }) {
+            return Err(
+                "Approve or deny the pending action before continuing this conversation.".into(),
+            );
+        }
+        let grant = store.grant(&input.grant_id)?;
+        if grant.device != store.device {
+            return Err("That folder was shared on another device.".into());
+        }
+        let folder = Folder::open(&grant)?;
+        let mut c = store.conversation(&input.conversation_id)?;
+        answer_in(&c, &input.message_id)?;
+        if input.content.trim().is_empty() {
+            return Err("The note is empty; nothing to save.".into());
+        }
+        // The same call a model would make, checked by the same rules (path,
+        // extension, size) and recorded as the host's, so the approval, the
+        // write and the transcript take their usual shape.
+        let call = ToolCall {
+            id: id(),
+            name: "write_note".into(),
+            arguments: serde_json::json!({
+                "path": input.path.trim(),
+                "content": input.content.trim_end(),
+            }),
+        };
+        let Action::WriteNote { path, content } = tools::parse(&call)? else {
+            unreachable!("write_note parses to a note");
+        };
+        let mut request = Message::new("assistant", format!("Save this answer as a note: {path}"));
+        request.name = Some(HOST_NOTE.into());
+        request.tool_calls = Some(vec![call.clone()]);
+        let mut task = Task {
+            version: VERSION,
+            id: id(),
+            owner_device: store.device.clone(),
+            conversation_id: c.id.clone(),
+            assistant_id: request.id.clone(),
+            idempotency_key: input.idempotency_key,
+            retry_of: None,
+            attempt: 1,
+            state: Status::Queued,
+            step_id: id(),
+            sequence: 0,
+            budget: Budget::with_tools(),
+            cancellation: "none".into(),
+            needs_review: false,
+            error: None,
+            settings: snapshot.settings.clone(),
+            grant_id: Some(grant.id.clone()),
+            model_steps_used: 0,
+            tool_calls_used: 1,
+            nudged: false,
+            note_refused: false,
+            direct: true,
+        };
+        // Validated before anything is stored: a bad path or a changed file
+        // is an error to the user, not a task.
+        let approval = proposal(&task, &call, &grant, &folder, &path, &content, false)?;
+        c.messages.push(request);
+        store.save(&mut task, Some(&c), "submitted")?;
+        transition(&mut task, Status::Running)?;
+        transition(&mut task, Status::WaitingForApproval)?;
+        store.save_with_approval(&mut task, Some(&c), "approval-requested", None, &approval)?;
+        Ok(task)
     }
     /// Shares a folder with the file tools on this device.
     pub fn grant_folder(&self, path: &str) -> Result<Grant, String> {
@@ -445,6 +565,20 @@ impl Host {
                 if let Flow::Done = self.apply(&mut task, &mut c, approval).await? {
                     return Ok(());
                 }
+                if task.direct {
+                    // The user's own action: no model step follows the write.
+                    let failed = c.messages.last().is_some_and(|m| m.is_error);
+                    if failed {
+                        task.error = c.messages.last().map(|m| m.content.clone());
+                    }
+                    let state = if failed {
+                        Status::Failed
+                    } else {
+                        Status::Completed
+                    };
+                    self.persist(&mut task, &c, Some(state), "finished")?;
+                    return Ok(());
+                }
             }
         }
         loop {
@@ -558,35 +692,20 @@ impl Host {
                     reject(self, task, c, NOTE_NEEDS_READ.into())?;
                     return Ok(Flow::Continue);
                 }
-                // The approval shows and binds the path as it will be written.
-                let path = folder.normalize(&path).into_owned();
-                let expected = match folder.version(&path) {
-                    Ok(version) => version,
+                let approval = match proposal(
+                    task,
+                    call,
+                    &grant,
+                    &folder,
+                    &path,
+                    &content,
+                    without_reading,
+                ) {
+                    Ok(approval) => approval,
                     Err(message) => {
                         reject(self, task, c, message)?;
                         return Ok(Flow::Continue);
                     }
-                };
-                let arguments = serde_json::json!({"path": path, "content": content});
-                let approval = Approval {
-                    id: id(),
-                    task_id: task.id.clone(),
-                    tool_call_id: call.id.clone(),
-                    device: grant.device.clone(),
-                    tool: call.name.clone(),
-                    binding: tools::binding(
-                        &grant.device,
-                        &call.name,
-                        &arguments,
-                        expected.as_deref(),
-                    ),
-                    arguments,
-                    target: path,
-                    expected_version: expected,
-                    state: "pending".into(),
-                    created_at: now(),
-                    decided_at: None,
-                    without_reading,
                 };
                 self.checkpoint(
                     task,
@@ -880,6 +999,112 @@ fn outstanding_calls(c: &Conversation) -> Vec<ToolCall> {
         .filter(|call| !answered.contains(&call.id.as_str()))
         .cloned()
         .collect()
+}
+/// The approval for writing `path`: the path as it will be written, bound
+/// to the file's current version. Fails, in words for whoever asked, when
+/// the path is not allowed or the file cannot be checked.
+fn proposal(
+    task: &Task,
+    call: &ToolCall,
+    grant: &Grant,
+    folder: &Folder,
+    path: &str,
+    content: &str,
+    without_reading: bool,
+) -> Result<Approval, String> {
+    let path = folder.normalize(path).into_owned();
+    let expected = folder.version(&path)?;
+    let arguments = serde_json::json!({"path": path, "content": content});
+    Ok(Approval {
+        id: id(),
+        task_id: task.id.clone(),
+        tool_call_id: call.id.clone(),
+        device: grant.device.clone(),
+        tool: call.name.clone(),
+        binding: tools::binding(&grant.device, &call.name, &arguments, expected.as_deref()),
+        arguments,
+        target: path,
+        expected_version: expected,
+        state: "pending".into(),
+        created_at: now(),
+        decided_at: None,
+        without_reading,
+    })
+}
+/// A finished answer in the conversation: its text, the question it
+/// answered, and the files its task really read or matched, in the order
+/// they were first used. From the recorded tool results, not the text.
+fn answer_in(c: &Conversation, message_id: &str) -> Result<(String, String, Vec<String>), String> {
+    let index = c
+        .messages
+        .iter()
+        .position(|m| m.id == message_id)
+        .ok_or("That answer is not in this conversation.")?;
+    let answer = &c.messages[index];
+    if answer.role != "assistant" || answer.name.is_some() || answer.interrupted {
+        return Err("Only a finished answer can be saved as a note.".into());
+    }
+    if answer.content.trim().is_empty() {
+        return Err("This answer has no text to save.".into());
+    }
+    let before = &c.messages[..index];
+    let start = before
+        .iter()
+        .rposition(|m| m.role == "user" && !m.is_host_note())
+        .ok_or("That answer is not in this conversation.")?;
+    let mut sources: Vec<String> = Vec::new();
+    for m in &before[start..] {
+        if m.role == "tool" && !m.is_error {
+            for path in &m.sources {
+                if !sources.contains(path) {
+                    sources.push(path.clone());
+                }
+            }
+        }
+    }
+    Ok((
+        answer.content.clone(),
+        before[start].content.clone(),
+        sources,
+    ))
+}
+/// The note: the answer, then the files it rests on.
+pub fn note_text(answer: &str, sources: &[String]) -> String {
+    let mut out = answer.trim_end().to_string();
+    out.push_str("\n\nSources:\n");
+    if sources.is_empty() {
+        out.push_str("No file in the shared folder was read for this answer.\n");
+    } else {
+        for path in sources {
+            out.push_str(&format!("- {path}\n"));
+        }
+    }
+    out
+}
+/// A file name from the question's first words: "who-is-the-team-lead.md".
+/// Only the first sentence counts ("Who is the team lead? Say which file."),
+/// and a full stop does not end it, since file names carry them.
+pub fn default_note_path(question: &str) -> String {
+    let first = question
+        .split(['?', '!', '\n'])
+        .find(|part| part.chars().any(char::is_alphanumeric))
+        .unwrap_or("");
+    let words: Vec<String> = first
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .take(6)
+        .map(|w| w.to_lowercase())
+        .collect();
+    let mut stem = words.join("-");
+    if stem.is_empty() {
+        stem = "note".into();
+    }
+    let cut = stem
+        .char_indices()
+        .nth(48)
+        .map(|(i, _)| i)
+        .unwrap_or(stem.len());
+    format!("{}.md", &stem[..cut])
 }
 fn approval_call(approval: &Approval) -> ToolCall {
     ToolCall {

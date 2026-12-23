@@ -11,7 +11,9 @@ import {
   type Budget,
   type DeskHost,
   type Grant,
+  type NoteDraft,
   type Runtime,
+  type SaveNote,
   type Snapshot,
   type Submit,
   type Task,
@@ -143,6 +145,12 @@ export class BrowserHost implements DeskHost {
     throw new Error(desktopOnly);
   }
   async deny(_approvalId: string): Promise<void> {
+    throw new Error(desktopOnly);
+  }
+  async noteDraft(): Promise<NoteDraft> {
+    throw new Error(desktopOnly);
+  }
+  async saveNote(): Promise<Task> {
     throw new Error(desktopOnly);
   }
   private event(data: Stored, task: Task, kind: string) {

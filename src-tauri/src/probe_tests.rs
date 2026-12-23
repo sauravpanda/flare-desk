@@ -10,6 +10,9 @@
 //! - `FLARE_PROBE_REPORT`: where to write the JSON transcript.
 //! - `FLARE_PROBE_CASES`: comma-separated case ids to run (default: all).
 //! - `FLARE_PROBE_APPROVE`: `deny` to deny proposed notes (default: approve).
+//! - `FLARE_PROBE_SAVE`: `1` to also run "Save as note" on each completed
+//!   fact case (the host drafts the note from the answer and its recorded
+//!   sources, the probe approves it) and record what was written.
 //!
 //! Every case is its own conversation over a freshly written copy of the
 //! fixture folder, so cases never see each other's notes.
@@ -231,7 +234,68 @@ async fn live_folder_probe() {
             eprintln!("[probe]   call {}", call);
         }
         eprintln!("[probe]   final: {}", text.replace('\n', "\\n"));
+        // The host-prepared note, for the cases that end in a cited answer.
+        let mut saved_note = Value::Null;
+        let fact_case = case["requiredTerms"]
+            .as_array()
+            .is_some_and(|terms| !terms.is_empty());
+        if env("FLARE_PROBE_SAVE").as_deref() == Some("1")
+            && fact_case
+            && task.state == Status::Completed
+        {
+            let answer = messages
+                .iter()
+                .filter(|m| m.role == "assistant" && !m.content.is_empty())
+                .last()
+                .cloned()
+                .expect("a completed case has an answer");
+            let draft = host
+                .note_draft(&conversation.id, &answer.id, &grant.id)
+                .unwrap();
+            let saving = host
+                .save_note(SaveNote {
+                    idempotency_key: id(),
+                    conversation_id: conversation.id.clone(),
+                    message_id: answer.id.clone(),
+                    grant_id: grant.id.clone(),
+                    path: draft.path.clone(),
+                    content: draft.content.clone(),
+                })
+                .unwrap();
+            let waiting = wait_settled(&host, &saving.id, Duration::from_secs(60)).await;
+            assert_eq!(
+                waiting.state,
+                Status::WaitingForApproval,
+                "{:?}",
+                waiting.error
+            );
+            let approval = host
+                .snapshot()
+                .unwrap()
+                .approvals
+                .into_iter()
+                .find(|a| a.task_id == saving.id && a.state == "pending")
+                .expect("the note waits for approval");
+            host.approve(&approval.id).unwrap();
+            let done = wait_settled(&host, &saving.id, Duration::from_secs(60)).await;
+            let written = std::fs::read_to_string(root.join(&draft.path)).ok();
+            let ok = done.state == Status::Completed
+                && written.as_deref() == Some(draft.content.trim_end());
+            eprintln!(
+                "[probe]   saved note {}: {:?} sources={:?} ok={ok}",
+                draft.path, done.state, draft.sources
+            );
+            saved_note = json!({
+                "path": draft.path,
+                "sources": draft.sources,
+                "state": done.state,
+                "modelSteps": done.model_steps_used,
+                "ok": ok,
+                "content": written,
+            });
+        }
         results.push(json!({
+            "savedNote": saved_note,
             "id": case_id,
             "state": task.state,
             "error": task.error,

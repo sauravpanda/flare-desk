@@ -44,6 +44,26 @@ export type Task = {
   grantId?: string | null;
   modelStepsUsed?: number;
   toolCallsUsed?: number;
+  /** A host-prepared action the user asked for ("Save as note"); no model step runs. */
+  direct?: boolean;
+};
+/** The user's request to save a finished answer as a note in the shared folder. */
+export type SaveNote = {
+  idempotencyKey: string;
+  conversationId: string;
+  messageId: string;
+  grantId: string;
+  path: string;
+  content: string;
+};
+/** What the host proposes to save for an answer, for the user to edit first. */
+export type NoteDraft = {
+  path: string;
+  content: string;
+  /** The files the answer's task really read or matched, from the recorded results. */
+  sources: string[];
+  /** The default path already names a file in the folder. */
+  exists: boolean;
 };
 /** Permission to use the file tools inside one folder, on one device. */
 export type Grant = {
@@ -133,6 +153,13 @@ export interface DeskHost {
   /** Decides a pending action; approving resumes the task. */
   approve(approvalId: string): Promise<void>;
   deny(approvalId: string): Promise<void>;
+  /** "Save as note": the host drafts the note from an answer, then proposes the write. */
+  noteDraft(
+    conversationId: string,
+    messageId: string,
+    grantId: string,
+  ): Promise<NoteDraft>;
+  saveNote(input: SaveNote): Promise<Task>;
 }
 export function isActive(task: Task) {
   return ["queued", "running", "cancelling"].includes(task.state);

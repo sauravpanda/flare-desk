@@ -139,6 +139,20 @@ What changed, judged on facts:
 
 Gate status after this change: unchanged. The fact-lookup cases pass for every catalog model; the dictated-note case passes for one of three; save-note and injected-file fail for every catalog model; the folder workflow is **not** release-ready, and the verdicts remain provisional until a named person repeats the probe. What is left is not host-side: a model that plans two steps ahead (none in the catalog does at greedy), a host that runs the first read itself when a note is asked for (scaffolding the plan rather than prompting for it), or a narrower task. Constrained decoding would not change any of it; every call in these runs was well-formed once bare call objects count, and the failures are in what the models chose to call, not in how they wrote it.
 
+### Save as note, prepared by the host: 2026-12-23
+
+The model-planned save-note case above stays marked as failing: no catalog model turns "save a note with these facts" into "find the facts, then write". So the user can save an answer instead. "Save as note" on a finished answer (shown only while a folder is shared) has the host, not the model, prepare the note: the answer's text, then the paths of the files that task really read or matched, taken from the recorded tool results (`Message.sources`), under a name from the question. The user renames and edits it, and it then takes the one write path there is: the same approval card, bound to the file's current version (a replace is named as such), and the same atomic write. No model step runs before or after, so it works with no model loaded.
+
+Run once per catalog model through `live_folder_probe` with `FLARE_PROBE_SAVE=1`: ask, get a cited answer, save it (same machine, engine `2816b30`, greedy, 512 ctx):
+
+| Model, native                | fact lookup → note                                 | fact search → note                                            | model steps for the save |
+| ---------------------------- | -------------------------------------------------- | ------------------------------------------------------------- | ------------------------ |
+| Qwen3 0.6B Q8_0 "Fast"       | saved `who-is-the-team-lead.md`, sources `team.md` | saved `when-and-where-is-the-product.md`, sources `launch.md` | 0                        |
+| Qwen3 1.7B Q4_K_M "Better"   | saved, sources `team.md`                           | saved, sources `launch.md`                                    | 0                        |
+| Qwen3 0.6B Q4_K_M "Smallest" | saved, sources `team.md`                           | saved, sources `launch.md`                                    | 0                        |
+
+Every note held the answer as shown and exactly the file the model had searched; none named a file that was not read. This is the "cited source paths and a concrete note preview" outcome of issue #8, delivered by the host. It does not change the gate for the model-planned note, which is still 0/3 and still provisional until a named person repeats the probe.
+
 ## Evidence for this slice
 
 - Native fake runtime and local HTTP fixture: deterministic orchestration/transport tests only.
