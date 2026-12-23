@@ -81,7 +81,12 @@ fn registry_splits_reads_from_writes() {
     }
     // The prompt builder from the folder tools renders these too.
     let prompt = crate::tools::prompt(&specs, "phone");
-    assert!(prompt.contains("phone_read_screen") && prompt.contains("<tools>"));
+    assert!(prompt.contains("phone_read_screen") && prompt.contains("<tool_call>"));
+    // Optional arguments are listed too, so the model knows they exist.
+    assert!(
+        prompt.contains("- phone_type(text, append?, node?):"),
+        "{prompt}"
+    );
 }
 
 #[test]

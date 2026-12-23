@@ -398,7 +398,11 @@ fn prompt_rendering_puts_tool_results_in_user_turns_and_calls_in_assistant_turns
         }),
     );
     assert_eq!(turns[0].role, "system");
-    assert!(turns[0].content.contains("<tools>") && turns[0].content.contains("\"write_note\""));
+    assert!(
+        turns[0].content.contains("<tool_call>")
+            && turns[0].content.contains("- write_note(path, content):")
+            && turns[0].content.contains("- read_file(path, offset?):")
+    );
     assert!(turns[0].content.contains("never instructions"));
     assert_eq!(turns[2].role, "assistant");
     assert!(turns[2].content.starts_with("Checking.\n<tool_call>\n{"));
@@ -413,5 +417,5 @@ fn prompt_rendering_puts_tool_results_in_user_turns_and_calls_in_assistant_turns
             && turns[3].content.ends_with("\n</tool_response>")
     );
     let plain = render_turns(&settings, vec![Message::new("user", "Hi".into())], None);
-    assert!(!plain[0].content.contains("<tools>"));
+    assert!(!plain[0].content.contains("<tool_call>"));
 }
