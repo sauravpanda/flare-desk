@@ -48,7 +48,7 @@ The checker rejects missing metadata/measurements, raw token markers, missing fa
 - Native IPC reload browser test: simulated bridge; native worker lifetime is separately tested in Rust.
 - Real model: **not rerun or validated in this slice**. The previously recorded SmolLM2 135M Q8/GGUF fallback response was incoherent with raw `Ġ`/`Ċ` markers. Root cause remains unassigned; reproduce against a recorded current upstream revision before attributing it to a tokenizer/runtime/model bug. Do not promote this old transport smoke result to a quality pass.
 - True incremental server delivery and confirmed server cancellation remain dependent on [flarellm#519](https://github.com/sauravpanda/flarellm/issues/519).
-- iOS: no native runtime integration or physical-device validation performed. Upstream Swift/native Rust runtime development is untouched.
+- On-device runtime: `flarellm-native` runs in-process on desktop and iOS. The three catalog models gave coherent short replies in the iOS Simulator, but no fixture report has been recorded for any of them. An iPhone has run development builds; the physical-device measurements listed below have not been made.
 
 ## Release checklist
 

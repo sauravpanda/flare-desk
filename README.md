@@ -1,41 +1,40 @@
 # Flare Desk
 
-Your desktop AI. Local by default. Open source.
+A local-first AI chat app for desktop, iOS and Chrome. It runs open models on your own device with [Flare](https://github.com/sauravpanda/flarellm), an inference engine written in Rust. There is no account, no analytics and no cloud model.
 
-Flare Desk is an early desktop chat app for [Flare](https://github.com/sauravpanda/flarellm). Built with Tauri 2, React, and TypeScript, it connects to a Flare inference server on your computer.
+> **Experimental.** Flare Desk is an early alpha (v0.1.0) for people who are comfortable building from source and trying small models. There are no signed releases yet. Read [Limits](#limits) before relying on it.
 
-## What works
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/chat-dark.png" />
+  <img src="docs/screenshots/chat-light.png" alt="Flare Desk showing a conversation about planning a Saturday, with the conversation list on the left and the message box below" />
+</picture>
 
-- Chat with a local model through Flare's OpenAI-compatible API.
-- Streamed response display, stop, error recovery, and retry.
-- Saved conversations, search, and deletion.
-- Durable native tasks with stable IDs/device ownership, bounded execution, and explicit restart recovery.
-- Scoped folder tools (desktop app): share one folder, and the model can list, search and read text files inside it and propose a note you approve before it is written.
-- Local server settings, model discovery, and system instructions.
-- Desktop app shell and a browser development preview.
+_The interface in the browser preview. The reply is scripted demo text, not model output._
 
-On the desktop, this first version uses a separately running Flare server by default; the app can also run a downloaded model in-process (see the iOS section). It does not manage the server process or control desktop apps. File access is limited to a folder you share, is read-only except for approved notes, and is revocable from the composer; whether a given small model uses the tools well is not yet validated (see [task foundations](docs/task-foundations.md)). Flare's current server can buffer generation before delivering its SSE response; token-by-token delivery depends on the server implementation. Stopping a response closes the client request; it may not stop computation in the server.
+## What works today
 
-## Run
+- **Chat** with streamed display, stop, retry and custom instructions. Conversations are saved locally; search matches their titles.
+- **Two ways to run a model:** inside the app, or through a Flare server on the same computer.
+- **In-app model downloads:** three Qwen3 choices, with pause, resume and checksum verification.
+- **Durable tasks:** in the native app, work survives a webview reload. After a crash or quit it is marked interrupted, and nothing reruns without an explicit retry.
+- **Folder tools (desktop):** share one folder, and the model can list, search and read text files in it. It can also propose a note, which is written only after you approve it. These tools have not been validated with a real model yet.
+- **Page context (Chrome):** attach a page or a selection, review the text, then send it.
+- **Appearance:** light, dark, or follow the system.
 
-Install Node.js 22.12+ (or a newer supported LTS), Rust, and your platform's [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/).
+## Quick start
+
+Install Node.js 22.12 or newer, Rust, and your platform's [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/). Then clone this repository and run:
 
 ```sh
 npm install
 npm run tauri dev
 ```
 
-For the UI alone:
+Then choose where the model runs.
 
-```sh
-npm run dev
-```
+**In the app.** Open Settings, choose **On this device**, and download one of the [models](#models). No server is needed.
 
-Open http://127.0.0.1:1420. Use Settings → Test connection to check your server.
-
-### Start Flare
-
-In a separate `flarellm` checkout, with a supported GGUF model downloaded:
+**With a Flare server.** This is the desktop default. In a separate [flarellm](https://github.com/sauravpanda/flarellm) checkout, with a supported GGUF model already downloaded:
 
 ```sh
 cargo run --release -p flarellm-server --bin flare-server -- \
@@ -44,42 +43,115 @@ cargo run --release -p flarellm-server --bin flare-server -- \
   --model /absolute/path/to/model.gguf
 ```
 
-Keep that process running. The default endpoint is `http://127.0.0.1:8080`, and the default model identifier is `flare-local`. Model discovery proves API connectivity, not successful model loading; send a message to verify inference.
+Keep `--host 127.0.0.1`: the server otherwise listens on every network interface. In Flare Desk, use Settings → **Test connection**. A successful test proves only that the server answers, so send a message to check that the model works. The default address is `http://127.0.0.1:8080`.
+
+To work on the interface alone, run `npm run dev` and open <http://127.0.0.1:1420>. The browser preview can use only a Flare server.
+
+## Platforms
+
+| Platform                                            | Where models run                         | Maturity                                                                    |
+| --------------------------------------------------- | ---------------------------------------- | --------------------------------------------------------------------------- |
+| Desktop                                             | Flare server (default) or inside the app | Alpha. Developed and tested in CI on macOS; Windows and Linux are untested. |
+| [iOS](#ios-experimental)                            | Inside the app (default)                 | Experimental. Tested mainly in the Simulator; not yet measured on a phone.  |
+| [Chrome side panel](#chrome-extension-experimental) | Flare server on the same computer        | Experimental. Unpacked developer build, not in the Chrome Web Store.        |
+
+Each platform keeps its own history. Nothing syncs between them yet.
+
+## Models
+
+The app offers three models. Sizes include the tokenizer.
+
+| Choice         | Model             | Download | Tradeoff                                   |
+| -------------- | ----------------- | -------- | ------------------------------------------ |
+| Fast (default) | Qwen3 0.6B Q8_0   | 651 MB   | Quickest; can lose track on hard questions |
+| Better         | Qwen3 1.7B Q4_K_M | 1.1 GB   | Clearer answers, slower replies            |
+| Smallest       | Qwen3 0.6B Q4_K_M | 408 MB   | Least storage; slightly less precise       |
+
+A download needs its own size plus about 210 MB of free space. You can also load your own GGUF file with its `tokenizer.json`, if it is a dense Qwen3 model of up to 1.7B parameters with Q8_0, Q4_K_M, Q4_0 or F32 weights. In-app inference uses the CPU only.
+
+A Flare server can run other models that `flarellm` supports. See [On-device models](docs/on-device-models.md) for how downloads, verification and the catalog work.
+
+## Limits
+
+- **Small context on the device.** In-app models have 512 tokens for the instructions, conversation and reply together. Older turns are dropped to fit, and a reply is at most 256 tokens.
+- **Small models make mistakes.** No model has passed the project's [quality gates](docs/quality-gates.md) yet. Check anything that matters.
+- **Folder tools are unproven.** They are tested with a scripted model only. Their instructions alone are estimated to exceed the 512-token context, so expect them to need a Flare server and a model with more room.
+- **Server replies arrive all at once.** The Flare server currently finishes a reply before sending it, and stopping closes the request without necessarily stopping the server's work. Both depend on [flarellm#519](https://github.com/sauravpanda/flarellm/issues/519). In-app models stream and stop properly.
+- **The app does not start or manage a Flare server** for you.
+
+## Privacy
+
+- **Chat stays on your device.** Messages go to the in-app engine or to a server at `localhost` or `127.0.0.1`. Other addresses are rejected.
+- **Downloads are the exception, and you start them.** They fetch only the files pinned in [`src-tauri/models.json`](src-tauri/models.json), over HTTPS from Hugging Face.
+- **Folder access is narrow.** The model sees only the folder you share, cannot write anything except a note you approved, and loses access when you stop sharing. There is no shell or general file access.
+- **Page capture is manual.** The Chrome extension reads a page only when you attach it.
+- **Replies cannot load remote content.** Images in replies are not fetched, and links are shown as text.
+- **History is not encrypted.** The native app uses a SQLite file in its data folder; the browser preview and extension use browser storage. On iOS, history can be included in device backups, while downloaded models are excluded.
+
+Deleting a conversation also removes its attachments and task records. It keeps a marker that the conversation was deleted, and it does not reach existing system backups. [Task foundations](docs/task-foundations.md) covers storage, migration and recovery in detail.
 
 ## Development
 
 ```sh
-npm test                 # Protocol, host state machine, storage recovery
-npm run test:quality     # Quality gate checker (synthetic fixtures)
+npm test                 # Unit tests
+npm run test:quality     # Tests for the quality gate checker
 npm run build            # Type checking and production frontend build
 npx playwright install chromium
-npm run test:e2e         # Browser flows with a simulated local server
+npm run test:e2e         # Browser flows with a simulated server and native bridge
+npm run test:extension   # Builds and tests the Chrome extension
 cargo test --locked --manifest-path src-tauri/Cargo.toml
 cargo check --locked --manifest-path src-tauri/Cargo.toml
-npm run tauri build     # Native application and platform bundles
+npm run tauri build      # Native application and platform bundles
 ```
 
-The UI lives in `src/App.tsx`; the native task host, runtime adapter, and SQLite repository are in `src-tauri/src/`. Typed bridge contracts and the browser/Chrome host are in `src/host/`; the browser API decoder is in `src/api.ts`. The folder tools and their path checks are in `src-tauri/src/tools.rs`. No general filesystem or shell access is exposed. See [task foundations](docs/task-foundations.md) and [quality gates](docs/quality-gates.md) for acceptance coverage, lifecycle guarantees, and remaining work.
+| Path                   | What is there                                            |
+| ---------------------- | -------------------------------------------------------- |
+| `src/`                 | React interface; `src/App.tsx` is the main screen        |
+| `src/host/`            | Typed bridge to the native host, and the browser host    |
+| `src-tauri/src/`       | Rust host: tasks, storage, runtimes, downloads and tools |
+| `src-tauri/gen/apple/` | Xcode project for iOS                                    |
+| `extension/`           | Chrome manifest and background script                    |
 
-## Data and privacy
+Further reading:
 
-Desktop conversations, tasks, settings, and events are saved in the native app data directory in SQLite, without encryption. Existing localStorage history migrates with an exact rollback backup. Browser preview and Chrome use separate versioned local storage. Deleting a conversation removes its inline attachments and related task records, clears legacy backup copies, and retains a deletion tombstone. Storage and migration failures are shown in the UI. Native work survives webview reloads; closing the window during a task minimizes it to keep execution alive. Explicit app Quit requires recovery and an explicit retry after restart. Chat requests are restricted to HTTP on `127.0.0.1` or `localhost`; remote endpoints and credentials in URLs are rejected. The desktop content security policy also limits the page's network connections to loopback. Model downloads are opt-in: they start only after you tap Download, fetch only the files pinned in [`src-tauri/models.json`](src-tauri/models.json) over HTTPS from Hugging Face (exact commit URLs, with redirects allowed only to Hugging Face hosts), and run in the native host rather than the page. No analytics, accounts, or remote fonts are included, and there are no automatic downloads. Model-generated images are not fetched, and model-generated links are displayed as text.
+- [Task foundations](docs/task-foundations.md): task lifecycle, folder tools, storage and recovery
+- [Quality gates](docs/quality-gates.md): how models are evaluated, and what has not been validated
+- [On-device models](docs/on-device-models.md): engine limits, downloads and the catalog
+- [Chrome extension](docs/chrome-extension.md): page capture, permissions, testing and distribution
 
-## Next milestones
+## Roadmap
 
-- Managed Flare process lifecycle and model setup.
-- Explicitly selected file context with source references.
-- Portable export/import and richer task history.
-- Opt-in desktop tools with scoped permissions (first slice: one shared folder, reviewed notes; next: more tools and real-model validation).
-- Signed release builds and platform testing.
+The full plan is in [issue #3](https://github.com/sauravpanda/flare-desk/issues/3).
+
+1. **M1, useful local agent (in progress).** Durable tasks, folder tools and in-app model setup have a first version. Still to come: a folder workflow proven with a real model, model quality checks, and a managed Flare server on desktop.
+2. **M2, private phone companion.** The iOS app shell exists. Still to come: pairing a phone with your laptop over Tailscale, and syncing tasks and conversations.
+3. **M3, offline iPhone assistant.** On-device chat works. Still to come: an airplane-mode cold start on a physical iPhone, saved-note summaries, and measured speed, memory and heat.
+4. **M4, better personal context.** Opt-in document search, and memory you can inspect and edit.
+
+Export and import, and signed releases, are also still to come.
+
+## Chrome extension (experimental)
+
+The extension puts the same chat in Chrome's side panel. It needs Chrome 116 or later and a running [Flare server](#quick-start).
+
+```sh
+npm ci
+npm run build:extension
+```
+
+1. Open `chrome://extensions` and enable **Developer mode**.
+2. Click **Load unpacked** and select this repository's `dist-extension` folder.
+3. Pin Flare Desk and click its toolbar icon to open the panel.
+4. In the panel's Settings, test the connection.
+5. On a webpage, click **Attach page**, or select text and click **Attach selection**. Review the preview, then send your message.
+
+An attachment can hold up to 12,000 characters. Click the toolbar icon again after switching tabs or moving to another site, so Chrome grants access to that page. [Chrome extension](docs/chrome-extension.md) covers permissions, unsupported pages, testing and store distribution.
 
 ## iOS (experimental)
 
-The same app runs as an iOS app shell (Xcode project in `src-tauri/gen/apple`). On iOS it runs models **on the device** by default: the [flarellm](https://github.com/sauravpanda/flarellm) engine is linked into the app (`flarellm-native`, CPU only, 4 threads on phones), so no server is involved. On first launch a short setup explains this, offers the curated models the engine can run, and downloads the one you pick when you tap Download: **Fast** (Qwen3 0.6B Q8_0, about 651 MB with its tokenizer, the default), **Better** (Qwen3 1.7B Q4_K_M, about 1.1 GB, clearer answers at roughly half the speed) or **Smallest** (Qwen3 0.6B Q4_K_M, about 408 MB). Each choice shows its size and tradeoff, and the 1.1 GB download carries a stronger Wi-Fi note. Downloads run in Rust: they check free storage first, stream to a partial file in the app's data folder, resume with HTTP Range requests after a dropped connection or a pause (including the app going to the background), retry with backoff, and verify each file's size and SHA-256 against the catalog before moving it into place. Cancelling deletes the partial files, and downloaded models are excluded from iCloud backups. Settings lists the models on the device: switch between them, delete one, or download it again. To use a model of your own, open **Use your own model file** in Settings and choose a GGUF model and its `tokenizer.json` from Files; the app imports a copy into its own data folder and loads it right away to check it.
+The same app runs on iPhone and iPad (iOS 15 or later), with models running on the device by default. On first launch, a short setup offers the [three models](#models) and downloads the one you pick. After that, chat needs no server or connection. Folder tools are not available on iOS.
 
-The catalog is data: each entry in `src-tauri/models.json` pins its file URLs, sizes and hashes, and the app refuses entries the engine cannot run (validated in `src-tauri/src/models.rs`), so new models are added there once flarellm can run them.
-
-The engine is a preview: it accepts dense Qwen3 models up to 1.7B parameters with Q8_0, Q4_K_M, Q4_0 or F32 weights, and a 512-token context shared by the conversation and the reply (older turns are dropped to fit). Desktop keeps the loopback HTTP runtime as its default; **On this device** in Settings opts in to the same in-process engine. The HTTP runtime still only talks to `localhost`/`127.0.0.1` (in the iOS Simulator, that is the Mac).
+Building needs a Mac with Xcode. The Xcode project is in `src-tauri/gen/apple`.
 
 ```sh
 npm run tauri ios build -- --debug --target aarch64-sim   # Simulator .app in src-tauri/gen/apple/build/arm64-sim
@@ -91,40 +163,3 @@ Phones (≤600px wide) get a drawer for conversations, 44pt touch targets, safe-
 ## License
 
 MIT. See [LICENSE](LICENSE).
-
-## Chrome extension (experimental)
-
-Flare Desk also builds as a Chrome side-panel extension. This shares the desktop chat UI and API client; extension history is stored separately in Chrome.
-
-```sh
-npm ci
-npm run build:extension
-```
-
-1. Open `chrome://extensions` in Chrome 116 or later.
-2. Enable **Developer mode**, click **Load unpacked**, and select this repository's `dist-extension` folder.
-3. Pin Flare Desk and click its toolbar icon to open the panel.
-4. Start your local Flare server using the command above. Open panel Settings and test the connection.
-5. On a webpage, click **Attach page** or select text and click **Attach selection**. Review or remove the preview, then write a message and send it.
-
-Click the toolbar icon again on a new tab or after navigating to another origin to grant access to that page. The panel never captures page content automatically. Unsent attachments are cleared when tabs change or navigate. Sent context remains part of conversation history until you delete the conversation. URL query parameters and fragments are omitted from context metadata. Review the actual text: pages may contain private information even without those URL components.
-
-The first version reads visible text from the main frame, excluding form controls, editable regions, and hidden elements during full-page extraction. It supports up to 12,000 characters per attachment and asks for a smaller selection if exceeded. This is a character cap, not a guarantee that your model's token context will fit. Chrome internal pages, the Chrome Web Store, local files, PDFs, and iframe-only selections are not supported. No remote browsing permissions or automatic page-reading content scripts are installed. The `activeTab` and `scripting` permissions support explicit capture; `sidePanel` hosts the UI; loopback host permissions connect to the local model server.
-
-Requests run in a module-owned panel service, independently of React and the background service worker. One panel owns execution at a time. Unloading the panel ends its current request; partial text is retained and recovered as interrupted. Reopening allows an explicit retry. The server may continue computing after cancellation. Reopen the panel and use the conversation-history button to resume a conversation. This release does not synchronize desktop and extension history.
-
-```sh
-npm run test:extension
-# Optional: run with a real Flare server/model already running on port 8080.
-FLARE_LIVE=1 npx playwright test tests/extension.spec.ts --grep 'live local model'
-```
-
-The extension tests load the built package into an isolated Chromium profile and exercise real script injection on local fixture pages. Model responses are simulated except for the opt-in live test. Toolbar opening and activeTab grants on public sites still need a manual Chrome check before release.
-
-For Chrome Web Store distribution, build the extension, ZIP the **contents** of `dist-extension`, prepare listing screenshots and privacy disclosures, review permission justifications and current store policies, and submit via the developer dashboard. Store publication and review are separate release steps; the extension is currently distributed as an unpacked developer build.
-
-Implementation references: [Chrome side panels](https://developer.chrome.com/docs/extensions/reference/api/sidePanel), [activeTab permissions](https://developer.chrome.com/docs/extensions/develop/concepts/activeTab), and [Playwright extension testing](https://playwright.dev/docs/chrome-extensions).
-
-### Current validation limits
-
-The packaged extension completed a real request against the local SmolLM2 135M Q8 model using Flare’s GGUF vocabulary fallback. The response was incoherent and included raw token markers (`Ġ`, `Ċ`). The live test verifies transport, rendering, and completion only; it does not establish model answer quality. Investigate the engine/tokenizer/model setup before treating this as a usable assistant or publishing a release. The root cause has not been established.

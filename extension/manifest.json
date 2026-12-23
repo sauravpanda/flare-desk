@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Flare Desk",
   "version": "0.1.0",
-  "description": "Your local AI companion. Chat with Flare and explicitly share page text from Chrome.",
+  "description": "Experimental local-first AI chat in Chrome's side panel. Uses a Flare server on your computer. Reads a page only when you attach it.",
   "minimum_chrome_version": "116",
   "permissions": ["sidePanel", "activeTab", "scripting"],
   "host_permissions": ["http://127.0.0.1/*", "http://localhost/*"],
