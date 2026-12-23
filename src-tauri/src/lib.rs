@@ -146,6 +146,28 @@ fn desk_pause_download(native: tauri::State<ManagedNative>, id: String) -> Resul
 fn desk_cancel_download(native: tauri::State<ManagedNative>, id: String) -> Result<(), String> {
     native.downloads()?.cancel(&id)
 }
+/// Checks an installed model against its published checksums. Progress and the
+/// result arrive as `model-download` events.
+#[tauri::command]
+fn desk_verify_model(native: tauri::State<ManagedNative>, id: String) -> Result<(), String> {
+    native.downloads()?.check(&id)
+}
+#[tauri::command]
+fn desk_stop_verify(native: tauri::State<ManagedNative>, id: String) -> Result<(), String> {
+    native.downloads()?.stop_check(&id);
+    Ok(())
+}
+/// Replaces the damaged files of a model after an explicit tap, first
+/// unloading it if the engine holds it.
+#[tauri::command]
+async fn desk_repair_model(
+    native: tauri::State<'_, ManagedNative>,
+    id: String,
+) -> Result<(), String> {
+    let downloads = native.downloads()?.clone();
+    native.engine.unload_within(downloads.model_dir(&id)).await;
+    downloads.repair(&id)
+}
 /// Deletes a downloaded model, first unloading it if the engine holds it.
 #[tauri::command]
 async fn desk_delete_model(
@@ -257,6 +279,9 @@ pub fn run() {
                     }),
                 )))
             });
+            if let Ok(downloads) = &downloads {
+                native.set_guard(Arc::new(models::CatalogGuard(downloads.clone())));
+            }
             app.manage(ManagedNative {
                 engine: native.clone(),
                 models,
@@ -304,6 +329,9 @@ pub fn run() {
             desk_pause_download,
             desk_cancel_download,
             desk_delete_model,
+            desk_verify_model,
+            desk_stop_verify,
+            desk_repair_model,
             desk_appearance
         ])
         .run(tauri::generate_context!())

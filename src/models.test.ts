@@ -90,6 +90,28 @@ describe("model download helpers", () => {
       ),
     ).toBe("installed");
   });
+  it("puts running work first, then damage, before anything else", () => {
+    const paths = { model: "/m", tokenizer: "/t" };
+    const damaged = entry({ damaged: { message: "Damaged.", paths } });
+    expect(entryStatus(damaged)).toBe("damaged");
+    expect(entryStatus({ ...damaged, download: progress("checking") })).toBe(
+      "checking",
+    );
+    expect(entryStatus({ ...damaged, download: progress("downloading") })).toBe(
+      "downloading",
+    );
+    expect(
+      entryStatus(entry({ installed: paths, download: progress("cancelled") })),
+    ).toBe("installed");
+    // Still the chosen model, so deleting it clears the choice.
+    expect(
+      isActiveModel(damaged, {
+        ...defaults,
+        runtime: "native",
+        modelPath: "/m",
+      }),
+    ).toBe(true);
+  });
   it("checks free space, without blocking when it is unknown", () => {
     expect(enoughSpace(entry(), { models: [], freeBytes: 2e9 })).toBe(true);
     expect(enoughSpace(entry(), { models: [], freeBytes: 300e6 })).toBe(false);

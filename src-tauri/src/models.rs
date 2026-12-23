@@ -8,14 +8,15 @@
 //! The approach (Range resume, Content-Range checks, restart on a full
 //! response, verify then publish) follows flarellm's web model manager
 //! (sauravpanda/flarellm#547), which is TypeScript and cannot be reused as is.
+use crate::runtime::ModelFiles;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     io::Read,
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicU8, Ordering},
+        atomic::{AtomicBool, AtomicU8, Ordering},
         Arc, Mutex, OnceLock,
     },
     time::{Duration, Instant},
@@ -43,6 +44,9 @@ const ENGINE_MAX_PARAMETERS: u64 = 2_000_000_000;
 pub const STORAGE_HEADROOM: u64 = 200 * 1024 * 1024;
 /// Partial downloads live here, named by their expected SHA-256.
 const PARTIAL_DIR: &str = ".downloads";
+/// Lists the files of an installed model that failed their checksum, so the
+/// model stays out of use after a restart. Lives in the model's folder.
+const DAMAGED_FILE: &str = ".damaged.json";
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -221,6 +225,10 @@ pub enum DownloadState {
     Installed,
     Failed,
     Cancelled,
+    /// Hashing an installed model; `received` counts the bytes checked.
+    Checking,
+    /// A check found files that don't match the catalog.
+    Damaged,
 }
 
 /// Sent to the UI as the `model-download` event, and returned by `list`.
@@ -232,7 +240,8 @@ pub struct Progress {
     pub received: u64,
     pub total: u64,
     pub bytes_per_sec: f64,
-    /// Why it stopped (failed, or paused by the system), in the user's words.
+    /// Why it stopped (failed, or paused by the system) or what a check found,
+    /// in the user's words.
     pub message: Option<String>,
 }
 
@@ -244,11 +253,20 @@ pub struct InstalledPaths {
 }
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct Damage {
+    pub message: String,
+    /// Where the model is, so the UI can tell whether it was in use.
+    pub paths: InstalledPaths,
+}
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ModelEntry {
     #[serde(flatten)]
     pub catalog: CatalogModel,
-    /// Present once both files are verified and in place.
+    /// Present once both files are verified and in place, until a check finds
+    /// one of them damaged.
     pub installed: Option<InstalledPaths>,
+    pub damaged: Option<Damage>,
     pub download: Option<Progress>,
 }
 #[derive(Clone, Debug, Serialize)]
@@ -297,6 +315,15 @@ pub struct Downloads {
     free_space: FreeSpace,
     emit: Emit,
     jobs: Mutex<HashMap<String, Arc<AtomicU8>>>,
+    /// Running checks and their stop flags. Lock `jobs` first when taking both:
+    /// a model is downloaded, deleted or checked, never two at once.
+    checks: Mutex<HashMap<String, Arc<AtomicBool>>>,
+    /// Files that failed their checksum, by model. Also saved in
+    /// `DAMAGED_FILE`; this copy still counts if that can't be written.
+    damaged: Mutex<HashMap<String, Vec<String>>>,
+    /// Models that passed a full check this run, so an engine that cannot load
+    /// intact files does not hash them again for every message.
+    intact: Mutex<HashSet<String>>,
     /// Last state of each download this run (finished ones included).
     status: Mutex<HashMap<String, Progress>>,
     #[cfg_attr(desktop, allow(dead_code))]
@@ -345,6 +372,9 @@ impl Downloads {
             free_space: |path| fs2::available_space(path),
             emit,
             jobs: Mutex::new(HashMap::new()),
+            checks: Mutex::new(HashMap::new()),
+            damaged: Mutex::new(HashMap::new()),
+            intact: Mutex::new(HashSet::new()),
             status: Mutex::new(HashMap::new()),
             suspended: Mutex::new(Vec::new()),
         }
@@ -397,22 +427,203 @@ impl Downloads {
             })
             .sum()
     }
+    fn paths(&self, model: &CatalogModel) -> InstalledPaths {
+        let path = |file| self.final_path(model, file).to_string_lossy().into_owned();
+        InstalledPaths {
+            model: path(&model.model),
+            tokenizer: path(&model.tokenizer),
+        }
+    }
     pub fn installed(&self, id: &str) -> Option<InstalledPaths> {
         let model = self.model(id).ok()?;
+        (model.files().iter().all(|f| self.file_done(model, f))
+            && self.damaged_files(model).is_empty())
+        .then(|| self.paths(model))
+    }
+
+    /// Installed files known to be bad: the wrong size now, or a checksum that
+    /// failed earlier. Cheap, so it runs before every load.
+    fn damaged_files<'a>(&self, model: &'a CatalogModel) -> Vec<&'a CatalogFile> {
+        let mut failed = self
+            .damaged
+            .lock()
+            .unwrap()
+            .get(&model.id)
+            .cloned()
+            .unwrap_or_default();
+        if let Ok(saved) = std::fs::read(self.model_dir(&model.id).join(DAMAGED_FILE)) {
+            failed.extend(serde_json::from_slice::<Vec<String>>(&saved).unwrap_or_default());
+        }
         model
             .files()
-            .iter()
-            .all(|f| self.file_done(model, f))
-            .then(|| InstalledPaths {
-                model: self
-                    .final_path(model, &model.model)
-                    .to_string_lossy()
-                    .into_owned(),
-                tokenizer: self
-                    .final_path(model, &model.tokenizer)
-                    .to_string_lossy()
-                    .into_owned(),
+            .into_iter()
+            .filter(|f| {
+                failed.contains(&f.file)
+                    || std::fs::metadata(self.final_path(model, f))
+                        .is_ok_and(|m| m.len() != f.bytes)
             })
+            .collect()
+    }
+    fn record_damage(&self, model: &CatalogModel, files: Vec<String>) {
+        let marker = self.model_dir(&model.id).join(DAMAGED_FILE);
+        let mut damaged = self.damaged.lock().unwrap();
+        if files.is_empty() {
+            damaged.remove(&model.id);
+            let _ = std::fs::remove_file(marker);
+        } else {
+            if let Ok(json) = serde_json::to_vec(&files) {
+                let _ = std::fs::write(marker, json);
+            }
+            damaged.insert(model.id.clone(), files);
+        }
+    }
+    fn damage_message(model: &CatalogModel, files: &[&CatalogFile]) -> String {
+        let names: Vec<_> = files.iter().map(|f| f.file.as_str()).collect();
+        format!(
+            "{} is damaged, so Flare won't use it: {} {} the original.",
+            model.name,
+            names.join(" and "),
+            if names.len() == 1 {
+                "doesn't match"
+            } else {
+                "don't match"
+            },
+        )
+    }
+
+    /// Starts a full checksum of an installed model in the background. Progress
+    /// and the result arrive through `emit`.
+    pub fn check(self: &Arc<Self>, id: &str) -> Result<(), String> {
+        let model = self.model(id)?.clone();
+        let stop = self.begin_check(&model)?;
+        let this = self.clone();
+        tauri::async_runtime::spawn_blocking(move || this.run_check(&model, &stop));
+        Ok(())
+    }
+    fn begin_check(&self, model: &CatalogModel) -> Result<Arc<AtomicBool>, String> {
+        let jobs = self.jobs.lock().unwrap();
+        if jobs.contains_key(&model.id) {
+            return Err("Wait for the download to finish, then verify the model.".into());
+        }
+        let present = |f: &&CatalogFile| self.final_path(model, f).is_file();
+        if !model.files().iter().all(present) {
+            return Err(format!("{} isn't fully downloaded.", model.name));
+        }
+        let mut checks = self.checks.lock().unwrap();
+        if checks.contains_key(&model.id) {
+            return Err(format!("Flare is already checking {}.", model.name));
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        checks.insert(model.id.clone(), stop.clone());
+        Ok(stop)
+    }
+    /// Hashes every file and records the outcome. A stopped or unfinished check
+    /// proves nothing, so it leaves the model as it was.
+    fn run_check(&self, model: &CatalogModel, stop: &AtomicBool) -> DownloadState {
+        self.status.lock().unwrap().remove(&model.id);
+        let total = model.bytes();
+        let progress = |state, received, message| Progress {
+            id: model.id.clone(),
+            state,
+            received,
+            total,
+            bytes_per_sec: 0.0,
+            message,
+        };
+        let mut checked = 0;
+        let mut shown: Option<Instant> = None;
+        let mut bad = Vec::new();
+        let mut unreadable = None;
+        for file in model.files() {
+            let digest = hash_file(&self.final_path(model, file), |bytes| {
+                checked += bytes;
+                if shown.is_none_or(|at| at.elapsed() >= Duration::from_millis(250)) {
+                    shown = Some(Instant::now());
+                    self.publish(progress(DownloadState::Checking, checked.min(total), None));
+                }
+                !stop.load(Ordering::SeqCst)
+            });
+            match digest {
+                Ok(Some(digest)) if digest == file.sha256 => {}
+                Ok(Some(_)) => bad.push(file.file.clone()),
+                Ok(None) => break,
+                Err(_) => unreadable = Some(file.file.clone()),
+            }
+        }
+        let end = if stop.load(Ordering::SeqCst) {
+            progress(DownloadState::Cancelled, 0, None)
+        } else if !bad.is_empty() {
+            self.record_damage(model, bad);
+            let files = self.damaged_files(model);
+            let message = Self::damage_message(model, &files);
+            progress(DownloadState::Damaged, 0, Some(message))
+        } else if let Some(file) = unreadable {
+            let message = format!("Flare couldn't read {file}, so the check didn't finish.");
+            progress(DownloadState::Failed, 0, Some(message))
+        } else {
+            self.record_damage(model, Vec::new());
+            self.intact.lock().unwrap().insert(model.id.clone());
+            let message = "Verified: the files match the original.".to_string();
+            progress(DownloadState::Installed, total, Some(message))
+        };
+        let state = end.state;
+        // Release the model before announcing the result, so the UI can act on it.
+        self.checks.lock().unwrap().remove(&model.id);
+        self.publish(end);
+        state
+    }
+    pub fn stop_check(&self, id: &str) {
+        if let Some(stop) = self.checks.lock().unwrap().get(id) {
+            stop.store(true, Ordering::SeqCst);
+        }
+    }
+    fn not_checking(&self, id: &str) -> Result<(), String> {
+        if self.checks.lock().unwrap().contains_key(id) {
+            return Err("Flare is checking this model. Stop the check first.".into());
+        }
+        Ok(())
+    }
+
+    /// Replaces a damaged model after an explicit tap: deletes only the bad
+    /// files, then downloads them like any other.
+    pub fn repair(self: &Arc<Self>, id: &str) -> Result<(), String> {
+        let model = self.model(id)?.clone();
+        {
+            let jobs = self.jobs.lock().unwrap();
+            if jobs.contains_key(id) {
+                return Ok(());
+            }
+            self.not_checking(id)?;
+            let bad = self.damaged_files(&model);
+            if bad.is_empty() {
+                return Err(format!("{} isn't damaged.", model.name));
+            }
+            for file in bad {
+                match std::fs::remove_file(self.final_path(&model, file)) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                        return Err("Flare couldn't replace the damaged file.".into())
+                    }
+                    _ => {}
+                }
+            }
+            self.record_damage(&model, Vec::new());
+            self.intact.lock().unwrap().remove(id);
+        }
+        self.start(id).inspect_err(|message| {
+            // The damaged file is gone; say why nothing is replacing it yet.
+            let message = Some(message.clone());
+            self.publish(self.progress(&model, DownloadState::Failed, 0.0, message));
+        })
+    }
+
+    /// The catalog model and file at `path`; `None` for a file the user chose.
+    fn owner(&self, path: &Path) -> Option<(&CatalogModel, &CatalogFile)> {
+        self.catalog.iter().find_map(|m| {
+            m.files()
+                .into_iter()
+                .find(|f| self.final_path(m, f) == path)
+                .map(|f| (m, f))
+        })
     }
 
     pub fn list(&self) -> ModelsView {
@@ -422,8 +633,19 @@ impl Downloads {
             .iter()
             .map(|m| {
                 let installed = self.installed(&m.id);
+                let bad = self.damaged_files(m);
+                let damaged = (!bad.is_empty()).then(|| Damage {
+                    message: Self::damage_message(m, &bad),
+                    paths: self.paths(m),
+                });
                 let download = match (status.get(&m.id), &installed) {
-                    (Some(p), _) if p.state != DownloadState::Installed => Some(p.clone()),
+                    (Some(p), _)
+                        if p.state != DownloadState::Installed || p.message.is_some() =>
+                    {
+                        Some(p.clone())
+                    }
+                    // Not a stopped download: the entry says what is wrong.
+                    (_, None) if damaged.is_some() => None,
                     (_, Some(_)) => None,
                     // A download from an earlier run (the app was closed or
                     // killed) can pick up where it stopped.
@@ -442,6 +664,7 @@ impl Downloads {
                 ModelEntry {
                     catalog: m.clone(),
                     installed,
+                    damaged,
                     download,
                 }
             })
@@ -502,6 +725,12 @@ impl Downloads {
             let mut jobs = self.jobs.lock().unwrap();
             if jobs.contains_key(id) {
                 return Ok(());
+            }
+            self.not_checking(id)?;
+            let bad = self.damaged_files(&model);
+            if !bad.is_empty() {
+                // Replacing files takes its own tap; see `repair`.
+                return Err(Self::damage_message(&model, &bad));
             }
             if self.installed(id).is_some() {
                 drop(jobs);
@@ -779,6 +1008,9 @@ impl Downloads {
         if self.signal(id, CANCEL) {
             return Err("Wait for the download to stop, then delete the model.".into());
         }
+        // Held to the end, so no download or check starts on vanishing files.
+        let _jobs = self.jobs.lock().unwrap();
+        self.not_checking(id)?;
         self.discard_partials(&model);
         match std::fs::remove_dir_all(self.model_dir(id)) {
             Ok(()) => {}
@@ -786,6 +1018,8 @@ impl Downloads {
             Err(_) => return Err("Flare couldn't delete the model files.".into()),
         }
         self.status.lock().unwrap().remove(id);
+        self.damaged.lock().unwrap().remove(id);
+        self.intact.lock().unwrap().remove(id);
         Ok(())
     }
 
@@ -842,6 +1076,48 @@ impl Downloads {
     }
 }
 
+/// Keeps damaged catalog models out of the engine, and checks a catalog model
+/// the engine fails to load. Files the user chose have no known checksum, so
+/// they always pass through untouched.
+pub struct CatalogGuard(pub Arc<Downloads>);
+impl crate::runtime::LoadGuard for CatalogGuard {
+    fn refuse(&self, files: &ModelFiles) -> Option<String> {
+        [&files.model, &files.tokenizer]
+            .into_iter()
+            .filter_map(|path| self.0.owner(path))
+            .find_map(|(model, file)| {
+                let bad = self.0.damaged_files(model);
+                if bad.contains(&file) {
+                    Some(format!(
+                        "{} Open Settings and choose Download again.",
+                        Downloads::damage_message(model, &bad)
+                    ))
+                } else if !self.0.file_done(model, file) {
+                    Some(format!(
+                        "{} isn't fully downloaded. Finish the download in Settings.",
+                        model.name
+                    ))
+                } else {
+                    None
+                }
+            })
+    }
+    fn load_failed(&self, files: &ModelFiles) -> Option<String> {
+        let mut started = false;
+        for path in [&files.model, &files.tokenizer] {
+            let Some((model, _)) = self.0.owner(path) else {
+                continue;
+            };
+            let known_good = self.0.intact.lock().unwrap().contains(&model.id);
+            started |= !known_good && self.0.check(&model.id).is_ok();
+        }
+        started.then(|| {
+            "Flare is checking the model's files for damage. Open Settings to see the result."
+                .into()
+        })
+    }
+}
+
 enum Attempt {
     Retry(String),
     Stop(Stop),
@@ -860,6 +1136,11 @@ fn parse_content_range(value: &str) -> Option<(u64, u64)> {
 }
 
 pub fn sha256_file(path: &Path) -> std::io::Result<String> {
+    Ok(hash_file(path, |_| true)?.expect("never stopped"))
+}
+/// SHA-256 of a file. `step` gets the size of each chunk read and returns
+/// whether to go on; `None` means it stopped.
+fn hash_file(path: &Path, mut step: impl FnMut(u64) -> bool) -> std::io::Result<Option<String>> {
     let mut file = std::fs::File::open(path)?;
     let mut hasher = Sha256::new();
     let mut buffer = vec![0; 1 << 20];
@@ -869,12 +1150,12 @@ pub fn sha256_file(path: &Path) -> std::io::Result<String> {
             break;
         }
         hasher.update(&buffer[..n]);
+        if !step(n as u64) {
+            return Ok(None);
+        }
     }
-    Ok(hasher
-        .finalize()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect())
+    let digest = hasher.finalize();
+    Ok(Some(digest.iter().map(|b| format!("{b:02x}")).collect()))
 }
 
 /// Throttles progress events and smooths the speed readout.

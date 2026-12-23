@@ -96,7 +96,8 @@ export default function Onboarding({
     setAttempt((n) => n + 1);
     if (entryStatus(entry) === "installed") return;
     try {
-      await modelStore?.download(entry.id);
+      if (entryStatus(entry) === "damaged") await modelStore?.repair(entry.id);
+      else await modelStore?.download(entry.id);
     } catch (e) {
       setError(String(e));
     }
@@ -208,7 +209,9 @@ export default function Onboarding({
                       ? `Use ${chosen.name}`
                       : status === "paused" || status === "failed"
                         ? "Resume download"
-                        : `Download ${formatBytes(modelBytes(chosen))}`}
+                        : status === "damaged"
+                          ? `Download ${chosen.name} again`
+                          : `Download ${formatBytes(modelBytes(chosen))}`}
                   </button>
                 ) : null
               }
@@ -457,24 +460,29 @@ function DownloadScreen({
   };
   const value = fraction(progress);
   const percent = Math.floor(value * 100);
-  const failed = status === "failed" || (!!error && !loading);
+  const damaged = status === "damaged";
+  const failed = status === "failed" || damaged || (!!error && !loading);
   const title = loading
     ? "Loading the model…"
     : status === "verifying"
       ? "Checking the download…"
       : status === "installed"
         ? "Downloaded"
-        : failed
-          ? "The download stopped"
-          : status === "paused"
-            ? "Download paused"
-            : `Downloading ${entry.name}`;
+        : damaged
+          ? "This model is damaged"
+          : failed
+            ? "The download stopped"
+            : status === "paused"
+              ? "Download paused"
+              : `Downloading ${entry.name}`;
   const detail = loading
     ? "Getting it ready to chat. This takes a few seconds."
     : status === "verifying"
       ? "Making sure every byte matches the published model."
       : failed
-        ? ((error || entry.download?.message) ?? "Something went wrong.")
+        ? (entry.damaged?.message ??
+          (error || entry.download?.message) ??
+          "Something went wrong.")
         : status === "paused"
           ? (entry.download?.message ??
             "Resume whenever you are ready. Nothing is lost.")
@@ -531,7 +539,7 @@ function DownloadScreen({
           <>
             <button className="onboarding-primary" onClick={onRetry}>
               {failed ? <RotateCw size={17} /> : <Play size={17} />}
-              {failed ? "Try again" : "Resume"}
+              {damaged ? "Download again" : failed ? "Try again" : "Resume"}
             </button>
             <button className="onboarding-text" onClick={onCancel}>
               Cancel download

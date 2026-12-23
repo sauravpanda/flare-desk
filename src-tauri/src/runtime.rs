@@ -12,7 +12,7 @@ use std::{
     pin::Pin,
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
     },
 };
 use tokio::sync::mpsc::Sender;
@@ -434,6 +434,14 @@ struct Loaded {
     engine: NativeEngine,
 }
 
+/// Lets the model store veto a load and react to a failed one.
+pub trait LoadGuard: Send + Sync {
+    /// Why these files must not be used, if they must not.
+    fn refuse(&self, files: &ModelFiles) -> Option<String>;
+    /// The engine rejected these files. Returns a note to add to the error.
+    fn load_failed(&self, files: &ModelFiles) -> Option<String>;
+}
+
 /// In-process flarellm inference: no server, no network. One engine stays
 /// loaded behind a mutex and is reused across requests; `NativeEngine::generate`
 /// resets it after every request while keeping the weights.
@@ -443,6 +451,7 @@ pub struct FlareNative {
     slot: Arc<Mutex<Option<Loaded>>>,
     options: LoadOptions,
     loads: Arc<AtomicUsize>,
+    guard: Arc<OnceLock<Arc<dyn LoadGuard>>>,
 }
 impl FlareNative {
     pub fn new(threads: Option<NonZeroUsize>) -> Self {
@@ -453,7 +462,28 @@ impl FlareNative {
                 threads,
             },
             loads: Arc::new(AtomicUsize::new(0)),
+            guard: Arc::new(OnceLock::new()),
         }
+    }
+    /// Set once at startup; clones share it.
+    pub fn set_guard(&self, guard: Arc<dyn LoadGuard>) {
+        let _ = self.guard.set(guard);
+    }
+    /// Loads (or keeps) `files`, unless the guard says they are unusable.
+    fn load(&self, slot: &mut Option<Loaded>, files: &ModelFiles) -> Result<(), String> {
+        let guard = self.guard.get();
+        if let Some(reason) = guard.and_then(|g| g.refuse(files)) {
+            if slot.as_ref().is_some_and(|loaded| &loaded.files == files) {
+                *slot = None;
+            }
+            return Err(reason);
+        }
+        ensure_loaded(slot, files, self.options, &self.loads).map_err(|error| {
+            match guard.and_then(|g| g.load_failed(files)) {
+                Some(note) => format!("{error} {note}"),
+                None => error,
+            }
+        })
     }
     /// Phones share a few performance cores with the UI; desktops keep
     /// flarellm's default pool.
@@ -473,16 +503,16 @@ impl FlareNative {
     /// Load (or keep) `files` so Settings can validate a choice and the first
     /// message starts fast. Runs on a blocking thread.
     pub async fn prepare(&self, files: ModelFiles) -> Result<ModelInfo, String> {
-        let (slot, options, loads) = (self.slot.clone(), self.options, self.loads.clone());
+        let this = self.clone();
         tokio::task::spawn_blocking(move || {
-            let mut slot = slot.lock().unwrap_or_else(|e| e.into_inner());
-            ensure_loaded(&mut slot, &files, options, &loads)?;
+            let mut slot = this.slot.lock().unwrap_or_else(|e| e.into_inner());
+            this.load(&mut slot, &files)?;
             let bytes = std::fs::metadata(&files.model).map_or(0, |m| m.len());
             Ok(ModelInfo {
                 name: model_name(&files.model),
                 bytes,
                 context_tokens: NATIVE_CONTEXT as u32,
-                threads: options.threads.map(NonZeroUsize::get),
+                threads: this.options.threads.map(NonZeroUsize::get),
             })
         })
         .await
@@ -511,7 +541,7 @@ impl FlareNative {
         cancel: Arc<AtomicBool>,
     ) -> Result<(), String> {
         let mut slot = self.slot.lock().unwrap_or_else(|e| e.into_inner());
-        ensure_loaded(&mut slot, &files, self.options, &self.loads)?;
+        self.load(&mut slot, &files)?;
         let mut parser = ToolCallParser::default();
         let result = (|| {
             let engine = &mut slot.as_mut().expect("loaded above").engine;
