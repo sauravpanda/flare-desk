@@ -311,7 +311,7 @@ fn damaged_and_newer_files_are_refused_before_anything_is_written() {
 }
 
 #[test]
-fn a_garbled_tool_call_does_not_block_a_backup() {
+fn a_garbled_tool_call_survives_export_and_import() {
     let (from, to) = (Dir::new(), Dir::new());
     let mut store = from.store();
     let mut c = conversation("Tools");
@@ -326,7 +326,10 @@ fn a_garbled_tool_call_does_not_block_a_backup() {
     let mut t = task(&c, Status::Completed);
     store.save(&mut t, Some(&c), "submitted").unwrap();
     let file = parse_value(&raw(&export(&store).unwrap())).unwrap();
-    assert_eq!(import(&mut to.store(), file).unwrap().added, 1);
+    let mut target = to.store();
+    assert_eq!(import(&mut target, file).unwrap().added, 1);
+    let restored = &target.snapshot().unwrap().conversations[0];
+    assert_eq!(restored.messages[1].tool_calls, Some(vec![call]));
 }
 
 /// A crafted file that names this device's live grant and claims an approved

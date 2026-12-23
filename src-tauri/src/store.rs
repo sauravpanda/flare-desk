@@ -420,6 +420,11 @@ impl Store {
         tx.commit().map_err(err)
     }
 }
+/// A call the runtime couldn't read, saved as the text the model wrote. It has
+/// no tool name, so it can't match a tool and is always rejected.
+fn garbled(call: &ToolCall) -> bool {
+    call.name.is_empty() && call.arguments.is_string()
+}
 pub fn validate_conversation(c: &Conversation) -> Result<(), String> {
     let mut ids = std::collections::HashSet::new();
     let mut open_calls: Vec<String> = Vec::new();
@@ -437,9 +442,9 @@ pub fn validate_conversation(c: &Conversation) -> Result<(), String> {
                         .collect();
                     m.tool_call_id.is_none()
                         && m.tool_calls.as_ref().is_none_or(|calls| {
-                            calls
-                                .iter()
-                                .all(|t| !t.id.is_empty() && t.arguments.is_object())
+                            calls.iter().all(|t| {
+                                !t.id.is_empty() && (t.arguments.is_object() || garbled(t))
+                            })
                         })
                 }
                 "tool" => {
