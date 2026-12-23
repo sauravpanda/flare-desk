@@ -79,9 +79,11 @@ fn registry_splits_reads_from_writes() {
         assert!(spec.parameters["type"] == "object", "{}", spec.name);
         assert!(spec.name.starts_with("phone_"));
     }
-    // The prompt builder from the folder tools renders these too.
-    let prompt = crate::tools::prompt(&specs, "phone");
+    // The shared prompt builder renders these with the phone's own introduction.
+    let prompt = super::prompt(&specs);
     assert!(prompt.contains("phone_read_screen") && prompt.contains("<tool_call>"));
+    assert!(prompt.contains("Android phone") && !prompt.contains("shared folder"));
+    assert!(prompt.contains("{\"name\": \"phone_read_screen\", \"arguments\": {}}"));
     // Optional arguments are listed too, so the model knows they exist.
     assert!(
         prompt.contains("- phone_type(text, append?, node?):"),

@@ -105,6 +105,8 @@ export type Capabilities = {
   cancellation: "confirmed" | "client-disconnect-only";
   contextTokens: number | null;
   tools: boolean;
+  /** Why `tools` is false because of the selected model (its context is too small). */
+  toolsNote?: string | null;
 };
 export type RuntimeEvent =
   { type: "text"; text: string } | { type: "tool-request"; request: unknown };
@@ -119,6 +121,8 @@ export interface Runtime {
 export interface DeskHost {
   initialize(): Promise<Snapshot>;
   snapshot(): Promise<Snapshot>;
+  /** What the runtime selected by the saved settings can do. */
+  capabilities(): Promise<Capabilities>;
   submit(input: Submit): Promise<Task>;
   cancel(taskId: string): Promise<void>;
   saveSettings(settings: Settings): Promise<void>;

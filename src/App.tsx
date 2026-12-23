@@ -31,7 +31,7 @@ import {
 import { getModels, normalizeEndpoint } from "./api";
 import { desk, desktopTools, historyFiles, nativeModels } from "./host/client";
 import NativeModelFields, { fileName, type ModelState } from "./NativeModel";
-import { isActive, isWaiting } from "./host/contract";
+import { isActive, isWaiting, type Capabilities } from "./host/contract";
 import { ApprovalCard } from "./ToolActivity";
 import { defaults } from "./types";
 import type { Conversation, Message, Settings, PageContext } from "./types";
@@ -100,6 +100,28 @@ export default function App() {
   );
   useTheme(previewAppearance ?? parseAppearance(settings.appearance));
   const [context, setContext] = useState<PageContext | null>(null);
+  // Whether the selected model's context has room for the folder tools; the
+  // host decides and explains, the composer shows it.
+  const [capabilities, setCapabilities] = useState<Capabilities | null>(null);
+  useEffect(() => {
+    if (!desktopTools) return;
+    let live = true;
+    desk
+      .capabilities()
+      .then((c) => live && setCapabilities(c))
+      .catch(() => live && setCapabilities(null));
+    return () => {
+      live = false;
+    };
+  }, [
+    settings.runtime,
+    settings.modelPath,
+    settings.tokenizerPath,
+    settings.endpoint,
+    settings.systemPrompt,
+  ]);
+  const toolsNote =
+    capabilities && !capabilities.tools ? capabilities.toolsNote : null;
   const [historyOpen, setHistoryOpen] = useState(false);
   const isPhone = useMediaQuery(phoneQuery) && !isExtension;
   // The side panel and phones share the header nav; only phones get a modal drawer.
@@ -282,7 +304,9 @@ export default function App() {
         conversation: next,
         settings,
         retryOf: retry ? (activeTask?.id ?? null) : null,
-        grantId: grant?.id ?? null,
+        // A shared folder stays shared, but the tools are only offered to a
+        // model whose context has room for them.
+        grantId: toolsNote ? null : (grant?.id ?? null),
       });
       setActiveId(id);
       setContext(null);
@@ -667,9 +691,11 @@ export default function App() {
                   ? activeTask?.toolCallsUsed
                     ? "Working in your folder"
                     : "Generating on your device"
-                  : grant
-                    ? "Reads run in the folder; notes wait for approval"
-                    : "Shift + Enter for a new line"}
+                  : toolsNote
+                    ? toolsNote
+                    : grant
+                      ? "Reads run in the folder; notes wait for approval"
+                      : "Shift + Enter for a new line"}
               </span>
               {runningTask ? (
                 <button

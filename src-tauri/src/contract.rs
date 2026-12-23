@@ -90,6 +90,11 @@ pub struct Message {
     /// Tool results only: the call was rejected or failed; `content` says why.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_error: bool,
+    /// Tool results only: the files this result really read or matched
+    /// (a `read_file` path, a search's matching paths); a listing or an empty
+    /// search has none. Recorded by the host, never taken from the text.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<String>,
 }
 impl Message {
     pub fn new(role: &str, content: String) -> Self {
@@ -100,6 +105,7 @@ impl Message {
             interrupted: false,
             context: None,
             tool_calls: None,
+            sources: Vec::new(),
             tool_call_id: None,
             name: None,
             is_error: false,
@@ -344,6 +350,11 @@ pub struct Capabilities {
     pub cancellation: String,
     pub context_tokens: Option<u32>,
     pub tools: bool,
+    /// Why `tools` is false for a runtime that has them, when the reason is
+    /// the selected model (its context is too small for the instructions, one
+    /// result and a reply). Shown in the interface.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tools_note: Option<String>,
 }
 #[derive(Clone, Debug)]
 pub enum GenerationEvent {

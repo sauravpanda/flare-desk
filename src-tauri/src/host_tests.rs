@@ -895,7 +895,7 @@ async fn write_note_waits_for_approval_and_an_approval_applies_exactly_once() {
     assert!(decided.decided_at.is_some());
     let results = tool_messages(&host, &request.conversation.id);
     assert_eq!(results.len(), 2);
-    assert!(!results[1].is_error && results[1].content.contains("\"written\": true"));
+    assert!(!results[1].is_error && results[1].content == "Wrote summary.md (17 bytes).");
     // A settled task takes no further decisions.
     assert!(host
         .approve(&approval.id)
@@ -960,7 +960,7 @@ async fn denied_stopped_and_revoked_actions_never_write() {
     let db = Database::new();
     let propose = || {
         vec![
-            call("c0", "list_files", json!({"path": "."})),
+            call("c0", "read_file", json!({"path": "notes.md"})),
             call(
                 "c1",
                 "write_note",
@@ -1032,7 +1032,7 @@ async fn a_crash_between_approval_and_outcome_is_quarantined_not_replayed() {
     let shared = Shared::new();
     let db = Database::new();
     let runtime = ScriptedRuntime::new(vec![vec![
-        call("c0", "list_files", json!({"path": "."})),
+        call("c0", "read_file", json!({"path": "notes.md"})),
         call(
             "c1",
             "write_note",
@@ -1396,8 +1396,8 @@ async fn paths_prefixed_with_the_folder_name_resolve_inside_it() {
     settled(&host, &task.id).await;
     let results = tool_messages(&host, &request.conversation.id);
     assert!(!results[0].is_error && results[0].content.contains("hello from the folder"));
-    assert!(results[0].content.contains("\"path\": \"notes.md\""));
-    assert!(!results[1].is_error && results[1].content.contains("\"path\": \".\""));
+    assert!(results[0].content.starts_with("notes.md (37 bytes):\n"));
+    assert!(!results[1].is_error && results[1].content.starts_with(".: "));
     // The approval names the file as it will be written, inside the folder.
     let approval = host.snapshot().unwrap().approvals[0].clone();
     assert_eq!(approval.target, "summary.md");
@@ -1531,4 +1531,61 @@ fn narration_detection_is_narrow() {
     }
     let long = format!("Let me read the file. {}", "x".repeat(400));
     assert!(!narrates_call(&long));
+}
+
+/// A listing or an empty search is not a read: a note after only those is
+/// refused and then marked, from the recorded sources, never from the text.
+#[tokio::test]
+async fn only_a_result_with_sources_counts_as_having_read() {
+    let shared = Shared::new();
+    let note = || {
+        call(
+            "w",
+            "write_note",
+            json!({"path": "out.md", "content": "Something."}),
+        )
+    };
+    let run = |first: GenerationEvent| {
+        let db = Database::new();
+        let runtime = ScriptedRuntime::new(vec![
+            vec![first],
+            vec![note()],
+            vec![note()],
+            vec![text("Done.")],
+        ]);
+        let host = Host::new(db.open(), runtime).unwrap();
+        let grant = host.grant_folder(&shared.root()).unwrap();
+        let request = with_tools(&grant);
+        (db, host, request)
+    };
+    for (first, reads) in [
+        (call("c1", "list_files", json!({"path": "."})), false),
+        (
+            call("c1", "search_files", json!({"query": "zzz", "path": "."})),
+            false,
+        ),
+        (
+            call("c1", "search_files", json!({"query": "hello", "path": "."})),
+            true,
+        ),
+        (call("c1", "read_file", json!({"path": "notes.md"})), true),
+    ] {
+        let (_db, host, request) = run(first);
+        let task = host.submit(request.clone()).unwrap();
+        let waiting = settled(&host, &task.id).await;
+        assert_eq!(
+            waiting.state,
+            Status::WaitingForApproval,
+            "{:?}",
+            waiting.error
+        );
+        let results = tool_messages(&host, &request.conversation.id);
+        assert_eq!(!results[0].sources.is_empty(), reads, "{:?}", results[0]);
+        if reads {
+            assert_eq!(results[0].sources, vec!["notes.md"]);
+        }
+        assert_eq!(waiting.note_refused, !reads);
+        let approval = host.snapshot().unwrap().approvals.pop().unwrap();
+        assert_eq!(approval.without_reading, !reads);
+    }
 }

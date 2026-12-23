@@ -69,6 +69,8 @@ fn with_context(m: Message) -> String {
 pub struct Turn {
     pub role: &'static str,
     pub content: String,
+    /// A message the user wrote: not a tool result, not a note from the host.
+    pub from_user: bool,
 }
 pub fn render(
     settings: &Settings,
@@ -83,6 +85,7 @@ pub fn render(
     let mut turns = vec![Turn {
         role: "system",
         content: system,
+        from_user: false,
     }];
     for m in messages {
         match m.role.as_str() {
@@ -90,10 +93,24 @@ pub fn render(
                 // The tool result is data: it is wrapped as a tool_response
                 // user turn, never as an assistant or system turn.
                 role: "user",
+                // Plain text, not JSON-in-JSON: the escaping doubled the
+                // token cost of every result.
+                // Markers inside the result (file content, a file name in an
+                // error) are neutralized so nothing in it can end the result
+                // or the turn; the transcript keeps the text as it was.
                 content: format!(
                     "<tool_response>\n{}\n</tool_response>",
-                    json!({"name": m.name, "error": m.is_error, "result": m.content})
+                    crate::tools::neutralize(&if m.is_error {
+                        format!(
+                            "{} failed: {}",
+                            m.name.as_deref().unwrap_or("tool"),
+                            m.content
+                        )
+                    } else {
+                        m.content.clone()
+                    })
                 ),
+                from_user: false,
             }),
             "assistant" => {
                 let mut content = m.content.clone();
@@ -110,14 +127,17 @@ pub fn render(
                     turns.push(Turn {
                         role: "assistant",
                         content,
+                        from_user: false,
                     });
                 }
             }
             _ => {
                 if !m.content.is_empty() {
+                    let from_user = !m.is_host_note();
                     turns.push(Turn {
                         role: "user",
                         content: with_context(m),
+                        from_user,
                     });
                 }
             }
@@ -136,8 +156,22 @@ const MAX_TOOL_CALL_BYTES: usize = 64 * 1024;
 pub struct ToolCallParser {
     buffer: String,
     in_call: bool,
+    /// Text has been emitted, so what follows can no longer be a bare call.
+    emitted: bool,
+    /// The tools offered for this request. A reply that is exactly one
+    /// `{"name", "arguments"}` object naming one of them, with no tags, is
+    /// taken as that call; with no tools offered, such text stays text.
+    offered: Vec<String>,
 }
 impl ToolCallParser {
+    pub fn for_tools(tools: Option<&ToolContext>) -> Self {
+        Self {
+            offered: tools
+                .map(|t| t.tools.iter().map(|spec| spec.name.clone()).collect())
+                .unwrap_or_default(),
+            ..Self::default()
+        }
+    }
     pub fn feed(&mut self, chunk: &str) -> Vec<GenerationEvent> {
         self.buffer.push_str(chunk);
         let mut out = Vec::new();
@@ -167,11 +201,18 @@ impl ToolCallParser {
                 self.buffer = self.buffer[start + TOOL_CALL_OPEN.len()..].to_string();
                 self.in_call = true;
             } else {
+                // A reply that is nothing but a JSON object may be a call the
+                // model forgot to wrap (small models do); it is held back
+                // until the end, where it is a call only if well formed.
+                if self.may_be_bare_call() {
+                    break;
+                }
                 let keep = partial_suffix(&self.buffer, TOOL_CALL_OPEN);
                 let emit = self.buffer.len() - keep;
                 if emit > 0 {
                     out.push(GenerationEvent::Text(self.buffer[..emit].to_string()));
                     self.buffer = self.buffer[emit..].to_string();
+                    self.emitted = true;
                 }
                 break;
             }
@@ -185,10 +226,33 @@ impl ToolCallParser {
             vec![GenerationEvent::ToolRequest(parse_call(&rest))]
         } else if rest.is_empty() {
             vec![]
+        } else if !self.emitted && bare_call(&rest, &self.offered) {
+            vec![GenerationEvent::ToolRequest(parse_call(&rest))]
         } else {
             vec![GenerationEvent::Text(rest)]
         }
     }
+    fn may_be_bare_call(&self) -> bool {
+        !self.offered.is_empty()
+            && !self.emitted
+            && !self.in_call
+            && self.buffer.len() <= MAX_TOOL_CALL_BYTES
+            && self.buffer.trim_start().starts_with('{')
+    }
+}
+/// Exactly one object with the keys `name` and `arguments` and nothing else,
+/// `name` an offered tool and `arguments` an object. JSON inside prose, a
+/// list, a code fence or a quoted file is none of that.
+fn bare_call(text: &str, offered: &[String]) -> bool {
+    let Ok(Value::Object(object)) = serde_json::from_str::<Value>(text.trim()) else {
+        return false;
+    };
+    object.len() == 2
+        && object
+            .get("name")
+            .and_then(Value::as_str)
+            .is_some_and(|name| offered.iter().any(|t| t == name))
+        && object.get("arguments").is_some_and(Value::is_object)
 }
 /// Length of the longest proper prefix of `tag` that `text` ends with.
 fn partial_suffix(text: &str, tag: &str) -> usize {
@@ -283,6 +347,7 @@ impl Runtime for FlareHttp {
             context_tokens: None,
             // Prompt-described tools; calls are parsed from text or tool_calls deltas.
             tools: true,
+            tools_note: None,
         }
     }
     fn generate(
@@ -297,7 +362,7 @@ impl Runtime for FlareHttp {
                 .into_iter()
                 .map(|turn| json!({"role": turn.role, "content": turn.content}))
                 .collect();
-            let mut parser = ToolCallParser::default();
+            let mut parser = ToolCallParser::for_tools(tools.as_ref());
             let mut fragments = FragmentCalls::default();
             let finish = |parser: &mut ToolCallParser, fragments: FragmentCalls| {
                 let mut batch = parser.finish();
@@ -399,7 +464,7 @@ impl Runtime for Runtimes {
         self.capabilities_for(&crate::store::defaults())
     }
     fn capabilities_for(&self, settings: &Settings) -> Capabilities {
-        self.pick(settings).capabilities()
+        self.pick(settings).capabilities_for(settings)
     }
     fn generate(
         &self,
@@ -417,7 +482,7 @@ impl Runtime for Runtimes {
 pub const NATIVE_CONTEXT: usize = flare_native::MAX_CONTEXT;
 /// Reply lengths to try, longest first, when a conversation is long enough that
 /// prompt plus reply would overflow the context.
-const NATIVE_REPLY_TOKENS: [usize; 3] = [256, 128, 64];
+pub(crate) const NATIVE_REPLY_TOKENS: [usize; 3] = [256, 128, 64];
 pub const NATIVE_LIMITS: &str = "On-device models are a preview: Flare runs dense Qwen3 models up to 1.7B parameters with Q8_0, Q4_K_M, Q4_0 or F32 weights, plus their tokenizer.json, with a 512-token context.";
 
 /// A GGUF model and its tokenizer, as chosen in Settings.
@@ -559,24 +624,27 @@ impl FlareNative {
     fn run(
         &self,
         files: ModelFiles,
-        messages: Vec<ChatMessage>,
+        messages: NativePrompt,
+        tools: Option<ToolContext>,
         events: Sender<GenerationEvent>,
         cancel: Arc<AtomicBool>,
     ) -> Result<(), String> {
         let mut slot = self.slot.lock().unwrap_or_else(|e| e.into_inner());
         self.load(&mut slot, &files)?;
-        let mut parser = ToolCallParser::default();
+        let mut parser = ToolCallParser::for_tools(tools.as_ref());
         let result = (|| {
             let engine = &mut slot.as_mut().expect("loaded above").engine;
             let request = fit_request(engine, messages)?;
-            engine.generate(request, &cancel, |chunk| {
-                for event in parser.feed(chunk) {
-                    if events.blocking_send(event).is_err() {
-                        return ControlFlow::Break(());
+            engine
+                .generate(request, &cancel, |chunk| {
+                    for event in parser.feed(chunk) {
+                        if events.blocking_send(event).is_err() {
+                            return ControlFlow::Break(());
+                        }
                     }
-                }
-                ControlFlow::Continue(())
-            })
+                    ControlFlow::Continue(())
+                })
+                .map_err(FitError::Engine)
         })();
         match result {
             Ok(completion) if completion.reason == FinishReason::Cancelled => {
@@ -590,7 +658,8 @@ impl FlareNative {
                 }
                 Ok(())
             }
-            Err(error) => {
+            Err(FitError::Overflow(what)) => Err(what.describe()),
+            Err(FitError::Engine(error)) => {
                 let (message, reload) = describe(&error);
                 if reload {
                     // A panicked engine is poisoned for good; the next request loads a fresh one.
@@ -598,6 +667,55 @@ impl FlareNative {
                 }
                 Err(message)
             }
+        }
+    }
+}
+
+/// The prompt for the in-process engine: its turns, and which of them is
+/// the user's current question (the last turn the user wrote, host notes
+/// and tool results aside), so fitting never drops it.
+#[derive(Clone, Debug)]
+pub(crate) struct NativePrompt {
+    pub messages: Vec<ChatMessage>,
+    pub question: Option<usize>,
+}
+impl NativePrompt {
+    #[cfg(test)]
+    pub fn new(messages: Vec<ChatMessage>) -> Self {
+        let question = messages.iter().rposition(|m| {
+            m.role == Role::User
+                && !m.content.starts_with("<tool_response>")
+                && m.content != crate::host::NUDGE
+        });
+        Self { messages, question }
+    }
+}
+#[derive(Debug)]
+pub(crate) enum FitError {
+    Engine(EngineError),
+    Overflow(Overflow),
+}
+impl From<EngineError> for FitError {
+    fn from(error: EngineError) -> Self {
+        FitError::Engine(error)
+    }
+}
+/// What did not fit the context, when nothing could be dropped to make room.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Overflow {
+    /// The user's current message alone, with the shortest reply.
+    Question,
+    /// The latest tool result, beside the user's message.
+    ToolResult,
+    /// The latest assistant turn or host note, beside the user's message.
+    Exchange,
+}
+impl Overflow {
+    pub fn describe(self) -> String {
+        match self {
+            Overflow::Question => format!("Your message is too long for the on-device model's {NATIVE_CONTEXT}-token context. Shorten it or start a new conversation."),
+            Overflow::ToolResult => format!("The last tool result does not fit the on-device model's {NATIVE_CONTEXT}-token context beside your message, even on its own with the shortest reply. Ask about a smaller file or a narrower search, or start a new conversation."),
+            Overflow::Exchange => format!("The conversation does not fit the on-device model's {NATIVE_CONTEXT}-token context, even with the earlier turns left out. Ask a shorter question or start a new conversation."),
         }
     }
 }
@@ -623,31 +741,76 @@ fn ensure_loaded(
     Ok(())
 }
 
-/// The engine never truncates input, so drop the oldest turns (keeping the
-/// system prompt and the latest message) and then shorten the reply until the
-/// request fits the context. `begin` only tokenizes; `reset` undoes it.
+/// Fits the prompt into the context. Older history goes first, longest reply
+/// first, down to the most recent earlier exchange; that exchange is kept
+/// through every shorter reply before it goes, so a chat remembers at least
+/// its last turn. The question itself is never dropped: after it, the reply
+/// is shortened, and only then are the oldest exchanges after the question
+/// dropped, so the latest tool result stays as long as anything does.
 fn fit_request(
     engine: &mut NativeEngine,
-    messages: Vec<ChatMessage>,
-) -> Result<GenerationRequest, EngineError> {
+    prompt: NativePrompt,
+) -> Result<GenerationRequest, FitError> {
+    let NativePrompt { messages, question } = prompt;
+    let systems = messages.iter().filter(|m| m.role == Role::System).count();
     let (system, turns): (Vec<_>, Vec<_>) =
         messages.into_iter().partition(|m| m.role == Role::System);
-    for max_tokens in NATIVE_REPLY_TOKENS {
-        for start in 0..turns.len() {
-            let mut input = system.clone();
-            input.extend_from_slice(&turns[start..]);
-            let request = GenerationRequest::messages(input, max_tokens);
-            match engine.begin(request.clone()) {
-                Ok(_) => {
-                    engine.reset()?;
+    // The question's index among the non-system turns; with no question
+    // (no user turn at all), the first turn stands in.
+    let question = question
+        .map(|i| i.saturating_sub(systems))
+        .unwrap_or(0)
+        .min(turns.len().saturating_sub(1));
+    let mut fits = |input: Vec<ChatMessage>, max_tokens: usize| {
+        let request = GenerationRequest::messages(input, max_tokens);
+        match engine.begin(request.clone()) {
+            Ok(_) => {
+                engine.reset()?;
+                Ok(Some(request))
+            }
+            Err(EngineError::ContextOverflow) => Ok(None),
+            Err(error) => Err(error),
+        }
+    };
+    // The most recent earlier exchange: the two turns before the question.
+    let recent = question.saturating_sub(2);
+    let ranges = [(0, recent), (recent + 1, question)];
+    for (first, last) in ranges {
+        for max_tokens in NATIVE_REPLY_TOKENS {
+            for start in first..=last {
+                let mut input = system.clone();
+                input.extend_from_slice(&turns[start..]);
+                if let Some(request) = fits(input, max_tokens)? {
                     return Ok(request);
                 }
-                Err(EngineError::ContextOverflow) => continue,
-                Err(error) => return Err(error),
             }
         }
     }
-    Err(EngineError::ContextOverflow)
+    // The question and everything after it do not fit even with the shortest
+    // reply: keep the question and the newest turns after it, dropping the
+    // oldest exchange only once no reply length fits with it.
+    for keep_from in question + 2..turns.len() {
+        for max_tokens in NATIVE_REPLY_TOKENS {
+            let mut input = system.clone();
+            input.push(turns[question].clone());
+            input.extend_from_slice(&turns[keep_from..]);
+            if let Some(request) = fits(input, max_tokens)? {
+                return Ok(request);
+            }
+        }
+    }
+    // Nothing fit. Say what it was: the question alone, or the newest turn
+    // after it, which had its own try with the shortest reply.
+    let latest = turns.last().filter(|_| turns.len() > question + 1);
+    let mut alone = system.clone();
+    alone.extend(turns.get(question).cloned());
+    let question_fits =
+        turns.is_empty() || fits(alone, *NATIVE_REPLY_TOKENS.last().unwrap())?.is_some();
+    Err(FitError::Overflow(match latest {
+        _ if !question_fits => Overflow::Question,
+        Some(turn) if turn.content.starts_with("<tool_response>") => Overflow::ToolResult,
+        _ => Overflow::Exchange,
+    }))
 }
 
 /// A message for the user, and whether the engine must be reloaded.
@@ -659,7 +822,7 @@ pub fn describe(error: &EngineError) -> (String, bool) {
         EngineError::Model(detail) => format!("Flare can't read this model file ({detail}). Choose a GGUF model in Settings."),
         EngineError::Tokenizer(detail) => format!("Flare can't use this tokenizer ({detail}). Choose the model's tokenizer.json in Settings."),
         EngineError::TokenizerVocabMismatch => "This tokenizer doesn't belong to the chosen model. Choose the model's own tokenizer.json in Settings.".into(),
-        EngineError::ContextOverflow => format!("Your message is too long for the on-device model's {NATIVE_CONTEXT}-token context. Shorten it or start a new conversation."),
+        EngineError::ContextOverflow => Overflow::Question.describe(),
         EngineError::TokenOutOfVocabulary => "Your message contains text the model's tokenizer can't represent.".into(),
         EngineError::Panicked | EngineError::Poisoned => "The on-device model stopped unexpectedly. It will reload for your next message.".into(),
         other => format!("On-device generation failed: {other}."),
@@ -676,13 +839,16 @@ fn model_name(path: &Path) -> String {
         .unwrap_or_else(|| "on-device model".into())
 }
 
-/// Same prompt as the HTTP adapter, in the engine's message type.
-fn chat_messages(
+/// Same prompt as the HTTP adapter, in the engine's message type, with the
+/// user's current question marked from the messages themselves.
+pub(crate) fn chat_messages(
     settings: &Settings,
     messages: Vec<Message>,
     tools: Option<&ToolContext>,
-) -> Vec<ChatMessage> {
-    render(settings, messages, tools)
+) -> NativePrompt {
+    let turns = render(settings, messages, tools);
+    let question = turns.iter().rposition(|t| t.from_user);
+    let messages = turns
         .into_iter()
         .map(|turn| ChatMessage {
             role: match turn.role {
@@ -692,7 +858,8 @@ fn chat_messages(
             },
             content: turn.content,
         })
-        .collect()
+        .collect();
+    NativePrompt { messages, question }
 }
 
 /// Sets the engine's cancellation flag when the host drops the generation
@@ -715,7 +882,19 @@ impl Runtime for FlareNative {
             context_tokens: Some(NATIVE_CONTEXT as u32),
             // Prompt-described tools, parsed from the Qwen3 <tool_call> format.
             tools: true,
+            tools_note: None,
         }
+    }
+    /// The tools are offered only when their instructions, one result and a
+    /// short reply fit the engine's context; otherwise the reason is reported.
+    fn capabilities_for(&self, settings: &Settings) -> Capabilities {
+        let mut capabilities = self.capabilities();
+        if let Some(note) = crate::tools::context_shortfall(NATIVE_CONTEXT, &settings.system_prompt)
+        {
+            capabilities.tools = false;
+            capabilities.tools_note = Some(note);
+        }
+        capabilities
     }
     fn generate(
         &self,
@@ -730,7 +909,7 @@ impl Runtime for FlareNative {
             let messages = chat_messages(&settings, messages, tools.as_ref());
             let cancel = Arc::new(AtomicBool::new(false));
             let _guard = CancelOnDrop(cancel.clone());
-            tokio::task::spawn_blocking(move || this.run(files, messages, events, cancel))
+            tokio::task::spawn_blocking(move || this.run(files, messages, tools, events, cancel))
                 .await
                 .map_err(|_| "The on-device model stopped unexpectedly.".to_string())?
         })
@@ -760,6 +939,7 @@ impl Runtime for FakeRuntime {
             .into(),
             context_tokens: Some(4096),
             tools: true,
+            tools_note: None,
         }
     }
     fn generate(
@@ -809,6 +989,7 @@ impl Runtime for ScriptedRuntime {
             cancellation: "confirmed".into(),
             context_tokens: Some(4096),
             tools: true,
+            tools_note: None,
         }
     }
     fn generate(

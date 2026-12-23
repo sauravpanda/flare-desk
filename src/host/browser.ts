@@ -83,6 +83,9 @@ export class BrowserHost implements DeskHost {
       throw new Error(this.fault);
     }
   }
+  async capabilities() {
+    return this.runtime.capabilities;
+  }
   async initialize(): Promise<Snapshot> {
     if (this.data) return this.snapshot();
     const raw = this.storage.getItem(hostKey);

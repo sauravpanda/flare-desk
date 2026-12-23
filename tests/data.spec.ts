@@ -26,6 +26,16 @@ async function openSettings(
         settings,
       };
     if (command === "desk_models") return { models: [], freeBytes: 1 };
+    // Asked on load and whenever the model settings change; not a user action.
+    if (command === "desk_capabilities")
+      return {
+        version: 1,
+        provider: "flare-http",
+        incremental: true,
+        cancellation: "unconfirmed",
+        contextTokens: null,
+        tools: true,
+      };
     if (command.startsWith("plugin:event|") || command === "desk_appearance")
       return;
     calls.push({ command, args });

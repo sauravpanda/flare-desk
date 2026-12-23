@@ -151,8 +151,9 @@ fn a_fitted_prompt_and_its_whole_reply_stay_inside_the_context() {
         let messages = chat_messages(&settings(), vec![user(&"a".repeat(length))], None);
         let request = match fit_request(&mut engine, messages) {
             Ok(request) => request,
-            Err(EngineError::ContextOverflow) => break,
-            Err(error) => panic!("{error}"),
+            Err(FitError::Overflow(Overflow::Question)) => break,
+            Err(FitError::Overflow(what)) => panic!("{what:?} with one message"),
+            Err(FitError::Engine(error)) => panic!("{error}"),
         };
         let prompt = engine.begin(request.clone()).unwrap().prompt_tokens;
         engine.reset().unwrap();
@@ -265,4 +266,214 @@ fn runtime_selection_follows_settings() {
     .unwrap();
     assert_eq!(dark.appearance, Appearance::Dark);
     assert_eq!(serde_json::to_value(dark).unwrap()["appearance"], "dark");
+}
+
+/// The user's question is never dropped to make room: earlier turns go
+/// first, then the reply shrinks, and only then the oldest exchanges after
+/// the question, so the newest tool result survives as long as anything does.
+#[test]
+fn fitting_keeps_the_question_and_the_latest_tool_result() {
+    let options = LoadOptions {
+        context: NATIVE_CONTEXT,
+        threads: NonZeroUsize::new(2),
+    };
+    let mut engine =
+        NativeEngine::load(fixture("tiny.gguf"), fixture("tokenizer.json"), options).unwrap();
+    let turn = |role: Role, content: &str| ChatMessage {
+        role,
+        content: content.into(),
+    };
+    let old_history: Vec<ChatMessage> = (0..6)
+        .flat_map(|i| {
+            [
+                turn(
+                    Role::User,
+                    &format!("earlier question {i} {}", "e".repeat(80)),
+                ),
+                turn(
+                    Role::Assistant,
+                    &format!("earlier answer {i} {}", "a".repeat(80)),
+                ),
+            ]
+        })
+        .collect();
+    let question = "What does inbox.md ask me to do?";
+    let older_result = format!(
+        "<tool_response>\n.: 4 entries {}\n</tool_response>",
+        "n".repeat(60)
+    );
+    let latest_result = format!(
+        "<tool_response>\ninbox.md (196 bytes):\n{}\n</tool_response>",
+        "t".repeat(200)
+    );
+    let mut messages = vec![turn(Role::System, "You are Flare.")];
+    messages.extend(old_history);
+    messages.push(turn(Role::User, question));
+    messages.push(turn(
+        Role::Assistant,
+        "<tool_call>\n{\"name\": \"list_files\"}\n</tool_call>",
+    ));
+    messages.push(turn(Role::User, &older_result));
+    messages.push(turn(Role::User, crate::host::NUDGE));
+    messages.push(turn(
+        Role::Assistant,
+        "<tool_call>\n{\"name\": \"read_file\"}\n</tool_call>",
+    ));
+    messages.push(turn(Role::User, &latest_result));
+    let request = fit_request(&mut engine, NativePrompt::new(messages.clone())).unwrap();
+    let flare_native::Input::Messages(kept) = &request.input else {
+        panic!("messages input");
+    };
+    let contents: Vec<&str> = kept.iter().map(|m| m.content.as_str()).collect();
+    assert_eq!(contents[0], "You are Flare.");
+    assert!(contents.contains(&question), "{contents:?}");
+    assert_eq!(*contents.last().unwrap(), latest_result, "{contents:?}");
+    assert!(!contents
+        .iter()
+        .any(|c: &&str| c.starts_with("earlier question 0")));
+    let prompt = engine.begin(request.clone()).unwrap().prompt_tokens;
+    engine.reset().unwrap();
+    assert!(prompt + request.max_tokens <= NATIVE_CONTEXT);
+    // Even with everything after the question dropped, the question stays.
+    let huge = format!("<tool_response>\n{}\n</tool_response>", "h".repeat(1500));
+    let mut messages = vec![
+        turn(Role::System, "You are Flare."),
+        turn(Role::User, question),
+    ];
+    messages.push(turn(Role::Assistant, "<tool_call>x</tool_call>"));
+    messages.push(turn(Role::User, &huge));
+    messages.push(turn(Role::Assistant, "<tool_call>y</tool_call>"));
+    messages.push(turn(Role::User, "<tool_response>\nsmall\n</tool_response>"));
+    let request = fit_request(&mut engine, NativePrompt::new(messages)).unwrap();
+    let flare_native::Input::Messages(kept) = &request.input else {
+        panic!("messages input");
+    };
+    let contents: Vec<&str> = kept.iter().map(|m| m.content.as_str()).collect();
+    assert_eq!(
+        contents,
+        vec![
+            "You are Flare.",
+            question,
+            "<tool_call>y</tool_call>",
+            "<tool_response>\nsmall\n</tool_response>"
+        ]
+    );
+    // A question that cannot fit alone is still an overflow, named as such.
+    let messages = vec![turn(Role::User, &"q".repeat(3000))];
+    assert!(matches!(
+        fit_request(&mut engine, NativePrompt::new(messages)),
+        Err(FitError::Overflow(Overflow::Question))
+    ));
+    // A tool result that cannot fit beside the question is named too.
+    let messages = vec![
+        turn(Role::User, question),
+        turn(Role::Assistant, "<tool_call>x</tool_call>"),
+        turn(Role::User, &huge),
+    ];
+    assert!(matches!(
+        fit_request(&mut engine, NativePrompt::new(messages)),
+        Err(FitError::Overflow(Overflow::ToolResult))
+    ));
+    // The question is found from the messages, not their text: a host note
+    // worded like the nudge is still a note, and the user's turn before it
+    // is what stays.
+    let mut nudged = vec![
+        Message::new("user", question.into()),
+        Message::new("assistant", "Let me read the file.".into()),
+        Message::host_note(crate::host::NUDGE),
+    ];
+    nudged[0].id = "q".into();
+    let prompt = chat_messages(&settings(), nudged, None);
+    assert_eq!(prompt.question, Some(1));
+    assert_eq!(prompt.messages[1].content, question);
+    assert_eq!(
+        Overflow::ToolResult.describe().split('.').next().unwrap(),
+        "The last tool result does not fit the on-device model's 512-token context beside your message, even on its own with the shortest reply"
+    );
+}
+
+/// In a plain chat, the most recent earlier exchange is kept through every
+/// shorter reply before it is dropped: a chat remembers at least its last
+/// turn, where before it kept a 256-token reply and forgot everything.
+#[test]
+fn fitting_a_chat_shortens_the_reply_before_dropping_the_last_exchange() {
+    let options = LoadOptions {
+        context: NATIVE_CONTEXT,
+        threads: NonZeroUsize::new(2),
+    };
+    let mut engine =
+        NativeEngine::load(fixture("tiny.gguf"), fixture("tokenizer.json"), options).unwrap();
+    let fits = |engine: &mut NativeEngine, kept: Vec<ChatMessage>, max_tokens: usize| {
+        let ok = engine
+            .begin(GenerationRequest::messages(kept, max_tokens))
+            .is_ok();
+        engine.reset().unwrap();
+        ok
+    };
+    let turn = |role: Role, content: &str| ChatMessage {
+        role,
+        content: content.into(),
+    };
+    // The fixture tokenizer is byte-level, so a character is about a token.
+    let (u1, a1) = ("first question ".repeat(4), "first answer ".repeat(9));
+    let u2 = "second question ".repeat(3);
+    let u3 = "And now?";
+    let turns_with = |a2: &str| {
+        vec![
+            turn(Role::System, "Be brief."),
+            turn(Role::User, &u1),
+            turn(Role::Assistant, &a1),
+            turn(Role::User, &u2),
+            turn(Role::Assistant, a2),
+            turn(Role::User, u3),
+        ]
+    };
+    // Grow the last answer until the last exchange with the question no
+    // longer fits beside the longest reply; the tokenizer decides where.
+    let mut a2 = String::new();
+    let turns = turns_with(&a2);
+    assert!(
+        fits(
+            &mut engine,
+            [&turns[..1], &turns[3..]].concat(),
+            NATIVE_REPLY_TOKENS[0]
+        ),
+        "the scenario starts inside the context"
+    );
+    let turns = loop {
+        a2.push_str("second answer ");
+        let turns = turns_with(&a2);
+        if !fits(
+            &mut engine,
+            [&turns[..1], &turns[3..]].concat(),
+            NATIVE_REPLY_TOKENS[0],
+        ) {
+            break turns;
+        }
+    };
+    // The scenario: that exchange fits beside a shorter reply, while the
+    // question with only the last answer fits the longest reply, which is
+    // what dropping history first would have chosen.
+    assert!(fits(
+        &mut engine,
+        [&turns[..1], &turns[3..]].concat(),
+        NATIVE_REPLY_TOKENS[1]
+    ));
+    assert!(fits(
+        &mut engine,
+        [&turns[..1], &turns[4..]].concat(),
+        NATIVE_REPLY_TOKENS[0]
+    ));
+    let prompt = NativePrompt::new(turns);
+    assert_eq!(prompt.question, Some(5));
+    let request = fit_request(&mut engine, prompt).unwrap();
+    let flare_native::Input::Messages(kept) = &request.input else {
+        panic!("messages input");
+    };
+    let contents: Vec<&str> = kept.iter().map(|m| m.content.as_str()).collect();
+    assert_eq!(contents[1], u2, "{contents:?}");
+    assert_eq!(contents[2], a2);
+    assert_eq!(contents[3], u3);
+    assert!(!contents.contains(&u1.as_str()));
+    assert!(request.max_tokens < NATIVE_REPLY_TOKENS[0]);
 }

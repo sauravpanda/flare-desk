@@ -25,6 +25,8 @@ export type Message = {
   name?: string;
   /** Tool results only: the call was rejected or failed; `content` says why. */
   isError?: boolean;
+  /** Tool results only: the files really read or matched, recorded by the host. */
+  sources?: string[];
 };
 export type Conversation = {
   id: string;
