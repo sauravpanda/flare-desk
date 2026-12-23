@@ -2,6 +2,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { BrowserHost } from "./browser";
 import { FlareHttpRuntime } from "./runtime";
 import {
+  type Capabilities,
   isActive,
   type DeskHost,
   type Grant,
@@ -25,6 +26,9 @@ class NativeHost implements DeskHost {
   }
   snapshot() {
     return invoke<Snapshot>("desk_snapshot");
+  }
+  capabilities() {
+    return invoke<Capabilities>("desk_capabilities");
   }
   submit(input: Submit) {
     return invoke<Task>("desk_submit", { input });
@@ -111,6 +115,10 @@ class Client {
     };
   };
   getState = () => this.state;
+  /** Asked again after settings change: the model decides what tools fit. */
+  capabilities() {
+    return this.host.capabilities();
+  }
   private publish(snapshot: Snapshot | null, error: string) {
     if (JSON.stringify(this.state) === JSON.stringify({ snapshot, error }))
       return;

@@ -455,3 +455,72 @@ fn a_leading_folder_name_is_dropped_unless_the_folder_holds_one() {
         .unwrap_err()
         .contains("not found"));
 }
+
+#[test]
+fn results_render_as_compact_text_the_model_and_the_user_read_alike() {
+    let fixture = Fixture::new();
+    let folder = fixture.folder();
+    let (listing, error) = render(&folder.list("notes"));
+    assert!(!error);
+    assert_eq!(
+        listing,
+        "notes: 3 entries\na.md (38 bytes)\nb.txt (22 bytes)\nsub/"
+    );
+    let (found, _) = render(&folder.search("alpha", "."));
+    assert!(
+        found.starts_with("3 matching lines for \"alpha\":\n"),
+        "{found}"
+    );
+    assert!(found.contains("\nnotes/a.md:1: Local facts about Alpha."));
+    assert!(found.contains("\nnotes/sub/c.md:1: nested ALPHA"));
+    let (none, _) = render(&folder.search("zzz", "."));
+    assert!(none.starts_with("No lines contain \"zzz\" ("), "{none}");
+    let (read, _) = render(&folder.read("notes/a.md", 0));
+    assert_eq!(
+        read,
+        "notes/a.md (38 bytes):\nLocal facts about Alpha.\nSecond line.\n"
+    );
+    let (written, _) = render(&folder.write_note("notes/n.md", "hello", None));
+    assert_eq!(written, "Wrote notes/n.md (5 bytes).");
+    // A long file says how to continue.
+    let long = "x".repeat(MAX_READ_BYTES + 10);
+    std::fs::write(fixture.base.join("shared/long.txt"), &long).unwrap();
+    let (first, _) = render(&folder.read("long.txt", 0));
+    assert!(
+        first.starts_with(&format!(
+            "long.txt ({} bytes; continues at offset {MAX_READ_BYTES}):\n",
+            long.len()
+        )),
+        "{}",
+        &first[..80]
+    );
+    let (rest, _) = render(&folder.read("long.txt", MAX_READ_BYTES));
+    assert!(rest.starts_with(&format!(
+        "long.txt ({} bytes, from byte {MAX_READ_BYTES}):\n",
+        long.len()
+    )));
+    // Results are a fraction of the pretty JSON they replace.
+    let pretty = serde_json::to_string_pretty(&folder.list("notes").unwrap()).unwrap();
+    assert!(
+        listing.len() * 3 < pretty.len(),
+        "{} vs {}",
+        listing.len(),
+        pretty.len()
+    );
+}
+
+#[test]
+fn folder_tools_are_offered_only_when_instructions_a_result_and_a_reply_fit() {
+    let default_prompt = defaults().system_prompt;
+    assert_eq!(context_shortfall(512, &default_prompt), None);
+    assert_eq!(context_shortfall(4096, &"p".repeat(4000)), None);
+    let note = context_shortfall(512, &format!("{default_prompt}{}", "x".repeat(400))).unwrap();
+    assert!(note.contains("this model has 512"), "{note}");
+    let small = context_shortfall(256, &default_prompt).unwrap();
+    assert!(small.starts_with("Folder tools need about"), "{small}");
+    // The phone tools keep the same call protocol with their own introduction.
+    let phone = crate::phone_tools::prompt(&crate::phone_tools::registry());
+    let folder = prompt(&registry(), "notes");
+    assert!(phone.contains("Android phone") && folder.contains("shared folder \"notes\""));
+    assert!(phone.contains("<tool_call>") && folder.contains("<tool_call>"));
+}

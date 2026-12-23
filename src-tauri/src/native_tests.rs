@@ -266,3 +266,101 @@ fn runtime_selection_follows_settings() {
     assert_eq!(dark.appearance, Appearance::Dark);
     assert_eq!(serde_json::to_value(dark).unwrap()["appearance"], "dark");
 }
+
+/// The user's question is never dropped to make room: earlier turns go
+/// first, then the reply shrinks, and only then the oldest exchanges after
+/// the question, so the newest tool result survives as long as anything does.
+#[test]
+fn fitting_keeps_the_question_and_the_latest_tool_result() {
+    let options = LoadOptions {
+        context: NATIVE_CONTEXT,
+        threads: NonZeroUsize::new(2),
+    };
+    let mut engine =
+        NativeEngine::load(fixture("tiny.gguf"), fixture("tokenizer.json"), options).unwrap();
+    let turn = |role: Role, content: &str| ChatMessage {
+        role,
+        content: content.into(),
+    };
+    let old_history: Vec<ChatMessage> = (0..6)
+        .flat_map(|i| {
+            [
+                turn(
+                    Role::User,
+                    &format!("earlier question {i} {}", "e".repeat(80)),
+                ),
+                turn(
+                    Role::Assistant,
+                    &format!("earlier answer {i} {}", "a".repeat(80)),
+                ),
+            ]
+        })
+        .collect();
+    let question = "What does inbox.md ask me to do?";
+    let older_result = format!(
+        "<tool_response>\n.: 4 entries {}\n</tool_response>",
+        "n".repeat(60)
+    );
+    let latest_result = format!(
+        "<tool_response>\ninbox.md (196 bytes):\n{}\n</tool_response>",
+        "t".repeat(200)
+    );
+    let mut messages = vec![turn(Role::System, "You are Flare.")];
+    messages.extend(old_history);
+    messages.push(turn(Role::User, question));
+    messages.push(turn(
+        Role::Assistant,
+        "<tool_call>\n{\"name\": \"list_files\"}\n</tool_call>",
+    ));
+    messages.push(turn(Role::User, &older_result));
+    messages.push(turn(Role::User, crate::host::NUDGE));
+    messages.push(turn(
+        Role::Assistant,
+        "<tool_call>\n{\"name\": \"read_file\"}\n</tool_call>",
+    ));
+    messages.push(turn(Role::User, &latest_result));
+    let request = fit_request(&mut engine, messages.clone()).unwrap();
+    let flare_native::Input::Messages(kept) = &request.input else {
+        panic!("messages input");
+    };
+    let contents: Vec<&str> = kept.iter().map(|m| m.content.as_str()).collect();
+    assert_eq!(contents[0], "You are Flare.");
+    assert!(contents.contains(&question), "{contents:?}");
+    assert_eq!(*contents.last().unwrap(), latest_result, "{contents:?}");
+    assert!(!contents
+        .iter()
+        .any(|c: &&str| c.starts_with("earlier question 0")));
+    let prompt = engine.begin(request.clone()).unwrap().prompt_tokens;
+    engine.reset().unwrap();
+    assert!(prompt + request.max_tokens <= NATIVE_CONTEXT);
+    // Even with everything after the question dropped, the question stays.
+    let huge = format!("<tool_response>\n{}\n</tool_response>", "h".repeat(1500));
+    let mut messages = vec![
+        turn(Role::System, "You are Flare."),
+        turn(Role::User, question),
+    ];
+    messages.push(turn(Role::Assistant, "<tool_call>x</tool_call>"));
+    messages.push(turn(Role::User, &huge));
+    messages.push(turn(Role::Assistant, "<tool_call>y</tool_call>"));
+    messages.push(turn(Role::User, "<tool_response>\nsmall\n</tool_response>"));
+    let request = fit_request(&mut engine, messages).unwrap();
+    let flare_native::Input::Messages(kept) = &request.input else {
+        panic!("messages input");
+    };
+    let contents: Vec<&str> = kept.iter().map(|m| m.content.as_str()).collect();
+    assert_eq!(
+        contents,
+        vec![
+            "You are Flare.",
+            question,
+            "<tool_call>y</tool_call>",
+            "<tool_response>\nsmall\n</tool_response>"
+        ]
+    );
+    // A question that cannot fit alone is still an overflow.
+    let messages = vec![turn(Role::User, &"q".repeat(3000))];
+    assert!(matches!(
+        fit_request(&mut engine, messages),
+        Err(EngineError::ContextOverflow)
+    ));
+}

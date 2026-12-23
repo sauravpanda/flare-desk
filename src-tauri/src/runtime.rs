@@ -90,9 +90,19 @@ pub fn render(
                 // The tool result is data: it is wrapped as a tool_response
                 // user turn, never as an assistant or system turn.
                 role: "user",
+                // Plain text, not JSON-in-JSON: the escaping doubled the
+                // token cost of every result.
                 content: format!(
                     "<tool_response>\n{}\n</tool_response>",
-                    json!({"name": m.name, "error": m.is_error, "result": m.content})
+                    if m.is_error {
+                        format!(
+                            "{} failed: {}",
+                            m.name.as_deref().unwrap_or("tool"),
+                            m.content
+                        )
+                    } else {
+                        m.content.clone()
+                    }
                 ),
             }),
             "assistant" => {
@@ -283,6 +293,7 @@ impl Runtime for FlareHttp {
             context_tokens: None,
             // Prompt-described tools; calls are parsed from text or tool_calls deltas.
             tools: true,
+            tools_note: None,
         }
     }
     fn generate(
@@ -399,7 +410,7 @@ impl Runtime for Runtimes {
         self.capabilities_for(&crate::store::defaults())
     }
     fn capabilities_for(&self, settings: &Settings) -> Capabilities {
-        self.pick(settings).capabilities()
+        self.pick(settings).capabilities_for(settings)
     }
     fn generate(
         &self,
@@ -417,7 +428,7 @@ impl Runtime for Runtimes {
 pub const NATIVE_CONTEXT: usize = flare_native::MAX_CONTEXT;
 /// Reply lengths to try, longest first, when a conversation is long enough that
 /// prompt plus reply would overflow the context.
-const NATIVE_REPLY_TOKENS: [usize; 3] = [256, 128, 64];
+pub(crate) const NATIVE_REPLY_TOKENS: [usize; 3] = [256, 128, 64];
 pub const NATIVE_LIMITS: &str = "On-device models are a preview: Flare runs dense Qwen3 models up to 1.7B parameters with Q8_0, Q4_K_M, Q4_0 or F32 weights, plus their tokenizer.json, with a 512-token context.";
 
 /// A GGUF model and its tokenizer, as chosen in Settings.
@@ -623,31 +634,63 @@ fn ensure_loaded(
     Ok(())
 }
 
-/// The engine never truncates input, so drop the oldest turns (keeping the
-/// system prompt and the latest message) and then shorten the reply until the
-/// request fits the context. `begin` only tokenizes; `reset` undoes it.
+/// Fits the prompt into the context, longest reply first: earlier turns are
+/// dropped down to the user's current question (never past it), then the
+/// reply is shortened, and only then are the oldest exchanges after the
+/// question dropped, so the latest tool result stays as long as anything does.
 fn fit_request(
     engine: &mut NativeEngine,
     messages: Vec<ChatMessage>,
 ) -> Result<GenerationRequest, EngineError> {
     let (system, turns): (Vec<_>, Vec<_>) =
         messages.into_iter().partition(|m| m.role == Role::System);
+    let mut fits = |input: Vec<ChatMessage>, max_tokens: usize| {
+        let request = GenerationRequest::messages(input, max_tokens);
+        match engine.begin(request.clone()) {
+            Ok(_) => {
+                engine.reset()?;
+                Ok(Some(request))
+            }
+            Err(EngineError::ContextOverflow) => Ok(None),
+            Err(error) => Err(error),
+        }
+    };
+    let question = question_index(&turns);
     for max_tokens in NATIVE_REPLY_TOKENS {
-        for start in 0..turns.len() {
+        for start in 0..=question.min(turns.len().saturating_sub(1)) {
             let mut input = system.clone();
             input.extend_from_slice(&turns[start..]);
-            let request = GenerationRequest::messages(input, max_tokens);
-            match engine.begin(request.clone()) {
-                Ok(_) => {
-                    engine.reset()?;
-                    return Ok(request);
-                }
-                Err(EngineError::ContextOverflow) => continue,
-                Err(error) => return Err(error),
+            if let Some(request) = fits(input, max_tokens)? {
+                return Ok(request);
+            }
+        }
+    }
+    // The question and everything after it do not fit even with the shortest
+    // reply: keep the question and the newest turns after it, dropping the
+    // oldest exchange only once no reply length fits with it.
+    for keep_from in question + 2..turns.len() {
+        for max_tokens in NATIVE_REPLY_TOKENS {
+            let mut input = system.clone();
+            input.push(turns[question].clone());
+            input.extend_from_slice(&turns[keep_from..]);
+            if let Some(request) = fits(input, max_tokens)? {
+                return Ok(request);
             }
         }
     }
     Err(EngineError::ContextOverflow)
+}
+/// The user's current question: the last user turn that is neither a tool
+/// result nor the host's nudge. With none (no user turn at all), the first turn.
+fn question_index(turns: &[ChatMessage]) -> usize {
+    turns
+        .iter()
+        .rposition(|m| {
+            m.role == Role::User
+                && !m.content.starts_with("<tool_response>")
+                && m.content != crate::host::NUDGE
+        })
+        .unwrap_or(0)
 }
 
 /// A message for the user, and whether the engine must be reloaded.
@@ -659,7 +702,7 @@ pub fn describe(error: &EngineError) -> (String, bool) {
         EngineError::Model(detail) => format!("Flare can't read this model file ({detail}). Choose a GGUF model in Settings."),
         EngineError::Tokenizer(detail) => format!("Flare can't use this tokenizer ({detail}). Choose the model's tokenizer.json in Settings."),
         EngineError::TokenizerVocabMismatch => "This tokenizer doesn't belong to the chosen model. Choose the model's own tokenizer.json in Settings.".into(),
-        EngineError::ContextOverflow => format!("Your message is too long for the on-device model's {NATIVE_CONTEXT}-token context. Shorten it or start a new conversation."),
+        EngineError::ContextOverflow => format!("The conversation does not fit the on-device model's {NATIVE_CONTEXT}-token context, even with the earlier turns left out. Ask a shorter question or start a new conversation."),
         EngineError::TokenOutOfVocabulary => "Your message contains text the model's tokenizer can't represent.".into(),
         EngineError::Panicked | EngineError::Poisoned => "The on-device model stopped unexpectedly. It will reload for your next message.".into(),
         other => format!("On-device generation failed: {other}."),
@@ -677,7 +720,7 @@ fn model_name(path: &Path) -> String {
 }
 
 /// Same prompt as the HTTP adapter, in the engine's message type.
-fn chat_messages(
+pub(crate) fn chat_messages(
     settings: &Settings,
     messages: Vec<Message>,
     tools: Option<&ToolContext>,
@@ -715,7 +758,19 @@ impl Runtime for FlareNative {
             context_tokens: Some(NATIVE_CONTEXT as u32),
             // Prompt-described tools, parsed from the Qwen3 <tool_call> format.
             tools: true,
+            tools_note: None,
         }
+    }
+    /// The tools are offered only when their instructions, one result and a
+    /// short reply fit the engine's context; otherwise the reason is reported.
+    fn capabilities_for(&self, settings: &Settings) -> Capabilities {
+        let mut capabilities = self.capabilities();
+        if let Some(note) = crate::tools::context_shortfall(NATIVE_CONTEXT, &settings.system_prompt)
+        {
+            capabilities.tools = false;
+            capabilities.tools_note = Some(note);
+        }
+        capabilities
     }
     fn generate(
         &self,
@@ -760,6 +815,7 @@ impl Runtime for FakeRuntime {
             .into(),
             context_tokens: Some(4096),
             tools: true,
+            tools_note: None,
         }
     }
     fn generate(
@@ -809,6 +865,7 @@ impl Runtime for ScriptedRuntime {
             cancellation: "confirmed".into(),
             context_tokens: Some(4096),
             tools: true,
+            tools_note: None,
         }
     }
     fn generate(

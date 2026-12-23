@@ -895,7 +895,7 @@ async fn write_note_waits_for_approval_and_an_approval_applies_exactly_once() {
     assert!(decided.decided_at.is_some());
     let results = tool_messages(&host, &request.conversation.id);
     assert_eq!(results.len(), 2);
-    assert!(!results[1].is_error && results[1].content.contains("\"written\": true"));
+    assert!(!results[1].is_error && results[1].content == "Wrote summary.md (17 bytes).");
     // A settled task takes no further decisions.
     assert!(host
         .approve(&approval.id)
@@ -1396,8 +1396,8 @@ async fn paths_prefixed_with_the_folder_name_resolve_inside_it() {
     settled(&host, &task.id).await;
     let results = tool_messages(&host, &request.conversation.id);
     assert!(!results[0].is_error && results[0].content.contains("hello from the folder"));
-    assert!(results[0].content.contains("\"path\": \"notes.md\""));
-    assert!(!results[1].is_error && results[1].content.contains("\"path\": \".\""));
+    assert!(results[0].content.starts_with("notes.md (37 bytes):\n"));
+    assert!(!results[1].is_error && results[1].content.starts_with(".: "));
     // The approval names the file as it will be written, inside the folder.
     let approval = host.snapshot().unwrap().approvals[0].clone();
     assert_eq!(approval.target, "summary.md");

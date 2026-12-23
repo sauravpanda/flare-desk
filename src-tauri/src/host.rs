@@ -101,8 +101,11 @@ impl Host {
                 return Err("That folder was shared on another device.".into());
             }
             Folder::open(&grant)?;
-            if !self.runtime.capabilities_for(&input.settings).tools {
-                return Err("The selected runtime does not support tools.".into());
+            let capabilities = self.runtime.capabilities_for(&input.settings);
+            if !capabilities.tools {
+                return Err(capabilities
+                    .tools_note
+                    .unwrap_or_else(|| "The selected runtime does not support tools.".into()));
             }
         }
         if snapshot

@@ -344,6 +344,11 @@ pub struct Capabilities {
     pub cancellation: String,
     pub context_tokens: Option<u32>,
     pub tools: bool,
+    /// Why `tools` is false for a runtime that has them, when the reason is
+    /// the selected model (its context is too small for the instructions, one
+    /// result and a reply). Shown in the interface.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tools_note: Option<String>,
 }
 #[derive(Clone, Debug)]
 pub enum GenerationEvent {
