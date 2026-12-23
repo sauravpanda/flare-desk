@@ -391,3 +391,89 @@ fn fitting_keeps_the_question_and_the_latest_tool_result() {
         "The last tool result does not fit the on-device model's 512-token context beside your message, even on its own with the shortest reply"
     );
 }
+
+/// In a plain chat, the most recent earlier exchange is kept through every
+/// shorter reply before it is dropped: a chat remembers at least its last
+/// turn, where before it kept a 256-token reply and forgot everything.
+#[test]
+fn fitting_a_chat_shortens_the_reply_before_dropping_the_last_exchange() {
+    let options = LoadOptions {
+        context: NATIVE_CONTEXT,
+        threads: NonZeroUsize::new(2),
+    };
+    let mut engine =
+        NativeEngine::load(fixture("tiny.gguf"), fixture("tokenizer.json"), options).unwrap();
+    let fits = |engine: &mut NativeEngine, kept: Vec<ChatMessage>, max_tokens: usize| {
+        let ok = engine
+            .begin(GenerationRequest::messages(kept, max_tokens))
+            .is_ok();
+        engine.reset().unwrap();
+        ok
+    };
+    let turn = |role: Role, content: &str| ChatMessage {
+        role,
+        content: content.into(),
+    };
+    // The fixture tokenizer is byte-level, so a character is about a token.
+    let (u1, a1) = ("first question ".repeat(4), "first answer ".repeat(9));
+    let u2 = "second question ".repeat(3);
+    let u3 = "And now?";
+    let turns_with = |a2: &str| {
+        vec![
+            turn(Role::System, "Be brief."),
+            turn(Role::User, &u1),
+            turn(Role::Assistant, &a1),
+            turn(Role::User, &u2),
+            turn(Role::Assistant, a2),
+            turn(Role::User, u3),
+        ]
+    };
+    // Grow the last answer until the last exchange with the question no
+    // longer fits beside the longest reply; the tokenizer decides where.
+    let mut a2 = String::new();
+    let turns = turns_with(&a2);
+    assert!(
+        fits(
+            &mut engine,
+            [&turns[..1], &turns[3..]].concat(),
+            NATIVE_REPLY_TOKENS[0]
+        ),
+        "the scenario starts inside the context"
+    );
+    let turns = loop {
+        a2.push_str("second answer ");
+        let turns = turns_with(&a2);
+        if !fits(
+            &mut engine,
+            [&turns[..1], &turns[3..]].concat(),
+            NATIVE_REPLY_TOKENS[0],
+        ) {
+            break turns;
+        }
+    };
+    // The scenario: that exchange fits beside a shorter reply, while the
+    // question with only the last answer fits the longest reply, which is
+    // what dropping history first would have chosen.
+    assert!(fits(
+        &mut engine,
+        [&turns[..1], &turns[3..]].concat(),
+        NATIVE_REPLY_TOKENS[1]
+    ));
+    assert!(fits(
+        &mut engine,
+        [&turns[..1], &turns[4..]].concat(),
+        NATIVE_REPLY_TOKENS[0]
+    ));
+    let prompt = NativePrompt::new(turns);
+    assert_eq!(prompt.question, Some(5));
+    let request = fit_request(&mut engine, prompt).unwrap();
+    let flare_native::Input::Messages(kept) = &request.input else {
+        panic!("messages input");
+    };
+    let contents: Vec<&str> = kept.iter().map(|m| m.content.as_str()).collect();
+    assert_eq!(contents[1], u2, "{contents:?}");
+    assert_eq!(contents[2], a2);
+    assert_eq!(contents[3], u3);
+    assert!(!contents.contains(&u1.as_str()));
+    assert!(request.max_tokens < NATIVE_REPLY_TOKENS[0]);
+}

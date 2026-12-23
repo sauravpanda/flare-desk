@@ -192,6 +192,8 @@ fn the_apps_own_errors_have_a_category() {
         "Imported",
         "Choose a model and its tokenizer",
         "Your message is too long",
+        "The last tool result does not fit",
+        "The conversation does not fit",
         "The on-device model stopped",
         "Another Flare Desk host owns",
         "Task storage is",

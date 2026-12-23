@@ -95,9 +95,12 @@ pub fn render(
                 role: "user",
                 // Plain text, not JSON-in-JSON: the escaping doubled the
                 // token cost of every result.
+                // Markers inside the result (file content, a file name in an
+                // error) are neutralized so nothing in it can end the result
+                // or the turn; the transcript keeps the text as it was.
                 content: format!(
                     "<tool_response>\n{}\n</tool_response>",
-                    if m.is_error {
+                    crate::tools::neutralize(&if m.is_error {
                         format!(
                             "{} failed: {}",
                             m.name.as_deref().unwrap_or("tool"),
@@ -105,7 +108,7 @@ pub fn render(
                         )
                     } else {
                         m.content.clone()
-                    }
+                    })
                 ),
                 from_user: false,
             }),
@@ -155,8 +158,20 @@ pub struct ToolCallParser {
     in_call: bool,
     /// Text has been emitted, so what follows can no longer be a bare call.
     emitted: bool,
+    /// The tools offered for this request. A reply that is exactly one
+    /// `{"name", "arguments"}` object naming one of them, with no tags, is
+    /// taken as that call; with no tools offered, such text stays text.
+    offered: Vec<String>,
 }
 impl ToolCallParser {
+    pub fn for_tools(tools: Option<&ToolContext>) -> Self {
+        Self {
+            offered: tools
+                .map(|t| t.tools.iter().map(|spec| spec.name.clone()).collect())
+                .unwrap_or_default(),
+            ..Self::default()
+        }
+    }
     pub fn feed(&mut self, chunk: &str) -> Vec<GenerationEvent> {
         self.buffer.push_str(chunk);
         let mut out = Vec::new();
@@ -211,24 +226,33 @@ impl ToolCallParser {
             vec![GenerationEvent::ToolRequest(parse_call(&rest))]
         } else if rest.is_empty() {
             vec![]
-        } else if !self.emitted && bare_call(&rest).is_some() {
+        } else if !self.emitted && bare_call(&rest, &self.offered) {
             vec![GenerationEvent::ToolRequest(parse_call(&rest))]
         } else {
             vec![GenerationEvent::Text(rest)]
         }
     }
     fn may_be_bare_call(&self) -> bool {
-        !self.emitted
+        !self.offered.is_empty()
+            && !self.emitted
             && !self.in_call
             && self.buffer.len() <= MAX_TOOL_CALL_BYTES
             && self.buffer.trim_start().starts_with('{')
     }
 }
-/// A complete `{"name": ..., "arguments": {...}}` object and nothing else.
-fn bare_call(text: &str) -> Option<Value> {
-    serde_json::from_str::<Value>(text.trim())
-        .ok()
-        .filter(|v| v["name"].is_string() && v["arguments"].is_object())
+/// Exactly one object with the keys `name` and `arguments` and nothing else,
+/// `name` an offered tool and `arguments` an object. JSON inside prose, a
+/// list, a code fence or a quoted file is none of that.
+fn bare_call(text: &str, offered: &[String]) -> bool {
+    let Ok(Value::Object(object)) = serde_json::from_str::<Value>(text.trim()) else {
+        return false;
+    };
+    object.len() == 2
+        && object
+            .get("name")
+            .and_then(Value::as_str)
+            .is_some_and(|name| offered.iter().any(|t| t == name))
+        && object.get("arguments").is_some_and(Value::is_object)
 }
 /// Length of the longest proper prefix of `tag` that `text` ends with.
 fn partial_suffix(text: &str, tag: &str) -> usize {
@@ -338,7 +362,7 @@ impl Runtime for FlareHttp {
                 .into_iter()
                 .map(|turn| json!({"role": turn.role, "content": turn.content}))
                 .collect();
-            let mut parser = ToolCallParser::default();
+            let mut parser = ToolCallParser::for_tools(tools.as_ref());
             let mut fragments = FragmentCalls::default();
             let finish = |parser: &mut ToolCallParser, fragments: FragmentCalls| {
                 let mut batch = parser.finish();
@@ -601,12 +625,13 @@ impl FlareNative {
         &self,
         files: ModelFiles,
         messages: NativePrompt,
+        tools: Option<ToolContext>,
         events: Sender<GenerationEvent>,
         cancel: Arc<AtomicBool>,
     ) -> Result<(), String> {
         let mut slot = self.slot.lock().unwrap_or_else(|e| e.into_inner());
         self.load(&mut slot, &files)?;
-        let mut parser = ToolCallParser::default();
+        let mut parser = ToolCallParser::for_tools(tools.as_ref());
         let result = (|| {
             let engine = &mut slot.as_mut().expect("loaded above").engine;
             let request = fit_request(engine, messages)?;
@@ -716,10 +741,12 @@ fn ensure_loaded(
     Ok(())
 }
 
-/// Fits the prompt into the context, longest reply first: earlier turns are
-/// dropped down to the user's current question (never past it), then the
-/// reply is shortened, and only then are the oldest exchanges after the
-/// question dropped, so the latest tool result stays as long as anything does.
+/// Fits the prompt into the context. Older history goes first, longest reply
+/// first, down to the most recent earlier exchange; that exchange is kept
+/// through every shorter reply before it goes, so a chat remembers at least
+/// its last turn. The question itself is never dropped: after it, the reply
+/// is shortened, and only then are the oldest exchanges after the question
+/// dropped, so the latest tool result stays as long as anything does.
 fn fit_request(
     engine: &mut NativeEngine,
     prompt: NativePrompt,
@@ -745,12 +772,17 @@ fn fit_request(
             Err(error) => Err(error),
         }
     };
-    for max_tokens in NATIVE_REPLY_TOKENS {
-        for start in 0..=question {
-            let mut input = system.clone();
-            input.extend_from_slice(&turns[start..]);
-            if let Some(request) = fits(input, max_tokens)? {
-                return Ok(request);
+    // The most recent earlier exchange: the two turns before the question.
+    let recent = question.saturating_sub(2);
+    let ranges = [(0, recent), (recent + 1, question)];
+    for (first, last) in ranges {
+        for max_tokens in NATIVE_REPLY_TOKENS {
+            for start in first..=last {
+                let mut input = system.clone();
+                input.extend_from_slice(&turns[start..]);
+                if let Some(request) = fits(input, max_tokens)? {
+                    return Ok(request);
+                }
             }
         }
     }
@@ -877,7 +909,7 @@ impl Runtime for FlareNative {
             let messages = chat_messages(&settings, messages, tools.as_ref());
             let cancel = Arc::new(AtomicBool::new(false));
             let _guard = CancelOnDrop(cancel.clone());
-            tokio::task::spawn_blocking(move || this.run(files, messages, events, cancel))
+            tokio::task::spawn_blocking(move || this.run(files, messages, tools, events, cancel))
                 .await
                 .map_err(|_| "The on-device model stopped unexpectedly.".to_string())?
         })

@@ -618,7 +618,9 @@ impl Host {
                 .and_then(|joined| joined.map_err(|_| "The tool stopped unexpectedly.".to_string()))
                 .and_then(|result| result);
                 let (text, is_error) = tools::render(&result);
-                c.messages.push(Message::tool_result(call, text, is_error));
+                let mut message = Message::tool_result(call, text, is_error);
+                message.sources = tools::sources(&result);
+                c.messages.push(message);
                 self.persist(task, c, None, "tool-result")?;
                 Ok(Flow::Continue)
             }
@@ -802,17 +804,13 @@ impl Host {
         }
     }
 }
-/// Whether a read tool has returned a result anywhere in the conversation: a
-/// note in a later turn may rest on what an earlier turn read.
+/// Whether any file has really been read anywhere in the conversation (a
+/// note in a later turn may rest on what an earlier turn read): a result
+/// with recorded sources, so a listing or an empty search does not count.
 fn has_read(c: &Conversation) -> bool {
-    c.messages.iter().any(|m| {
-        m.role == "tool"
-            && !m.is_error
-            && matches!(
-                m.name.as_deref(),
-                Some("list_files" | "search_files" | "read_file")
-            )
-    })
+    c.messages
+        .iter()
+        .any(|m| m.role == "tool" && !m.is_error && !m.sources.is_empty())
 }
 /// A short reply that announces a tool action ("Let me read the file.") or
 /// denies having access to the files, with no call made. Deliberately narrow:

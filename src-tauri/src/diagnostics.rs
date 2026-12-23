@@ -52,6 +52,8 @@ fn error_category(error: &str) -> &'static str {
         ("Flare can't read this model file", "model-unreadable"),
         ("Flare can't use this tokenizer", "tokenizer-invalid"),
         ("This tokenizer doesn't belong", "tokenizer-invalid"),
+        // Three wordings: the first also matches errors stored before the
+        // overflow message said what did not fit.
         ("Your message is too long", "context-too-small"),
         ("The last tool result does not fit", "context-too-small"),
         ("The conversation does not fit", "context-too-small"),

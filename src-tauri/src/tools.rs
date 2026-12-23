@@ -464,6 +464,63 @@ pub fn binding(
             .as_bytes(),
     )
 }
+/// The files a result really read or matched: the path of a `read_file`, the
+/// distinct paths of a search's matches. A listing and an empty search name
+/// nothing, so a model that only listed file names has not read any.
+pub fn sources(result: &Result<Value, String>) -> Vec<String> {
+    let Ok(value) = result else {
+        return Vec::new();
+    };
+    if value.get("text").is_some() && value.get("offset").is_some() {
+        return value["path"]
+            .as_str()
+            .map(str::to_string)
+            .into_iter()
+            .collect();
+    }
+    let mut paths: Vec<String> = Vec::new();
+    for found in value["matches"].as_array().into_iter().flatten() {
+        if let Some(path) = found["path"].as_str() {
+            if !paths.iter().any(|p| p == path) {
+                paths.push(path.to_string());
+            }
+        }
+    }
+    paths
+}
+/// Chat and tool markers inside a result (a file that contains its own
+/// `</tool_response>` line, or `<|im_end|>`) would end the result or the turn
+/// as the model reads it. The opening bracket of each becomes `‹`, so the
+/// text still reads as what it was while the tokenizer sees no marker. This
+/// changes only what the model is sent, never the stored transcript.
+pub fn neutralize(text: &str) -> std::borrow::Cow<'_, str> {
+    const TAGS: [&str; 4] = [
+        "<tool_response>",
+        "</tool_response>",
+        "<tool_call>",
+        "</tool_call>",
+    ];
+    let marker_at = |rest: &str| -> bool {
+        TAGS.iter().any(|t| rest.starts_with(t))
+            || (rest.starts_with("<|")
+                && rest[2..]
+                    .char_indices()
+                    .take_while(|&(i, c)| i < 40 && c != '<')
+                    .any(|(i, _)| rest[2 + i..].starts_with("|>")))
+    };
+    if !text.match_indices('<').any(|(i, _)| marker_at(&text[i..])) {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len() + 8);
+    for (i, c) in text.char_indices() {
+        if c == '<' && marker_at(&text[i..]) {
+            out.push('‹');
+        } else {
+            out.push(c);
+        }
+    }
+    std::borrow::Cow::Owned(out)
+}
 /// A tool result as the model and the user see it, bounded in size.
 pub fn render(result: &Result<Value, String>) -> (String, bool) {
     match result {

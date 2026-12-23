@@ -70,6 +70,16 @@ class FakeHost {
       };
     if (command === "desk_models")
       return { models: [this.entry], freeBytes: 50e9 };
+    // Asked on load and whenever the model settings change; not a user action.
+    if (command === "desk_capabilities")
+      return {
+        version: 1,
+        provider: "flare-native",
+        incremental: true,
+        cancellation: "confirmed",
+        contextTokens: 512,
+        tools: true,
+      };
     if (command.startsWith("plugin:event|")) return 1;
     if (command === "desk_appearance") return;
     this.calls.push(command);
