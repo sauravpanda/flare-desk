@@ -14,7 +14,7 @@ The engine is a preview.
 
 ## Choosing a model
 
-The first-run setup and Settings both list the catalog models with their size and tradeoff. The 1.1 GB model carries a stronger Wi-Fi note. In Settings you can switch between downloaded models, delete one, or download it again.
+The first-run setup and Settings both list the catalog models with their size and tradeoff. The 1.1 GB model carries a stronger Wi-Fi note. In Settings you can switch between downloaded models, verify one, delete it, or download it again.
 
 To use your own model, open **Use your own model file** in Settings and choose a GGUF file and its `tokenizer.json`. The app loads the pair right away to check it. Desktop uses the files where they are; iOS imports a copy into the app's data folder.
 
@@ -30,6 +30,19 @@ Downloads start only when you tap Download. They run in the Rust host rather tha
 On iOS, leaving the app pauses a download and returning resumes it. If iOS closes the app, the partial file can be resumed on the next launch. Cancelling deletes the partial files. Downloaded models are excluded from iCloud and device backups.
 
 Only HTTPS is allowed, and redirects may go only to Hugging Face hosts.
+
+## Damaged models
+
+A model's files can be cut short or changed after they are installed. Each normal load checks only the file sizes, because hashing up to 1.1 GB on every launch would be slow. The full SHA-256 check runs in two cases:
+
+- you tap **Verify** next to a downloaded model in Settings;
+- a catalog model fails to load. If its files turn out to be intact, later failures in the same run of the app don't repeat the check.
+
+The check runs in the background, shows its progress and can be stopped. It never runs alongside a download or removal of the same model. Stopping it, or a file that can't be read, doesn't mark the model as damaged.
+
+If a file doesn't match the catalog, the model is marked as damaged and Flare won't load it, including after a restart. The files stay where they are until you choose **Download again**, which replaces only the files that failed the check, or **Delete**.
+
+Model files you chose yourself have no known checksum. Flare never marks them as damaged or offers to replace them; it only shows the load error.
 
 ## Adding a catalog model
 

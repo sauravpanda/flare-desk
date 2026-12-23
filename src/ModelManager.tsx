@@ -5,6 +5,7 @@ import {
   Pause,
   Play,
   RotateCw,
+  ShieldCheck,
   Trash2,
   Wifi,
 } from "lucide-react";
@@ -29,8 +30,8 @@ import type { Settings } from "./types";
 type Confirm = { id: string; kind: "delete" | "redownload" } | null;
 
 /**
- * Settings' list of curated models: download, pick the active one, delete or
- * download again. Changes apply right away, since they change files on disk.
+ * Settings' list of curated models: download, pick the active one, verify,
+ * delete or download again. Changes apply right away, since they change files on disk.
  */
 export default function ModelManager({
   settings,
@@ -86,7 +87,7 @@ export default function ModelManager({
               <div className="model-row-head">
                 <strong>{m.name}</strong>
                 {m.label && <span className="model-label">{m.label}</span>}
-                {active && (
+                {active && status !== "damaged" && (
                   <span className="model-badge">
                     <Check size={12} /> In use
                   </span>
@@ -113,6 +114,7 @@ export default function ModelManager({
               )}
               {(status === "downloading" ||
                 status === "verifying" ||
+                status === "checking" ||
                 status === "paused" ||
                 status === "failed") &&
                 p && (
@@ -120,7 +122,7 @@ export default function ModelManager({
                     <div
                       className="bar"
                       role="progressbar"
-                      aria-label={`${m.name} download`}
+                      aria-label={`${m.name} ${status === "checking" ? "check" : "download"}`}
                       aria-valuemin={0}
                       aria-valuemax={100}
                       aria-valuenow={Math.floor(fraction(p) * 100)}
@@ -130,8 +132,8 @@ export default function ModelManager({
                     <small
                       className={status === "failed" ? "error-text" : undefined}
                     >
-                      {status === "verifying"
-                        ? "Checking the download…"
+                      {status === "verifying" || status === "checking"
+                        ? `Checking the ${status === "checking" ? "files" : "download"}…`
                         : status === "failed"
                           ? p.message
                           : `${formatBytes(p.received)} of ${formatBytes(p.total)}${
@@ -144,6 +146,16 @@ export default function ModelManager({
                     </small>
                   </div>
                 )}
+              {status === "damaged" && (
+                <p className="model-caution error-text" role="alert">
+                  <span>{m.damaged!.message}</span>
+                </p>
+              )}
+              {status === "installed" && p?.message && (
+                <p className="model-caution" role="status">
+                  <span>{p.message}</span>
+                </p>
+              )}
               {confirm?.id === m.id ? (
                 <div
                   className="model-confirm"
@@ -183,17 +195,40 @@ export default function ModelManager({
                       <Check size={14} /> {busy ? "Loading…" : "Use this model"}
                     </button>
                   )}
-                  {status === "installed" && (
+                  {status === "damaged" && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() =>
+                        void act(m.id, () => modelStore!.repair(m.id))
+                      }
+                    >
+                      <RotateCw size={14} /> Download again
+                    </button>
+                  )}
+                  {(status === "installed" || status === "damaged") && (
                     <>
                       <button
                         type="button"
                         disabled={busy}
+                        aria-label={`Verify ${m.name}`}
                         onClick={() =>
-                          setConfirm({ id: m.id, kind: "redownload" })
+                          void act(m.id, () => modelStore!.verify(m.id))
                         }
                       >
-                        <RotateCw size={14} /> Download again
+                        <ShieldCheck size={14} /> Verify
                       </button>
+                      {status === "installed" && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() =>
+                            setConfirm({ id: m.id, kind: "redownload" })
+                          }
+                        >
+                          <RotateCw size={14} /> Download again
+                        </button>
+                      )}
                       <button
                         type="button"
                         disabled={busy}
@@ -203,6 +238,16 @@ export default function ModelManager({
                         <Trash2 size={14} /> Delete
                       </button>
                     </>
+                  )}
+                  {status === "checking" && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void act(m.id, () => modelStore!.stopVerify(m.id))
+                      }
+                    >
+                      Stop checking
+                    </button>
                   )}
                   {status === "available" && view && (
                     <button

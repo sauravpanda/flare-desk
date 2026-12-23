@@ -649,3 +649,265 @@ async fn delete_removes_an_installed_model() {
     assert!(f.downloads.list().models[0].download.is_none());
     assert!(f.downloads.delete("missing").is_err());
 }
+
+// Verification and repair of installed models.
+
+/// An installed model, the server it came from, and its two files' contents.
+async fn installed(behavior: Behavior) -> (Fixture, Server, Vec<u8>) {
+    let (model, tokenizer) = (body(20_000, 21), body(1_000, 22));
+    let good = serve(
+        vec![
+            ("model.gguf", model.clone()),
+            ("tokenizer.json", tokenizer.clone()),
+        ],
+        Behavior::default(),
+    )
+    .await;
+    let mut f = fixture(entry(&good.base, &model, &tokenizer));
+    assert_eq!(run(&f).await, DownloadState::Installed);
+    if behavior.status.is_none() {
+        return (f, good, model);
+    }
+    // Same files on disk, but the server now misbehaves.
+    let bad = serve(vec![], behavior).await;
+    f.model = entry(&bad.base, &model, &tokenizer);
+    f.downloads = Arc::new(reopen(&f));
+    (f, bad, model)
+}
+/// The store as a restarted app would see it.
+fn reopen(f: &Fixture) -> Downloads {
+    let sink = f.events.clone();
+    Downloads::new(
+        f.downloads.root.clone(),
+        vec![f.model.clone()],
+        reqwest::Client::new(),
+        Arc::new(move |p: &Progress| sink.lock().unwrap().push(p.clone())),
+    )
+    .with_retry(RetryPolicy {
+        attempts: 1,
+        base: Duration::from_millis(5),
+    })
+    .with_free_space(|_| Ok(u64::MAX))
+}
+fn model_path(f: &Fixture) -> PathBuf {
+    f.downloads.final_path(&f.model, &f.model.model)
+}
+fn files(f: &Fixture) -> ModelFiles {
+    ModelFiles {
+        model: model_path(f),
+        tokenizer: f.downloads.final_path(&f.model, &f.model.tokenizer),
+    }
+}
+/// Flips one byte in the middle, keeping the size.
+fn corrupt(path: &Path) {
+    let mut bytes = std::fs::read(path).unwrap();
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 0xff;
+    std::fs::write(path, bytes).unwrap();
+}
+fn check_now(f: &Fixture) -> DownloadState {
+    let stop = f.downloads.begin_check(&f.model).unwrap();
+    f.downloads.run_check(&f.model, &stop)
+}
+fn listed(f: &Fixture) -> ModelEntry {
+    f.downloads.list().models.remove(0)
+}
+fn refusal(f: &Fixture) -> Option<String> {
+    use crate::runtime::LoadGuard;
+    CatalogGuard(f.downloads.clone()).refuse(&files(f))
+}
+/// Waits for background work on the model to end.
+async fn idle(f: &Fixture) {
+    for _ in 0..6000 {
+        if f.downloads.jobs.lock().unwrap().is_empty()
+            && f.downloads.checks.lock().unwrap().is_empty()
+        {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    panic!("the model stayed busy");
+}
+
+#[tokio::test]
+async fn a_truncated_file_is_damaged_at_once_and_repaired_only_on_request() {
+    let (f, server, model) = installed(Behavior::default()).await;
+    assert!(refusal(&f).is_none());
+    std::fs::write(model_path(&f), &model[..5_000]).unwrap();
+
+    let entry = listed(&f);
+    assert!(entry.installed.is_none());
+    let damage = entry.damaged.unwrap();
+    assert!(damage.message.contains("tiny.gguf"), "{}", damage.message);
+    assert!(!damage.message.contains("tokenizer.json"));
+    assert_eq!(Path::new(&damage.paths.model), model_path(&f));
+    assert!(refusal(&f).unwrap().contains("Download again"));
+
+    // Neither a plain download nor time replaces the file.
+    let before = server.requests.load(Ordering::SeqCst);
+    assert!(f.downloads.start("tiny").is_err());
+    assert_eq!(std::fs::read(model_path(&f)).unwrap(), model[..5_000]);
+    assert_eq!(server.requests.load(Ordering::SeqCst), before);
+
+    f.downloads.repair("tiny").unwrap();
+    idle(&f).await;
+    assert_eq!(std::fs::read(model_path(&f)).unwrap(), model);
+    // Only the damaged file was fetched again.
+    assert_eq!(server.requests.load(Ordering::SeqCst), before + 1);
+    let entry = listed(&f);
+    assert!(entry.installed.is_some() && entry.damaged.is_none());
+    assert!(refusal(&f).is_none());
+    assert!(
+        f.downloads.repair("tiny").is_err(),
+        "nothing left to repair"
+    );
+}
+
+#[tokio::test]
+async fn a_check_finds_same_size_corruption_and_the_result_survives_a_restart() {
+    let (mut f, _server, model) = installed(Behavior::default()).await;
+    assert_eq!(check_now(&f), DownloadState::Installed);
+    assert!(listed(&f).download.unwrap().message.is_some());
+
+    corrupt(&model_path(&f));
+    // The size still matches, so only a check can tell.
+    assert!(listed(&f).installed.is_some());
+    assert_eq!(check_now(&f), DownloadState::Damaged);
+    {
+        let events = f.events.lock().unwrap();
+        let last = events.last().unwrap();
+        assert!(last.message.as_ref().unwrap().contains("tiny.gguf"));
+        assert!(events
+            .iter()
+            .any(|p| p.state == DownloadState::Checking && p.received > 0));
+    }
+    assert!(model_path(&f).exists(), "a check never deletes");
+
+    f.downloads = Arc::new(reopen(&f));
+    let entry = listed(&f);
+    assert!(entry.installed.is_none() && entry.damaged.is_some());
+    assert!(refusal(&f).is_some());
+
+    f.downloads.repair("tiny").unwrap();
+    idle(&f).await;
+    assert_eq!(std::fs::read(model_path(&f)).unwrap(), model);
+    f.downloads = Arc::new(reopen(&f));
+    assert!(listed(&f).installed.is_some());
+    assert_eq!(check_now(&f), DownloadState::Installed);
+}
+
+#[tokio::test]
+async fn a_cancelled_check_changes_nothing_and_excludes_other_work() {
+    let (f, _server, _) = installed(Behavior::default()).await;
+    corrupt(&model_path(&f));
+    let stop = f.downloads.begin_check(&f.model).unwrap();
+    for result in [
+        f.downloads.check("tiny"),
+        f.downloads.start("tiny"),
+        f.downloads.repair("tiny"),
+        f.downloads.delete("tiny"),
+    ] {
+        assert!(result.unwrap_err().contains("checking"));
+    }
+    f.downloads.stop_check("tiny");
+    assert_eq!(
+        f.downloads.run_check(&f.model, &stop),
+        DownloadState::Cancelled
+    );
+    // Nothing was proven, so the model is as it was and can be checked again.
+    let entry = listed(&f);
+    assert!(entry.installed.is_some() && entry.damaged.is_none());
+    assert_eq!(check_now(&f), DownloadState::Damaged);
+
+    let control = f.downloads.register("tiny");
+    assert!(f.downloads.check("tiny").unwrap_err().contains("download"));
+    drop(control);
+}
+
+#[tokio::test]
+async fn a_failed_repair_says_what_happened_and_can_be_resumed() {
+    let (f, _server, _) = installed(Behavior {
+        status: Some(404),
+        ..Behavior::default()
+    })
+    .await;
+    corrupt(&model_path(&f));
+    assert_eq!(check_now(&f), DownloadState::Damaged);
+    f.downloads.repair("tiny").unwrap();
+    idle(&f).await;
+
+    let entry = listed(&f);
+    assert!(entry.installed.is_none() && entry.damaged.is_none());
+    let download = entry.download.unwrap();
+    assert_eq!(download.state, DownloadState::Failed);
+    assert!(download.message.unwrap().contains("404"));
+    // The intact file is kept, and the model is refused in plain words.
+    assert_eq!(download.received, f.model.tokenizer.bytes);
+    assert!(refusal(&f).unwrap().contains("isn't fully downloaded"));
+}
+
+#[tokio::test]
+async fn a_repair_without_enough_storage_reports_it() {
+    let (mut f, _server, _) = installed(Behavior::default()).await;
+    corrupt(&model_path(&f));
+    f.downloads = Arc::new(reopen(&f).with_free_space(|_| Ok(0)));
+    assert_eq!(check_now(&f), DownloadState::Damaged);
+    let error = f.downloads.repair("tiny").unwrap_err();
+    assert!(error.contains("free storage"), "{error}");
+    let download = listed(&f).download.unwrap();
+    assert_eq!(download.state, DownloadState::Failed);
+    assert_eq!(download.message, Some(error));
+}
+
+#[tokio::test]
+async fn a_failed_load_checks_catalog_models_once_and_leaves_imported_ones_alone() {
+    use crate::runtime::FlareNative;
+    // The fixture's files are not a real model, so every load fails.
+    let (f, _server, _) = installed(Behavior::default()).await;
+    let native = FlareNative::new(None);
+    native.set_guard(Arc::new(CatalogGuard(f.downloads.clone())));
+
+    // Where phones put imported files: beside the catalog models' folders.
+    let own = ModelFiles {
+        model: f.downloads.root.join("own.gguf"),
+        tokenizer: f.downloads.root.join("tokenizer.json"),
+    };
+    std::fs::write(&own.model, b"not a model").unwrap();
+    std::fs::write(&own.tokenizer, b"{}").unwrap();
+    let events = f.events.lock().unwrap().len();
+    let error = native.prepare(own.clone()).await.unwrap_err();
+    assert!(!error.contains("damage"), "{error}");
+    idle(&f).await;
+    assert_eq!(
+        f.events.lock().unwrap().len(),
+        events,
+        "nothing was checked"
+    );
+    assert_eq!(std::fs::read(&own.model).unwrap(), b"not a model");
+    assert!(listed(&f).damaged.is_none());
+
+    // Intact catalog files are checked once, not on every message.
+    let error = native.prepare(files(&f)).await.unwrap_err();
+    assert!(error.contains("checking the model's files"), "{error}");
+    idle(&f).await;
+    assert!(listed(&f).installed.is_some());
+    let error = native.prepare(files(&f)).await.unwrap_err();
+    assert!(!error.contains("checking"), "{error}");
+}
+
+#[tokio::test]
+async fn a_failed_load_of_a_corrupt_catalog_model_takes_it_out_of_use() {
+    use crate::runtime::FlareNative;
+    let (f, _server, _) = installed(Behavior::default()).await;
+    let native = FlareNative::new(None);
+    native.set_guard(Arc::new(CatalogGuard(f.downloads.clone())));
+    corrupt(&model_path(&f));
+    let error = native.prepare(files(&f)).await.unwrap_err();
+    assert!(error.contains("checking the model's files"), "{error}");
+    idle(&f).await;
+    assert!(listed(&f).damaged.is_some());
+    let loads = native.loads();
+    let error = native.prepare(files(&f)).await.unwrap_err();
+    assert!(error.contains("Download again"), "{error}");
+    assert_eq!(native.loads(), loads, "the engine never opened it");
+}

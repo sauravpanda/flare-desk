@@ -6,7 +6,14 @@ import type { Settings } from "./types";
 
 /** Mirrors `models::DownloadState` in src-tauri. */
 export type DownloadState =
-  "downloading" | "verifying" | "paused" | "installed" | "failed" | "cancelled";
+  | "downloading"
+  | "verifying"
+  | "paused"
+  | "installed"
+  | "failed"
+  | "cancelled"
+  | "checking"
+  | "damaged";
 export type Progress = {
   id: string;
   state: DownloadState;
@@ -33,6 +40,11 @@ export type CatalogModel = {
 };
 export type ModelEntry = CatalogModel & {
   installed: { model: string; tokenizer: string } | null;
+  /** The files on disk don't match the catalog, so Flare won't load them. */
+  damaged?: {
+    message: string;
+    paths: { model: string; tokenizer: string };
+  } | null;
   download: Progress | null;
 };
 export type ModelsView = { models: ModelEntry[]; freeBytes: number | null };
@@ -46,6 +58,11 @@ export const modelStore =
         pause: (id: string) => invoke<void>("desk_pause_download", { id }),
         cancel: (id: string) => invoke<void>("desk_cancel_download", { id }),
         remove: (id: string) => invoke<void>("desk_delete_model", { id }),
+        /** Checks an installed model's files; the result arrives as progress. */
+        verify: (id: string) => invoke<void>("desk_verify_model", { id }),
+        stopVerify: (id: string) => invoke<void>("desk_stop_verify", { id }),
+        /** Replaces a damaged model's bad files. */
+        repair: (id: string) => invoke<void>("desk_repair_model", { id }),
         onProgress: (fn: (progress: Progress) => void) =>
           listen<Progress>("model-download", (event) => fn(event.payload)),
       }
@@ -90,13 +107,26 @@ export function fraction(progress: Pick<Progress, "received" | "total">) {
 }
 
 export type EntryStatus =
-  "available" | "downloading" | "verifying" | "paused" | "failed" | "installed";
+  | "available"
+  | "downloading"
+  | "verifying"
+  | "paused"
+  | "failed"
+  | "installed"
+  | "checking"
+  | "damaged";
 /** What a catalog entry's row or card should show. */
 export function entryStatus(entry: ModelEntry): EntryStatus {
-  if (entry.installed) return "installed";
+  // Work under way wins over what the last listing said about the files.
   switch (entry.download?.state) {
+    case "checking":
     case "downloading":
     case "verifying":
+      return entry.download.state;
+  }
+  if (entry.damaged) return "damaged";
+  if (entry.installed) return "installed";
+  switch (entry.download?.state) {
     case "paused":
     case "failed":
       return entry.download.state;
@@ -111,11 +141,8 @@ export function enoughSpace(entry: CatalogModel, view: ModelsView) {
 }
 
 export function isActiveModel(entry: ModelEntry, settings: Settings) {
-  return (
-    !!entry.installed &&
-    settings.runtime === "native" &&
-    settings.modelPath === entry.installed.model
-  );
+  const path = entry.installed?.model ?? entry.damaged?.paths.model;
+  return !!path && settings.runtime === "native" && settings.modelPath === path;
 }
 
 /** Loads an installed model into the engine, then makes it the one Flare uses. */
@@ -162,7 +189,7 @@ export function useModels() {
           },
       );
       // A finished, failed or stopped download changes files on disk.
-      if (progress.state !== "downloading" && progress.state !== "verifying")
+      if (!["downloading", "verifying", "checking"].includes(progress.state))
         void refresh();
     });
     return () => {
