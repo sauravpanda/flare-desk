@@ -803,5 +803,8 @@ pub fn transition(task: &mut Task, next: Status) -> Result<(), String> {
     Ok(())
 }
 #[cfg(test)]
+#[path = "probe_tests.rs"]
+mod probe_tests;
+#[cfg(test)]
 #[path = "host_tests.rs"]
 mod tests;

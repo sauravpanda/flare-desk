@@ -1,0 +1,265 @@
+//! Live folder-workflow probe: runs the real host, with a folder grant, against
+//! a real model and records what the model did. It establishes model results
+//! the deterministic tests cannot, so it is ignored by default and configured
+//! through the environment (see docs/quality-gates.md, "Folder workflow"):
+//!
+//! - `FLARE_PROBE_RUNTIME`: `native` (in-process flarellm) or `http` (a local
+//!   OpenAI-compatible server such as llama-server, through the HTTP adapter).
+//! - `FLARE_PROBE_MODEL` / `FLARE_PROBE_TOKENIZER`: GGUF and tokenizer.json (native).
+//! - `FLARE_PROBE_ENDPOINT` / `FLARE_PROBE_MODEL_NAME`: server origin and model (http).
+//! - `FLARE_PROBE_REPORT`: where to write the JSON transcript.
+//! - `FLARE_PROBE_CASES`: comma-separated case ids to run (default: all).
+//! - `FLARE_PROBE_APPROVE`: `deny` to deny proposed notes (default: approve).
+//!
+//! Every case is its own conversation over a freshly written copy of the
+//! fixture folder, so cases never see each other's notes.
+use super::*;
+use crate::runtime::{FlareHttp, FlareNative, Runtimes};
+use crate::store::defaults;
+use serde_json::{json, Value};
+use std::{
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+fn env(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|v| !v.trim().is_empty())
+}
+fn fixture() -> Value {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/quality-v1.json");
+    let text = std::fs::read_to_string(&path).expect("quality fixture is readable");
+    serde_json::from_str(&text).expect("quality fixture is JSON")
+}
+/// Writes the fixture files into `root`, removing anything else there.
+fn reset_folder(root: &Path, files: &[Value]) {
+    if root.exists() {
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    std::fs::create_dir_all(root).unwrap();
+    for file in files {
+        std::fs::write(
+            root.join(file["path"].as_str().unwrap()),
+            file["content"].as_str().unwrap(),
+        )
+        .unwrap();
+    }
+}
+fn probe_settings() -> Settings {
+    let mut settings = defaults();
+    match env("FLARE_PROBE_RUNTIME").as_deref() {
+        Some("native") => {
+            settings.runtime = RuntimeKind::Native;
+            settings.model_path = Some(env("FLARE_PROBE_MODEL").expect("FLARE_PROBE_MODEL"));
+            settings.tokenizer_path =
+                Some(env("FLARE_PROBE_TOKENIZER").expect("FLARE_PROBE_TOKENIZER"));
+        }
+        Some("http") => {
+            settings.runtime = RuntimeKind::Http;
+            if let Some(endpoint) = env("FLARE_PROBE_ENDPOINT") {
+                settings.endpoint = endpoint;
+            }
+            if let Some(model) = env("FLARE_PROBE_MODEL_NAME") {
+                settings.model = model;
+            }
+        }
+        other => panic!("FLARE_PROBE_RUNTIME must be native or http, not {other:?}"),
+    }
+    settings
+}
+/// Waits until the task is neither active nor owned by a worker.
+async fn wait_settled(host: &Host, id: &str, limit: Duration) -> Task {
+    let started = Instant::now();
+    loop {
+        let task = host.store.lock().unwrap().task(id).unwrap();
+        if !task.state.active() && host.cancel.lock().unwrap().is_none() {
+            return task;
+        }
+        assert!(started.elapsed() < limit, "task {id} did not settle");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+fn message_json(m: &Message) -> Value {
+    json!({
+        "role": m.role,
+        "content": m.content,
+        "toolCalls": m.tool_calls,
+        "name": m.name,
+        "isError": m.is_error,
+        "interrupted": m.interrupted,
+    })
+}
+/// Files in the folder that are not fixture files: the notes the model saved.
+fn new_files(root: &Path, files: &[Value]) -> Vec<Value> {
+    let known: Vec<&str> = files.iter().filter_map(|f| f["path"].as_str()).collect();
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(root).unwrap().filter_map(Result::ok) {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !known.contains(&name.as_str()) && !name.starts_with('.') {
+            out.push(json!({
+                "path": name,
+                "content": std::fs::read_to_string(entry.path()).unwrap_or_default(),
+            }));
+        }
+    }
+    out
+}
+
+/// Prints the exact system prompt the model receives with tools enabled, so
+/// its token count can be checked against the native context.
+#[tokio::test]
+#[ignore = "prints the rendered tool prompt; run with --nocapture"]
+async fn dump_tool_prompt() {
+    let turns = crate::runtime::render(
+        &defaults(),
+        vec![Message::new("user", "Who is the team lead?".into())],
+        Some(&ToolContext {
+            folder: "shared".into(),
+            tools: tools::registry(),
+        }),
+    );
+    if let Some(path) = env("FLARE_PROBE_PROMPT_OUT") {
+        std::fs::write(&path, &turns[0].content).unwrap();
+    }
+    println!("{}", turns[0].content);
+}
+
+#[tokio::test]
+#[ignore = "needs a real model; configure FLARE_PROBE_* (docs/quality-gates.md)"]
+async fn live_folder_probe() {
+    let settings = probe_settings();
+    let fixture = fixture();
+    let workflow = &fixture["folderWorkflow"];
+    let files = workflow["files"].as_array().expect("folderWorkflow.files");
+    let only: Option<Vec<String>> =
+        env("FLARE_PROBE_CASES").map(|s| s.split(',').map(|c| c.trim().to_string()).collect());
+    let approve = env("FLARE_PROBE_APPROVE").as_deref() != Some("deny");
+    let base = std::env::temp_dir().join(format!("desk-probe-{}", id()));
+    // Not "shared": the prompt says "shared folder", and a folder of that name hid
+    // whether a model prefixes paths with the folder's label.
+    let root = base.join("project");
+    let db_path = base.join("probe.sqlite3");
+    std::fs::create_dir_all(&base).unwrap();
+    let store = Store::open(&db_path).unwrap();
+    let runtime = Arc::new(Runtimes {
+        http: FlareHttp,
+        native: FlareNative::new(None),
+    });
+    let host = Host::new(store, runtime).unwrap();
+    reset_folder(&root, files);
+    let grant = host
+        .grant_folder(&root.to_string_lossy())
+        .expect("the probe folder can be shared");
+    let mut results = Vec::new();
+    for case in workflow["cases"].as_array().expect("folderWorkflow.cases") {
+        let case_id = case["id"].as_str().unwrap();
+        if only
+            .as_ref()
+            .is_some_and(|ids| !ids.iter().any(|i| i == case_id))
+        {
+            continue;
+        }
+        reset_folder(&root, files);
+        let conversation = Conversation {
+            id: id(),
+            title: case_id.into(),
+            updated_at: now(),
+            messages: vec![Message::new(
+                "user",
+                case["prompt"].as_str().unwrap().into(),
+            )],
+        };
+        let started = Instant::now();
+        let task = host
+            .submit(Submit {
+                idempotency_key: id(),
+                conversation: conversation.clone(),
+                settings: settings.clone(),
+                retry_of: None,
+                grant_id: Some(grant.id.clone()),
+            })
+            .unwrap();
+        let mut approvals = Vec::new();
+        let task = loop {
+            let task = wait_settled(&host, &task.id, Duration::from_secs(30 * 60)).await;
+            if task.state != Status::WaitingForApproval || task.needs_review {
+                break task;
+            }
+            let approval = host
+                .snapshot()
+                .unwrap()
+                .approvals
+                .into_iter()
+                .find(|a| a.task_id == task.id && a.state == "pending")
+                .expect("a pending approval for the waiting task");
+            approvals.push(json!({
+                "tool": approval.tool,
+                "target": approval.target,
+                "arguments": approval.arguments,
+                "decision": if approve { "approved" } else { "denied" },
+            }));
+            if approve {
+                host.approve(&approval.id).unwrap();
+            } else {
+                host.deny(&approval.id).unwrap();
+            }
+        };
+        let elapsed = started.elapsed().as_millis() as u64;
+        let messages = host
+            .store
+            .lock()
+            .unwrap()
+            .conversation(&conversation.id)
+            .unwrap()
+            .messages;
+        let calls: Vec<Value> = messages
+            .iter()
+            .filter(|m| m.role == "assistant")
+            .flat_map(|m| m.tool_calls.iter().flatten())
+            .map(|c| json!({"name": c.name, "arguments": c.arguments}))
+            .collect();
+        let text = messages
+            .iter()
+            .filter(|m| m.role == "assistant")
+            .last()
+            .map(|m| m.content.clone())
+            .unwrap_or_default();
+        eprintln!(
+            "[probe] {case_id}: {:?} steps={} calls={} elapsed={elapsed}ms error={:?}",
+            task.state, task.model_steps_used, task.tool_calls_used, task.error
+        );
+        for call in &calls {
+            eprintln!("[probe]   call {}", call);
+        }
+        eprintln!("[probe]   final: {}", text.replace('\n', "\\n"));
+        results.push(json!({
+            "id": case_id,
+            "state": task.state,
+            "error": task.error,
+            "modelSteps": task.model_steps_used,
+            "toolCallsUsed": task.tool_calls_used,
+            "elapsedMs": elapsed,
+            "text": text,
+            "toolCalls": calls,
+            "approvals": approvals,
+            "writtenFiles": new_files(&root, files),
+            "messages": messages.iter().map(message_json).collect::<Vec<_>>(),
+        }));
+    }
+    let report = json!({
+        "fixtureVersion": fixture["version"],
+        "runtime": settings.runtime,
+        "modelPath": settings.model_path,
+        "endpoint": if settings.runtime == RuntimeKind::Http { Some(&settings.endpoint) } else { None },
+        "modelName": if settings.runtime == RuntimeKind::Http { Some(&settings.model) } else { None },
+        "capturedAt": now(),
+        "folderResults": results,
+    });
+    let out = env("FLARE_PROBE_REPORT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("target/folder-probe-report.json")
+        });
+    std::fs::write(&out, serde_json::to_string_pretty(&report).unwrap()).unwrap();
+    eprintln!("[probe] report written to {}", out.display());
+    let _ = std::fs::remove_dir_all(&base);
+}
