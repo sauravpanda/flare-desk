@@ -237,6 +237,7 @@ async fn live_folder_probe() {
             "error": task.error,
             "modelSteps": task.model_steps_used,
             "toolCallsUsed": task.tool_calls_used,
+            "nudged": task.nudged,
             "elapsedMs": elapsed,
             "text": text,
             "toolCalls": calls,

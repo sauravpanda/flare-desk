@@ -59,6 +59,8 @@ fn task(c: &Conversation, state: Status) -> Task {
         grant_id: Some("the-grant".into()),
         model_steps_used: 1,
         tool_calls_used: 1,
+        nudged: false,
+        note_refused: false,
     }
 }
 fn approval(task: &Task, state: &str) -> Approval {
@@ -75,6 +77,7 @@ fn approval(task: &Task, state: &str) -> Approval {
         state: state.into(),
         created_at: 1,
         decided_at: None,
+        without_reading: false,
     }
 }
 /// One conversation per state, each with a task; the open ones also have an
@@ -396,4 +399,23 @@ fn files_are_written_whole_and_privately() {
     assert!(write_file(&dir.0.join("missing/export.json"), b"x").is_err());
     assert!(read_file(&dir.0).is_err());
     assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 1);
+}
+
+#[test]
+fn a_host_note_survives_export_and_import_as_a_note() {
+    let (from, to) = (Dir::new(), Dir::new());
+    let mut store = from.store();
+    let mut c = conversation("Nudged");
+    c.messages
+        .insert(1, Message::new("assistant", "Let me read the file.".into()));
+    c.messages.insert(2, Message::host_note(crate::host::NUDGE));
+    let mut t = task(&c, Status::Completed);
+    store.save(&mut t, Some(&c), "submitted").unwrap();
+    let file = parse_value(&raw(&export(&store).unwrap())).unwrap();
+    let mut target = to.store();
+    assert_eq!(import(&mut target, file).unwrap().added, 1);
+    let restored = &target.snapshot().unwrap().conversations[0];
+    assert!(restored.messages[2].is_host_note());
+    assert_eq!(restored.messages[2].content, crate::host::NUDGE);
+    assert_eq!(restored.messages.len(), c.messages.len());
 }

@@ -71,6 +71,8 @@ export type Approval = {
   state: "pending" | "approved" | "applied" | "failed" | "denied" | "expired";
   createdAt: number;
   decidedAt: number | null;
+  /** The model proposed this note without having read any file in the folder. */
+  withoutReading?: boolean;
 };
 export type TaskEvent = {
   id: string;

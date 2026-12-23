@@ -22,6 +22,10 @@ enum Flow {
     Done,
 }
 const TOOLS_DISABLED: &str = "Unknown or unauthorized tool rejected; tools are disabled for this task. Share a folder to enable them.";
+/// Told to the model when it proposes a note before reading anything.
+pub const NOTE_NEEDS_READ: &str = "No note was proposed: nothing has been read in this conversation. Read or search the files first, then write the note from what you read. If the user gave you the note's content themselves, propose it again as it is.";
+/// The host's one nudge when a reply describes a call but makes none.
+pub const NUDGE: &str = "You described using a tool but made no call. If you need it, reply with only its <tool_call> block now; otherwise answer the user from the tool results above.";
 impl Host {
     pub fn new(mut store: Store, runtime: Arc<dyn Runtime>) -> Result<Arc<Self>, String> {
         store.recover()?;
@@ -167,6 +171,8 @@ impl Host {
             grant_id: input.grant_id,
             model_steps_used: 0,
             tool_calls_used: 0,
+            nudged: false,
+            note_refused: false,
         };
         conversation.messages.push(assistant);
         store.save(&mut task, Some(&conversation), "submitted")?;
@@ -446,13 +452,23 @@ impl Host {
                 let last = c.messages.last_mut().expect("conversation has messages");
                 if last.role == "assistant" {
                     last.interrupted = false;
-                    self.persist(&mut task, &c, Some(Status::Completed), "finished")?;
-                    if task.state == Status::Cancelling {
-                        continue;
+                    // Once per task, a reply that describes a call instead of
+                    // making one gets one more step, within the step budget.
+                    let nudge = task.grant_id.is_some()
+                        && !task.nudged
+                        && task.model_steps_used < task.budget.model_steps
+                        && narrates_call(&last.content);
+                    if !nudge {
+                        self.persist(&mut task, &c, Some(Status::Completed), "finished")?;
+                        if task.state == Status::Cancelling {
+                            continue;
+                        }
+                        return Ok(());
                     }
-                    return Ok(());
+                    task.nudged = true;
+                    c.messages.push(Message::host_note(NUDGE));
                 }
-                // The model's calls are answered: give it another step.
+                // The model's calls are answered (or it was nudged): another step.
                 task.model_steps_used += 1;
                 if task.model_steps_used > task.budget.model_steps {
                     task.error = Some("Step budget exhausted before the model finished. Retry to start a new attempt.".into());
@@ -527,6 +543,20 @@ impl Host {
         };
         match action {
             Action::WriteNote { path, content } => {
+                // A note is written from what was read: every model size
+                // tried proposing one first, with invented facts. The first
+                // such proposal is refused, to the model, before anything is
+                // shown to the user. A second one may be dictated content
+                // ("save a note saying buy milk"), so it reaches the user,
+                // marked as written without reading.
+                let without_reading = !has_read(c);
+                if without_reading && !task.note_refused {
+                    task.note_refused = true;
+                    reject(self, task, c, NOTE_NEEDS_READ.into())?;
+                    return Ok(Flow::Continue);
+                }
+                // The approval shows and binds the path as it will be written.
+                let path = folder.normalize(&path).into_owned();
                 let expected = match folder.version(&path) {
                     Ok(version) => version,
                     Err(message) => {
@@ -553,6 +583,7 @@ impl Host {
                     state: "pending".into(),
                     created_at: now(),
                     decided_at: None,
+                    without_reading,
                 };
                 self.checkpoint(
                     task,
@@ -767,6 +798,70 @@ impl Host {
             }
         }
     }
+}
+/// Whether a read tool has returned a result anywhere in the conversation: a
+/// note in a later turn may rest on what an earlier turn read.
+fn has_read(c: &Conversation) -> bool {
+    c.messages.iter().any(|m| {
+        m.role == "tool"
+            && !m.is_error
+            && matches!(
+                m.name.as_deref(),
+                Some("list_files" | "search_files" | "read_file")
+            )
+    })
+}
+/// A short reply that announces a tool action ("Let me read the file.") or
+/// denies having access to the files, with no call made. Deliberately narrow:
+/// an answer that merely mentions a file or a verb is never held back.
+fn narrates_call(text: &str) -> bool {
+    const MAX_CHARS: usize = 400;
+    const INTENT: [&str; 9] = [
+        "let me ",
+        "i will ",
+        "i'll ",
+        "i need to ",
+        "i should ",
+        "i am going to ",
+        "i'm going to ",
+        "first, i ",
+        "let's ",
+    ];
+    const VERBS: [&str; 10] = [
+        "read", "open", "search", "look", "list", "check", "find", "write", "save", "call",
+    ];
+    const DENIAL: [&str; 6] = [
+        "cannot access",
+        "can't access",
+        "cannot directly access",
+        "do not have access",
+        "don't have access",
+        "unable to access",
+    ];
+    let text = text.trim();
+    if text.is_empty() || text.chars().count() > MAX_CHARS || text.contains("<tool_call") {
+        return false;
+    }
+    let lower = text.to_lowercase();
+    if DENIAL.iter().any(|d| lower.contains(d)) {
+        return true;
+    }
+    // Intent and verb in the same sentence, the verb within a few words.
+    lower.split(['.', '!', '?', '\n']).any(|sentence| {
+        INTENT.iter().any(|lead| {
+            sentence.find(lead).is_some_and(|at| {
+                let after = &sentence[at + lead.len()..];
+                let window: String = after
+                    .split_whitespace()
+                    .take(4)
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                VERBS
+                    .iter()
+                    .any(|verb| window.split_whitespace().any(|w| w.starts_with(verb)))
+            })
+        })
+    })
 }
 /// The calls of the latest assistant message that no tool message answers yet.
 fn outstanding_calls(c: &Conversation) -> Vec<ToolCall> {

@@ -8,7 +8,7 @@ import {
 } from "react";
 import { Flame } from "lucide-react";
 import Markdown, { type Components } from "react-markdown";
-import { ToolCalls, ToolResult } from "./ToolActivity";
+import { HostNote, ToolCalls, ToolResult } from "./ToolActivity";
 import type { Message } from "./types";
 
 // Within this distance of the end, the reader is "at the bottom" and a
@@ -63,6 +63,7 @@ const MessageItem = memo(
     busy: boolean;
   }) {
     if (m.role === "tool") return <ToolResult message={m} />;
+    if (m.role === "user" && m.name === "host") return <HostNote message={m} />;
     // A message that only carried tool calls has nothing to say yet; its
     // activity rows stand in for the text.
     const calls = m.toolCalls ?? [];

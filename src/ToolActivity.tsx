@@ -37,6 +37,19 @@ export function ToolCalls({ calls }: { calls: ToolCall[] }) {
   );
 }
 
+/**
+ * A note the host wrote to the model (a user turn to the model, not the
+ * user's words): the nudge to make the call it described.
+ */
+export function HostNote({ message }: { message: Message }) {
+  return (
+    <p className="host-note" aria-label="Note from Flare Desk">
+      <Wrench size={12} aria-hidden="true" />
+      <span>{message.content}</span>
+    </p>
+  );
+}
+
 /** One tool result: a collapsed row that expands to the full, bounded output. */
 export function ToolResult({ message }: { message: Message }) {
   const name = message.name || "tool";
@@ -96,6 +109,14 @@ export function ApprovalCard({
           </small>
         </div>
       </header>
+      {approval.withoutReading && (
+        <p className="approval-warning">
+          <AlertTriangle size={13} aria-hidden="true" />
+          <span>
+            Written without reading any file in the folder: check its facts.
+          </span>
+        </p>
+      )}
       <pre>{content}</pre>
       <div className="approval-actions">
         <button

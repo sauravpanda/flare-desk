@@ -65,6 +65,8 @@ pub struct ToolCall {
     pub name: String,
     pub arguments: Value,
 }
+/// The `name` of a user-role message the host wrote, not the user.
+pub const HOST_NOTE: &str = "host";
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Message {
@@ -102,6 +104,18 @@ impl Message {
             name: None,
             is_error: false,
         }
+    }
+    /// A short instruction from the host to the model, shown in the transcript
+    /// as a note rather than as something the user said. It is a user turn to
+    /// the model, never a system or assistant one.
+    pub fn host_note(content: &str) -> Self {
+        Self {
+            name: Some(HOST_NOTE.into()),
+            ..Self::new("user", content.into())
+        }
+    }
+    pub fn is_host_note(&self) -> bool {
+        self.role == "user" && self.name.as_deref() == Some(HOST_NOTE)
     }
     pub fn tool_result(call: &ToolCall, content: String, is_error: bool) -> Self {
         Self {
@@ -214,6 +228,14 @@ pub struct Task {
     pub model_steps_used: u32,
     #[serde(default)]
     pub tool_calls_used: u32,
+    /// The one extra step a tool task gets when the model describes a call
+    /// instead of making one has been spent.
+    #[serde(default)]
+    pub nudged: bool,
+    /// The one refusal of a note proposed before any read has been spent; the
+    /// next such proposal reaches the user, marked.
+    #[serde(default)]
+    pub note_refused: bool,
 }
 /// Permission to use the file tools inside one folder, on one device. A grant
 /// is revoked, never deleted, so the activity record stays explainable.
@@ -251,6 +273,10 @@ pub struct Approval {
     pub state: String,
     pub created_at: u64,
     pub decided_at: Option<u64>,
+    /// The model proposed this note without any read tool having returned a
+    /// result in the conversation; the card says so.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub without_reading: bool,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
