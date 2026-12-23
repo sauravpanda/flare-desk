@@ -1,0 +1,21 @@
+"$schema" = "schemas/schema.json"
+
+[default]
+description = """
+Everything the phone actuator offers, for the app's own window. Reads
+(`status`, `tree`, `screenshot`) report the screen; writes (`tap`, `type_text`,
+`swipe`, `press`, `launch`) act on it; `request_permission` opens the system
+accessibility settings. Nothing runs until the user turns the accessibility
+service on there.
+"""
+permissions = [
+  "allow-status",
+  "allow-request-permission",
+  "allow-tree",
+  "allow-screenshot",
+  "allow-tap",
+  "allow-type-text",
+  "allow-swipe",
+  "allow-press",
+  "allow-launch",
+]

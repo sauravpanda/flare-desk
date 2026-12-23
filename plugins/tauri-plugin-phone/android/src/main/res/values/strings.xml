@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="phone_service_label">Flare Desk</string>
+    <string name="phone_service_description">Lets Flare Desk read the screen and tap, type, swipe and open apps for you. It acts only when you use the phone controls in the app, and nothing it reads leaves your phone.</string>
+</resources>

@@ -39,6 +39,8 @@ import { isExtension } from "./browser-context";
 import ContextAttachment from "./ContextAttachment";
 import Onboarding from "./Onboarding";
 import ModelManager from "./ModelManager";
+import PhoneDev from "./PhoneDev";
+import { phoneControl } from "./phone-control";
 import { MessageList } from "./MessageList";
 import { modelStore } from "./models";
 import { phoneQuery, useKeyboardInset, useMediaQuery } from "./phone";
@@ -970,6 +972,16 @@ function SettingsDialog({
               --host 127.0.0.1 --port 8080 --model /path/to/model.gguf
             </code>
             <p>The server must have a model loaded before you can chat.</p>
+          </details>
+        )}
+        {phoneControl && (
+          <details className="phone-dev-section">
+            <summary>Phone control (developer preview)</summary>
+            <p>
+              Reads the screen and taps through an accessibility service you
+              turn on. Nothing here is available to the model yet.
+            </p>
+            <PhoneDev />
           </details>
         )}
         <div className="dialog-footer">

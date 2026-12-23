@@ -1,6 +1,10 @@
 mod contract;
 mod host;
 mod models;
+// Phone tools: the registry and executor the host will use once phone control
+// joins the model loop. Not called by the host yet.
+#[allow(dead_code)]
+mod phone_tools;
 mod runtime;
 mod store;
 mod tools;
@@ -235,6 +239,7 @@ pub fn run() {
     let native = FlareNative::new(FlareNative::platform_threads());
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_phone::init())
         .setup(move |app| {
             let data = app.path().app_data_dir();
             let models = data
