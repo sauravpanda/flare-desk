@@ -193,9 +193,34 @@ impl Folder {
     fn outside(path: &str) -> String {
         format!("\"{path}\" is outside the shared folder.")
     }
+    /// Small models prefix paths with the folder's own name ("project/team.md"
+    /// for `team.md` in a folder called "project"). The prefix is dropped only
+    /// when the folder holds nothing of that name, so a real subfolder (or a
+    /// link) called like its parent is never bypassed. The result goes through
+    /// the same checks as any other path.
+    pub fn normalize<'a>(&self, path: &'a str) -> std::borrow::Cow<'a, str> {
+        let Some(label) = self.root.file_name() else {
+            return path.into();
+        };
+        let mut components = Path::new(path).components();
+        match components.next() {
+            Some(Component::Normal(first))
+                if first == label && std::fs::symlink_metadata(self.root.join(first)).is_err() =>
+            {
+                let rest = components.as_path();
+                if rest.as_os_str().is_empty() {
+                    ".".into()
+                } else {
+                    rest.to_string_lossy().into_owned().into()
+                }
+            }
+            _ => path.into(),
+        }
+    }
     /// A path that exists: canonical (symlinks followed) and inside the root.
     fn resolve_existing(&self, path: &str) -> Result<PathBuf, String> {
         check_relative(path)?;
+        let path = &*self.normalize(path);
         let full = self
             .root
             .join(path)
@@ -210,6 +235,7 @@ impl Folder {
     /// and the file itself may not be a symlink (which could point outside).
     fn resolve_for_write(&self, path: &str) -> Result<PathBuf, String> {
         check_relative(path)?;
+        let path = &*self.normalize(path);
         let joined = self.root.join(path);
         let (Some(parent), Some(name)) = (joined.parent(), joined.file_name()) else {
             return Err(Self::outside(path));

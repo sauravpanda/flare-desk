@@ -1872,6 +1872,16 @@ details code {
   align-items: center;
   gap: 6px;
 }
+.host-note {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 14px 44px;
+  padding: 6px 12px;
+  border-left: 2px solid var(--border-subtle);
+  color: var(--text-secondary);
+  font-size: 12px;
+}
 .tool-result {
   margin: 0 0 14px 44px;
   border: 1px solid var(--border-subtle);

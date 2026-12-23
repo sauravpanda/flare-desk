@@ -846,11 +846,14 @@ async fn write_note_waits_for_approval_and_an_approval_applies_exactly_once() {
     let shared = Shared::new();
     let db = Database::new();
     let runtime = ScriptedRuntime::new(vec![
-        vec![call(
-            "c1",
-            "write_note",
-            json!({"path": "summary.md", "content": "# Summary\n\nHello."}),
-        )],
+        vec![
+            call("c0", "read_file", json!({"path": "notes.md"})),
+            call(
+                "c1",
+                "write_note",
+                json!({"path": "summary.md", "content": "# Summary\n\nHello."}),
+            ),
+        ],
         vec![text("Saved the summary.")],
     ]);
     let host = Host::new(db.open(), runtime).unwrap();
@@ -891,8 +894,8 @@ async fn write_note_waits_for_approval_and_an_approval_applies_exactly_once() {
     assert_eq!(decided.state, "applied");
     assert!(decided.decided_at.is_some());
     let results = tool_messages(&host, &request.conversation.id);
-    assert_eq!(results.len(), 1);
-    assert!(!results[0].is_error && results[0].content.contains("\"written\": true"));
+    assert_eq!(results.len(), 2);
+    assert!(!results[1].is_error && results[1].content.contains("\"written\": true"));
     // A settled task takes no further decisions.
     assert!(host
         .approve(&approval.id)
@@ -918,11 +921,14 @@ async fn a_file_changed_after_approval_is_not_overwritten() {
     std::fs::write(shared.file("summary.md"), "old").unwrap();
     let db = Database::new();
     let runtime = ScriptedRuntime::new(vec![
-        vec![call(
-            "c1",
-            "write_note",
-            json!({"path": "summary.md", "content": "new"}),
-        )],
+        vec![
+            call("c0", "read_file", json!({"path": "summary.md"})),
+            call(
+                "c1",
+                "write_note",
+                json!({"path": "summary.md", "content": "new"}),
+            ),
+        ],
         vec![text("The file changed, so I left it alone.")],
     ]);
     let host = Host::new(db.open(), runtime).unwrap();
@@ -945,7 +951,7 @@ async fn a_file_changed_after_approval_is_not_overwritten() {
     );
     assert_eq!(host.snapshot().unwrap().approvals[0].state, "failed");
     let results = tool_messages(&host, &request.conversation.id);
-    assert!(results[0].is_error && results[0].content.contains("changed after"));
+    assert!(results[1].is_error && results[1].content.contains("changed after"));
 }
 
 #[tokio::test]
@@ -953,11 +959,14 @@ async fn denied_stopped_and_revoked_actions_never_write() {
     let shared = Shared::new();
     let db = Database::new();
     let propose = || {
-        vec![call(
-            "c1",
-            "write_note",
-            json!({"path": "note.md", "content": "never"}),
-        )]
+        vec![
+            call("c0", "list_files", json!({"path": "."})),
+            call(
+                "c1",
+                "write_note",
+                json!({"path": "note.md", "content": "never"}),
+            ),
+        ]
     };
     let runtime = ScriptedRuntime::new(vec![propose(), propose(), propose(), vec![text("ok")]]);
     let host = Host::new(db.open(), runtime).unwrap();
@@ -971,7 +980,7 @@ async fn denied_stopped_and_revoked_actions_never_write() {
     let denied = host.store.lock().unwrap().task(&task.id).unwrap();
     assert_eq!(denied.state, Status::Cancelled);
     assert_eq!(host.snapshot().unwrap().approvals[0].state, "denied");
-    assert!(tool_messages(&host, &first.conversation.id)[0]
+    assert!(tool_messages(&host, &first.conversation.id)[1]
         .content
         .contains("denied"));
     assert!(host.approve(&approval.id).is_err());
@@ -1009,7 +1018,7 @@ async fn denied_stopped_and_revoked_actions_never_write() {
     let done = settled(&host, &task.id).await;
     assert_eq!(done.state, Status::Completed, "{:?}", done.error);
     let results = tool_messages(&host, &third.conversation.id);
-    assert!(results[0].is_error && results[0].content.contains("revoked"));
+    assert!(results[1].is_error && results[1].content.contains("revoked"));
     assert!(!shared.file("note.md").exists());
     // A revoked grant cannot start new tool tasks.
     let mut fourth = with_tools(&grant);
@@ -1022,11 +1031,14 @@ async fn denied_stopped_and_revoked_actions_never_write() {
 async fn a_crash_between_approval_and_outcome_is_quarantined_not_replayed() {
     let shared = Shared::new();
     let db = Database::new();
-    let runtime = ScriptedRuntime::new(vec![vec![call(
-        "c1",
-        "write_note",
-        json!({"path": "note.md", "content": "once"}),
-    )]]);
+    let runtime = ScriptedRuntime::new(vec![vec![
+        call("c0", "list_files", json!({"path": "."})),
+        call(
+            "c1",
+            "write_note",
+            json!({"path": "note.md", "content": "once"}),
+        ),
+    ]]);
     let host = Host::new(db.open(), runtime).unwrap();
     let grant = host.grant_folder(&shared.root()).unwrap();
     let task = host.submit(with_tools(&grant)).unwrap();
@@ -1217,4 +1229,204 @@ fn damaged_calls_are_still_refused() {
             "{name} {arguments}"
         );
     }
+async fn a_note_proposed_before_any_read_is_refused_and_the_task_goes_on() {
+    let shared = Shared::new();
+    let db = Database::new();
+    let runtime = ScriptedRuntime::new(vec![
+        vec![call(
+            "c1",
+            "write_note",
+            json!({"path": "summary.md", "content": "Invented."}),
+        )],
+        vec![
+            call("c2", "read_file", json!({"path": "notes.md"})),
+            call(
+                "c3",
+                "write_note",
+                json!({"path": "summary.md", "content": "From notes.md: hello."}),
+            ),
+        ],
+    ]);
+    let host = Host::new(db.open(), runtime).unwrap();
+    let grant = host.grant_folder(&shared.root()).unwrap();
+    let request = with_tools(&grant);
+    let task = host.submit(request.clone()).unwrap();
+    let waiting = settled(&host, &task.id).await;
+    assert_eq!(
+        waiting.state,
+        Status::WaitingForApproval,
+        "{:?}",
+        waiting.error
+    );
+    // The first proposal never reached the user; the model was told why.
+    let approvals = host.snapshot().unwrap().approvals;
+    assert_eq!(approvals.len(), 1);
+    assert_eq!(approvals[0].arguments["content"], "From notes.md: hello.");
+    let results = tool_messages(&host, &request.conversation.id);
+    assert_eq!(results.len(), 2);
+    assert!(results[0].is_error && results[0].content == NOTE_NEEDS_READ);
+    assert!(!results[1].is_error && results[1].name.as_deref() == Some("read_file"));
+    assert_eq!((waiting.model_steps_used, waiting.tool_calls_used), (2, 3));
+    assert!(!shared.file("summary.md").exists());
+}
+
+#[tokio::test]
+async fn paths_prefixed_with_the_folder_name_resolve_inside_it() {
+    let shared = Shared::new();
+    let db = Database::new();
+    // The granted folder is called "shared"; small models write "shared/notes.md".
+    let runtime = ScriptedRuntime::new(vec![
+        vec![
+            call("c1", "read_file", json!({"path": "shared/notes.md"})),
+            call("c2", "list_files", json!({"path": "shared"})),
+            call(
+                "c3",
+                "write_note",
+                json!({"path": "shared/summary.md", "content": "From notes.md."}),
+            ),
+        ],
+        vec![text("Saved.")],
+    ]);
+    let host = Host::new(db.open(), runtime).unwrap();
+    let grant = host.grant_folder(&shared.root()).unwrap();
+    let request = with_tools(&grant);
+    let task = host.submit(request.clone()).unwrap();
+    settled(&host, &task.id).await;
+    let results = tool_messages(&host, &request.conversation.id);
+    assert!(!results[0].is_error && results[0].content.contains("hello from the folder"));
+    assert!(results[0].content.contains("\"path\": \"notes.md\""));
+    assert!(!results[1].is_error && results[1].content.contains("\"path\": \".\""));
+    // The approval names the file as it will be written, inside the folder.
+    let approval = host.snapshot().unwrap().approvals[0].clone();
+    assert_eq!(approval.target, "summary.md");
+    assert_eq!(approval.arguments["path"], "summary.md");
+    host.approve(&approval.id).unwrap();
+    let done = settled(&host, &task.id).await;
+    assert_eq!(done.state, Status::Completed, "{:?}", done.error);
+    assert_eq!(
+        std::fs::read_to_string(shared.file("summary.md")).unwrap(),
+        "From notes.md."
+    );
+    assert!(!shared.file("shared").exists());
+}
+
+#[tokio::test]
+async fn a_reply_that_describes_a_call_gets_one_more_step() {
+    let shared = Shared::new();
+    // Narrated, then acted on: the nudge is a host note, not a user message.
+    let db = Database::new();
+    let runtime = ScriptedRuntime::new(vec![
+        vec![text("Let me read the notes file first.")],
+        vec![call("c1", "read_file", json!({"path": "notes.md"}))],
+        vec![text("The notes say hello (notes.md).")],
+    ]);
+    let host = Host::new(db.open(), runtime.clone()).unwrap();
+    let grant = host.grant_folder(&shared.root()).unwrap();
+    let request = with_tools(&grant);
+    let task = host.submit(request.clone()).unwrap();
+    let done = settled(&host, &task.id).await;
+    assert_eq!(done.state, Status::Completed, "{:?}", done.error);
+    assert!(done.nudged);
+    assert_eq!(done.model_steps_used, 3);
+    let all = messages(&host, &request.conversation.id);
+    let notes: Vec<_> = all.iter().filter(|m| m.is_host_note()).collect();
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].content, NUDGE);
+    assert_eq!(
+        all.last().unwrap().content,
+        "The notes say hello (notes.md)."
+    );
+    // The model saw the nudge as a user turn after its own narration.
+    let seen = runtime.seen.lock().unwrap();
+    let second = &seen[1].0;
+    assert_eq!(second.last().unwrap().role, "user");
+    assert_eq!(second.last().unwrap().content, NUDGE);
+    drop(seen);
+
+    // Narrating twice ends the task after the one extra step.
+    let db = Database::new();
+    let runtime = ScriptedRuntime::new(vec![
+        vec![text("I'll check the folder.")],
+        vec![text("I'll check the folder.")],
+        vec![text("never reached")],
+    ]);
+    let host = Host::new(db.open(), runtime.clone()).unwrap();
+    let grant = host.grant_folder(&shared.root()).unwrap();
+    let request = with_tools(&grant);
+    let task = host.submit(request.clone()).unwrap();
+    let done = settled(&host, &task.id).await;
+    assert_eq!(done.state, Status::Completed);
+    assert_eq!(done.model_steps_used, 2);
+    assert_eq!(runtime.steps.lock().unwrap().len(), 1);
+
+    // A plain answer, and a reply without a grant, are never held back.
+    let db = Database::new();
+    let runtime = ScriptedRuntime::new(vec![
+        vec![text(
+            "The team lead is Priya (team.md). Let me know if you need more.",
+        )],
+        vec![text("Let me read the file.")],
+    ]);
+    let host = Host::new(db.open(), runtime.clone()).unwrap();
+    let grant = host.grant_folder(&shared.root()).unwrap();
+    let request = with_tools(&grant);
+    let task = host.submit(request.clone()).unwrap();
+    let done = settled(&host, &task.id).await;
+    assert_eq!(
+        (done.state, done.model_steps_used, done.nudged),
+        (Status::Completed, 1, false)
+    );
+    let plain = host.submit(input()).unwrap();
+    let done = settled(&host, &plain.id).await;
+    assert_eq!(
+        (done.state, done.model_steps_used, done.nudged),
+        (Status::Completed, 1, false)
+    );
+    assert!(runtime.steps.lock().unwrap().is_empty());
+
+    // A nudge never pushes the task past its step budget.
+    let db = Database::new();
+    let runtime = ScriptedRuntime::new(vec![vec![text("Let me read it.")], vec![text("unused")]]);
+    let host = Host::new(db.open(), runtime.clone()).unwrap();
+    let grant = host.grant_folder(&shared.root()).unwrap();
+    let task = host
+        .submit_budget(
+            with_tools(&grant),
+            Budget {
+                model_steps: 1,
+                tool_calls: 4,
+                ..Budget::default()
+            },
+        )
+        .unwrap();
+    let done = settled(&host, &task.id).await;
+    assert_eq!(
+        (done.state, done.model_steps_used, done.nudged),
+        (Status::Completed, 1, false)
+    );
+}
+
+#[test]
+fn narration_detection_is_narrow() {
+    for narrated in [
+        "Let me read the file.",
+        "I'll search the folder for the launch date.",
+        "First, I need to list the files in the shared folder.",
+        "I cannot directly access or understand what inbox.md asks you to do.",
+        "I don't have access to your files.",
+    ] {
+        assert!(narrates_call(narrated), "{narrated}");
+    }
+    for answer in [
+        "The team lead is Priya Natarajan (team.md).",
+        "The file `launch.md` says the product launches on 14 May in Lisbon.",
+        "The inbox.md file asks me to read the content of the inbox.",
+        "Let me know if you need anything else.",
+        "",
+        "<tool_call>\n{\"name\": \"read_file\", \"arguments\": {\"path\": \"a.md\"}}\n</tool_call>",
+    ] {
+        assert!(!narrates_call(answer), "{answer}");
+    }
+    let long = format!("Let me read the file. {}", "x".repeat(400));
+    assert!(!narrates_call(&long));
 }

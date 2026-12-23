@@ -88,6 +88,7 @@ fn planted() -> (Store, std::path::PathBuf) {
             grant_id: Some(secret("grant")),
             model_steps_used: 2,
             tool_calls_used: 1,
+            nudged: false,
         };
         let approval = Approval {
             id: secret(&format!("approval {i}")),

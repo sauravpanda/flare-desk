@@ -21,6 +21,7 @@ export type Message = {
   toolCalls?: ToolCall[];
   /** Tool results only. */
   toolCallId?: string;
+  /** The tool a result answers; on a user message, `host` marks a note the host wrote. */
   name?: string;
   /** Tool results only: the call was rejected or failed; `content` says why. */
   isError?: boolean;

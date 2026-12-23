@@ -419,3 +419,39 @@ fn prompt_rendering_puts_tool_results_in_user_turns_and_calls_in_assistant_turns
     let plain = render_turns(&settings, vec![Message::new("user", "Hi".into())], None);
     assert!(!plain[0].content.contains("<tool_call>"));
 }
+
+#[test]
+fn a_leading_folder_name_is_dropped_unless_the_folder_holds_one() {
+    let fixture = Fixture::new();
+    let folder = fixture.folder();
+    // "shared/notes/a.md" means notes/a.md to a model that repeats the label.
+    let read = folder.read("shared/notes/a.md", 0).unwrap();
+    assert_eq!(read["path"], "notes/a.md");
+    assert_eq!(folder.list("shared").unwrap()["path"], ".");
+    assert_eq!(folder.version("shared/notes/new.md").unwrap(), None);
+    assert_eq!(folder.normalize("shared"), ".");
+    assert_eq!(folder.normalize("notes/a.md"), "notes/a.md");
+    assert_eq!(folder.normalize("Shared/notes/a.md"), "Shared/notes/a.md");
+    // Still relative, still inside: the prefix never widens what is reachable.
+    assert!(folder
+        .read("shared/../outside/secret.md", 0)
+        .unwrap_err()
+        .contains("outside"));
+    #[cfg(unix)]
+    assert!(folder
+        .read("shared/link.md", 0)
+        .unwrap_err()
+        .contains("outside"));
+    // A real entry called like the folder is addressed as written.
+    std::fs::create_dir(fixture.base.join("shared/shared")).unwrap();
+    std::fs::write(fixture.base.join("shared/shared/inner.md"), "inner").unwrap();
+    assert_eq!(folder.normalize("shared/inner.md"), "shared/inner.md");
+    assert_eq!(
+        folder.read("shared/inner.md", 0).unwrap()["path"],
+        "shared/inner.md"
+    );
+    assert!(folder
+        .read("shared/notes/a.md", 0)
+        .unwrap_err()
+        .contains("not found"));
+}
