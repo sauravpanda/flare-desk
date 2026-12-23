@@ -3,6 +3,20 @@ export const MAX_CONTEXT_CHARS = 12000;
 export const isExtension =
   typeof chrome !== "undefined" && Boolean(chrome.runtime?.id);
 
+/**
+ * Chat and tool markers inside attached page text (`<|im_end|>`,
+ * `</tool_response>`) would end the user's turn or a result as the model
+ * reads them. The opening bracket of each becomes `‹`, so the text still
+ * reads as what it was while the tokenizer sees no marker. Only what is sent
+ * to the model changes; the stored conversation keeps the page as it was.
+ * Mirrors `neutralize` in the host (src-tauri/src/tools.rs).
+ */
+export function neutralizeMarkers(text: string): string {
+  return text.replace(
+    /<(?=\/?tool_response>|\/?tool_call>|\|[^<]{0,40}?\|>)/g,
+    "‹",
+  );
+}
 export function validateContext(value: unknown): value is PageContext {
   if (!value || typeof value !== "object") return false;
   const c = value as PageContext;
