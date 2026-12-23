@@ -215,6 +215,11 @@ async function ask(page: Page, text: string) {
   await page.getByRole("button", { name: "Send message" }).click();
 }
 
+async function openSettings(page: Page) {
+  await page.getByRole("button", { name: "Settings v0.1" }).click();
+  return page.getByRole("dialog");
+}
+
 let host: FakeHost;
 test.beforeEach(() => {
   host = new FakeHost();
@@ -278,6 +283,56 @@ test.describe("sharing a folder", () => {
     ).toBeVisible();
   });
 
+  test("a sharing error never offers to resend the last message", async ({
+    page,
+  }) => {
+    await host.attach(page);
+    await ask(page, "Hello");
+    await expect(page.getByText("Answered without the folder.")).toBeVisible();
+    host.failing.desk_grant_folder = "Choose a folder on this device.";
+    await page.getByRole("button", { name: "Share folder" }).click();
+    await expect(page.getByRole("alert")).toContainText("Choose a folder");
+    await expect(page.getByRole("button", { name: "Retry" })).toHaveCount(0);
+    await page.getByRole("button", { name: "Dismiss" }).click();
+    await expect(page.getByRole("alert")).toHaveCount(0);
+    expect(host.sent("desk_submit")).toHaveLength(1);
+  });
+
+  test("dismissing a sharing error brings back the failed reply's Retry", async ({
+    page,
+  }) => {
+    await host.attach(page);
+    await ask(page, "Hello");
+    await expect(page.getByText("Answered without the folder.")).toBeVisible();
+    Object.assign(host.task, { state: "failed", error: "Flare stopped." });
+    host.failing.desk_grant_folder = "Choose a folder on this device.";
+    await page.getByRole("button", { name: "Share folder" }).click();
+    await expect(page.getByRole("alert")).toContainText("Choose a folder");
+    await expect(page.getByRole("button", { name: "Retry" })).toHaveCount(0);
+    await page.getByRole("button", { name: "Dismiss" }).click();
+    await expect(page.getByRole("alert")).toContainText("Flare stopped.");
+    await page.getByRole("button", { name: "Retry" }).click();
+    await expect.poll(() => host.sent("desk_submit").length).toBe(2);
+    expect(host.sent("desk_submit")[1].input.retryOf).toBe("task-1");
+  });
+
+  test("Retry sends the message that failed to send, not the one before", async ({
+    page,
+  }) => {
+    await host.attach(page);
+    await ask(page, "First");
+    await expect(page.getByText("Answered without the folder.")).toBeVisible();
+    host.failing.desk_submit = "Task storage is full.";
+    await ask(page, "Second");
+    await expect(page.getByRole("alert")).toContainText("storage is full");
+    host.failing = {};
+    await page.getByRole("button", { name: "Retry" }).click();
+    await expect.poll(() => host.sent("desk_submit").length).toBe(3);
+    const { conversation, retryOf } = host.sent("desk_submit")[2].input;
+    expect(conversation.messages.at(-1).content).toBe("Second");
+    expect(retryOf).toBeNull();
+  });
+
   test("still shows the folder as shared when stopping fails", async ({
     page,
   }) => {
@@ -291,6 +346,83 @@ test.describe("sharing a folder", () => {
     await expect(
       page.getByRole("button", { name: "Stop sharing Garden" }),
     ).toBeVisible();
+    await expect(page.getByRole("button", { name: "Retry" })).toHaveCount(0);
+  });
+});
+
+test.describe("shared folders in Settings", () => {
+  test("lists a folder a new conversation left behind, until it is stopped", async ({
+    page,
+  }) => {
+    await host.attach(page);
+    await shareFolder(page);
+    host.picked = "/Users/test/Taxes";
+    await page.getByRole("button", { name: /New conversation/ }).click();
+    await page.getByRole("button", { name: "Share folder" }).click();
+    await expect(page.getByTitle("/Users/test/Taxes")).toBeVisible();
+    // The keyboard shortcut starts a new conversation the same way.
+    await page.keyboard.press("Control+n");
+    await expect(
+      page.getByRole("button", { name: "Share folder" }),
+    ).toBeVisible();
+    expect(host.sent("desk_revoke_grant")).toEqual([]);
+
+    const settings = await openSettings(page);
+    const entries = settings
+      .getByRole("region", { name: "Shared folders" })
+      .getByRole("listitem");
+    await expect(entries).toHaveCount(2);
+    await expect(entries.nth(0)).toContainText(root);
+    await expect(entries.nth(1)).toContainText("/Users/test/Taxes");
+
+    await settings.getByRole("button", { name: "Stop sharing Garden" }).click();
+    await expect(entries).toHaveCount(1);
+    await expect(entries).toContainText("Taxes");
+    await settings.getByRole("button", { name: "Stop sharing Taxes" }).click();
+    await expect(settings.getByText("No folders are shared.")).toBeVisible();
+    expect(host.sent("desk_revoke_grant")).toEqual([
+      { grantId: "grant-1" },
+      { grantId: "grant-2" },
+    ]);
+  });
+
+  test("keeps the folder listed, with the reason, when stopping fails", async ({
+    page,
+  }) => {
+    host.failing.desk_revoke_grant = "Task storage is full.";
+    await host.attach(page);
+    await shareFolder(page);
+    const settings = await openSettings(page);
+    const entry = settings.getByRole("listitem").filter({ hasText: root });
+    await entry.getByRole("button", { name: "Stop sharing Garden" }).click();
+    await expect(entry.getByRole("alert")).toHaveText("Task storage is full.");
+    host.failing = {};
+    await entry.getByRole("button", { name: "Stop sharing Garden" }).click();
+    await expect(settings.getByText("No folders are shared.")).toBeVisible();
+  });
+
+  test("is absent in the browser preview", async ({ page }) => {
+    await page.route("http://127.0.0.1:8080/v1/models", (route) =>
+      route.fulfill({ json: { data: [{ id: "flare-local" }] } }),
+    );
+    await page.goto("/");
+    const settings = await openSettings(page);
+    await expect(settings.getByText("Appearance")).toBeVisible();
+    await expect(settings.getByText("Shared folders")).toHaveCount(0);
+  });
+
+  test.describe("on an iPhone", () => {
+    test.use({
+      userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X)",
+    });
+    test("is absent, because folder tools don't exist there", async ({
+      page,
+    }) => {
+      await host.attach(page);
+      const settings = await openSettings(page);
+      await expect(settings.getByText("Appearance")).toBeVisible();
+      await expect(settings.getByText("Shared folders")).toHaveCount(0);
+    });
   });
 });
 
@@ -365,6 +497,24 @@ test.describe("reviewing a proposed note", () => {
     await expect(page.getByText("The note was not saved.")).toBeVisible();
     await expect(card(page)).toHaveCount(0);
   });
+
+  for (const action of ["approve", "deny"] as const)
+    test(`a failed ${action} keeps the decision open and never offers Retry`, async ({
+      page,
+    }) => {
+      await host.attach(page);
+      await shareFolder(page);
+      await ask(page, "Summarize the plan");
+      host.failing[`desk_${action}`] = "Task storage is full.";
+      const name = action === "approve" ? "Approve and write" : "Deny";
+      await card(page).getByRole("button", { name }).click();
+      await expect(page.getByRole("alert")).toContainText("storage is full");
+      await expect(page.getByRole("button", { name: "Retry" })).toHaveCount(0);
+      await expect(card(page).getByRole("button", { name })).toBeEnabled();
+      // Sent once: a decision is never repeated without another click.
+      expect(host.sent(`desk_${action}`)).toHaveLength(1);
+      expect(host.sent("desk_submit")).toHaveLength(1);
+    });
 
   test("a write with an unknown outcome offers no decision or retry", async ({
     page,

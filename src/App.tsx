@@ -41,6 +41,7 @@ import Onboarding from "./Onboarding";
 import ModelManager from "./ModelManager";
 import PhoneDev from "./PhoneDev";
 import { phoneControl } from "./phone-control";
+import SharedFolders from "./SharedFolders";
 import { MessageList } from "./MessageList";
 import { modelStore } from "./models";
 import { phoneQuery, useKeyboardInset, useMediaQuery } from "./phone";
@@ -79,7 +80,14 @@ export default function App() {
   const [activeId, setActiveId] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
   const [query, setQuery] = useState("");
-  const [error, setError] = useState("");
+  // `unsent` is set only when a message could not be sent, so that no other
+  // failure offers to send one again.
+  const [problem, setProblem] = useState<{
+    text: string;
+    unsent?: { retry: boolean; text: string };
+  }>({ text: "" });
+  const error = problem.text;
+  const setError = (text: string) => setProblem({ text });
   const storageError = host.error;
   const [status, setStatus] = useState<"checking" | "online" | "offline">(
     "checking",
@@ -189,6 +197,7 @@ export default function App() {
         event.preventDefault();
         if (!busy) {
           setActiveId(null);
+          setPickedGrant(null);
           setContext(null);
           setDraft("");
           setError("");
@@ -271,7 +280,10 @@ export default function App() {
       setHistoryOpen(false);
       setDraft("");
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setProblem({
+        text: e instanceof Error ? e.message : String(e),
+        unsent: { retry, text },
+      });
     }
   }
 
@@ -513,10 +525,25 @@ export default function App() {
           {(error || taskError || storageError) && (
             <div role="alert" className="error-banner">
               <span>{error || taskError || storageError}</span>
-              {(error || taskError) && !activeTask?.needsReview && (
-                <button onClick={() => send(true)} disabled={busy}>
-                  Retry
-                </button>
+              {error && (!problem.unsent || activeTask?.needsReview) ? (
+                <button onClick={() => setError("")}>Dismiss</button>
+              ) : (
+                (error || taskError) &&
+                !activeTask?.needsReview && (
+                  <button
+                    onClick={() =>
+                      problem.unsent
+                        ? send(
+                            problem.unsent.retry,
+                            draft.trim() ? draft : problem.unsent.text,
+                          )
+                        : send(true)
+                    }
+                    disabled={busy}
+                  >
+                    Retry
+                  </button>
+                )
               )}
             </div>
           )}
@@ -934,6 +961,7 @@ function SettingsDialog({
             </label>
           </>
         )}
+        {desktopTools && <SharedFolders />}
         <fieldset className="appearance-choice">
           <legend>Appearance</legend>
           <div className="segmented">
