@@ -28,6 +28,8 @@ describe("on-device model settings", () => {
     ).toBe("Ready: tiny · 0.1 MB · 512-token context");
   });
   it("states the engine's limits", () => {
-    expect(nativeLimits).toMatch(/Qwen3.*0\.6B.*Q8_0 or F32.*512-token/);
+    expect(nativeLimits).toMatch(
+      /Qwen3.*1\.7B.*Q8_0, Q4_K_M, Q4_0 or F32.*512-token/,
+    );
   });
 });

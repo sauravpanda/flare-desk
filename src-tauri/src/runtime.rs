@@ -395,7 +395,7 @@ pub const NATIVE_CONTEXT: usize = flare_native::MAX_CONTEXT;
 /// Reply lengths to try, longest first, when a conversation is long enough that
 /// prompt plus reply would overflow the context.
 const NATIVE_REPLY_TOKENS: [usize; 3] = [256, 128, 64];
-pub const NATIVE_LIMITS: &str = "On-device models are a preview: Flare runs dense Qwen3 models up to 0.6B parameters with Q8_0 or F32 weights, plus their tokenizer.json, with a 512-token context.";
+pub const NATIVE_LIMITS: &str = "On-device models are a preview: Flare runs dense Qwen3 models up to 1.7B parameters with Q8_0, Q4_K_M, Q4_0 or F32 weights, plus their tokenizer.json, with a 512-token context.";
 
 /// A GGUF model and its tokenizer, as chosen in Settings.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -601,7 +601,7 @@ fn fit_request(
 pub fn describe(error: &EngineError) -> (String, bool) {
     let message = match error {
         EngineError::UnsupportedModel => format!("This model can't run on this device yet. {NATIVE_LIMITS}"),
-        EngineError::MissingPackedWeights => "This model's weights are not in a layout the on-device engine can run. Use a Q8_0 or F32 export.".into(),
+        EngineError::MissingPackedWeights => "This model's weights are not in a layout the on-device engine can run. Use a Q8_0, Q4_K_M, Q4_0 or F32 export.".into(),
         EngineError::Io(_) => "Flare can't open the model file. Choose it again in Settings.".into(),
         EngineError::Model(detail) => format!("Flare can't read this model file ({detail}). Choose a GGUF model in Settings."),
         EngineError::Tokenizer(detail) => format!("Flare can't use this tokenizer ({detail}). Choose the model's tokenizer.json in Settings."),

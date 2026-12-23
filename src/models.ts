@@ -20,7 +20,11 @@ type CatalogFile = { file: string; url: string; bytes: number; sha256: string };
 export type CatalogModel = {
   id: string;
   name: string;
+  /** One word that sets the choices apart, such as "Fast" or "Better". */
+  label?: string;
   summary: string;
+  /** What this choice gains or costs next to the others. */
+  tradeoff?: string;
   goodFor: string[];
   recommended: boolean;
   engine: { architecture: string; parameters: number; quantization: string };
@@ -49,6 +53,19 @@ export const modelStore =
 
 export const modelBytes = (m: CatalogModel) =>
   m.model.bytes + m.tokenizer.bytes;
+
+/** Downloads at or above this size get a stronger Wi-Fi and storage note. */
+export const LARGE_DOWNLOAD_BYTES = 1e9;
+
+export const isLargeDownload = (m: CatalogModel) =>
+  modelBytes(m) >= LARGE_DOWNLOAD_BYTES;
+
+/** The Wi-Fi advice for downloading `m`, scaled to its size. */
+export function networkHint(m: CatalogModel) {
+  return isLargeDownload(m)
+    ? `${formatBytes(modelBytes(m))} is a big download. Use Wi-Fi: on mobile data it can take a long time and use much of your plan.`
+    : "A large download. Use Wi-Fi if your data plan is limited.";
+}
 
 /** Decimal units, as iOS and macOS report storage. */
 export function formatBytes(bytes: number) {

@@ -31,7 +31,9 @@ async function mockApp(page: Page, options: MockOptions = {}) {
       entry: {
         id: "qwen3-0.6b-q8_0",
         name: "Qwen3 0.6B",
+        label: "Fast",
         summary: "Quick everyday chat that fits comfortably on a phone.",
+        tradeoff: "Fastest replies. Can lose track on harder questions.",
         goodFor: ["Short answers", "Rewording", "Brainstorming"],
         recommended: true,
         engine: {
@@ -44,6 +46,36 @@ async function mockApp(page: Page, options: MockOptions = {}) {
           url: "https://huggingface.co/x",
           bytes: total - 11 * MB,
           sha256: "0".repeat(64),
+        },
+        tokenizer: {
+          file: "tokenizer.json",
+          url: "https://huggingface.co/y",
+          bytes: 11 * MB,
+          sha256: "1".repeat(64),
+        },
+        installed: null,
+        download: null,
+      },
+      // Listed but never downloaded in these tests.
+      better: {
+        id: "qwen3-1.7b-q4_k_m",
+        name: "Qwen3 1.7B",
+        label: "Better",
+        summary: "Clearer, more accurate answers.",
+        tradeoff:
+          "Smarter, but replies come about half as fast and the download is larger.",
+        goodFor: ["Explanations"],
+        recommended: false,
+        engine: {
+          architecture: "qwen3",
+          parameters: 1.7e9,
+          quantization: "Q4_K_M",
+        },
+        model: {
+          file: "b.gguf",
+          url: "https://huggingface.co/b",
+          bytes: 1_107 * MB,
+          sha256: "2".repeat(64),
         },
         tokenizer: {
           file: "tokenizer.json",
@@ -77,7 +109,7 @@ async function mockApp(page: Page, options: MockOptions = {}) {
         state.snapshot = { ...state.snapshot, settings };
       },
       desk_models: () => ({
-        models: [state.entry],
+        models: [state.entry, state.better],
         freeBytes: opts.freeBytes ?? 48e9,
       }),
       desk_download_model: () => {
@@ -189,8 +221,27 @@ test.describe("first-run onboarding on a phone", () => {
     const card = page.getByRole("radio", { name: /Qwen3 0\.6B/ });
     await expect(card).toBeChecked();
     await expect(page.getByText("Recommended")).toBeVisible();
-    await expect(page.getByText("48.0 GB free on this device.")).toBeVisible();
-    await expect(page.getByText(/Use Wi-Fi/)).toBeVisible();
+    await expect(card).toHaveAccessibleName(/Fast/);
+    await expect(page.getByText(/Fastest replies/)).toBeVisible();
+    await expect(
+      page.getByText("Needs 651 MB of the 48.0 GB free on this device."),
+    ).toBeVisible();
+    await expect(page.getByText(/Use Wi-Fi if your data plan/)).toBeVisible();
+
+    // The bigger model says what it costs before anything downloads.
+    const better = page.getByRole("radio", { name: /Qwen3 1\.7B/ });
+    await expect(better).toHaveAccessibleName(/Better/);
+    await page.getByText("Qwen3 1.7B").click();
+    await expect(better).toBeChecked();
+    await expect(page.getByText(/about half as fast/)).toBeVisible();
+    await expect(
+      page.getByText(/1\.1 GB is a big download\. Use Wi-Fi/),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Download 1.1 GB" }),
+    ).toBeEnabled();
+    await page.getByText("Qwen3 0.6B").click();
+    await expect(card).toBeChecked();
     await page.getByRole("button", { name: "Download 651 MB" }).click();
 
     const bar = page.getByRole("progressbar", {
@@ -260,7 +311,16 @@ test.describe("first-run onboarding on a phone", () => {
     await expect(page.getByRole("heading", { name: "Models" })).toBeVisible();
     await expect(
       page.getByRole("button", { name: "Download", exact: true }),
-    ).toBeVisible();
+    ).toHaveCount(2);
+    await expect(page.locator(".model-row .model-label")).toHaveText([
+      "Fast",
+      "Better",
+    ]);
+    // Only the large download carries the Wi-Fi note in the list.
+    await expect(page.locator(".model-row .model-caution")).toHaveCount(1);
+    await expect(page.locator(".model-row .model-caution")).toContainText(
+      "1.1 GB is a big download",
+    );
     await expect(page.getByText("Use your own model file")).toBeVisible();
 
     await page.reload();
@@ -306,6 +366,27 @@ test.describe("first-run onboarding on a phone", () => {
     expect(luminance(colors.bg)).toBeLessThan(0.2);
     expect(luminance(colors.ink)).toBeGreaterThan(0.75);
     expect(colors.animation).toBe("none");
+  });
+});
+
+test.describe("folder sharing", () => {
+  test("is offered in the desktop app", async ({ page }) => {
+    await mockApp(page);
+    await page.goto("/");
+    await expect(page.getByText("Share folder")).toHaveCount(1);
+  });
+  test.describe("on an iPhone", () => {
+    test.use({
+      userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X)",
+    });
+    test("is hidden, because iOS has no folder picker here", async ({
+      page,
+    }) => {
+      await mockApp(page);
+      await page.goto("/");
+      await expect(page.getByLabel("Message Flare")).toHaveCount(1);
+      await expect(page.getByText("Share folder")).toHaveCount(0);
+    });
   });
 });
 

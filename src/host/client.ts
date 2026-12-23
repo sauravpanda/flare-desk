@@ -11,8 +11,12 @@ import {
 } from "./contract";
 import type { Settings } from "../types";
 import { storageKey } from "../storage";
-/** Folder tools need the native host; the browser panel has no filesystem. */
-export const desktopTools = isTauri();
+import { isMobileDevice } from "../phone";
+/**
+ * Folder tools need the native host and a folder picker. The browser panel has
+ * no filesystem, and the dialog plugin cannot pick folders on iOS or Android.
+ */
+export const desktopTools = isTauri() && !isMobileDevice(navigator);
 class NativeHost implements DeskHost {
   initialize() {
     return invoke<Snapshot>("desk_initialize", {
