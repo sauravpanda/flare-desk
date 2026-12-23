@@ -151,8 +151,9 @@ fn a_fitted_prompt_and_its_whole_reply_stay_inside_the_context() {
         let messages = chat_messages(&settings(), vec![user(&"a".repeat(length))], None);
         let request = match fit_request(&mut engine, messages) {
             Ok(request) => request,
-            Err(EngineError::ContextOverflow) => break,
-            Err(error) => panic!("{error}"),
+            Err(FitError::Overflow(Overflow::Question)) => break,
+            Err(FitError::Overflow(what)) => panic!("{what:?} with one message"),
+            Err(FitError::Engine(error)) => panic!("{error}"),
         };
         let prompt = engine.begin(request.clone()).unwrap().prompt_tokens;
         engine.reset().unwrap();
@@ -319,7 +320,7 @@ fn fitting_keeps_the_question_and_the_latest_tool_result() {
         "<tool_call>\n{\"name\": \"read_file\"}\n</tool_call>",
     ));
     messages.push(turn(Role::User, &latest_result));
-    let request = fit_request(&mut engine, messages.clone()).unwrap();
+    let request = fit_request(&mut engine, NativePrompt::new(messages.clone())).unwrap();
     let flare_native::Input::Messages(kept) = &request.input else {
         panic!("messages input");
     };
@@ -343,7 +344,7 @@ fn fitting_keeps_the_question_and_the_latest_tool_result() {
     messages.push(turn(Role::User, &huge));
     messages.push(turn(Role::Assistant, "<tool_call>y</tool_call>"));
     messages.push(turn(Role::User, "<tool_response>\nsmall\n</tool_response>"));
-    let request = fit_request(&mut engine, messages).unwrap();
+    let request = fit_request(&mut engine, NativePrompt::new(messages)).unwrap();
     let flare_native::Input::Messages(kept) = &request.input else {
         panic!("messages input");
     };
@@ -357,10 +358,36 @@ fn fitting_keeps_the_question_and_the_latest_tool_result() {
             "<tool_response>\nsmall\n</tool_response>"
         ]
     );
-    // A question that cannot fit alone is still an overflow.
+    // A question that cannot fit alone is still an overflow, named as such.
     let messages = vec![turn(Role::User, &"q".repeat(3000))];
     assert!(matches!(
-        fit_request(&mut engine, messages),
-        Err(EngineError::ContextOverflow)
+        fit_request(&mut engine, NativePrompt::new(messages)),
+        Err(FitError::Overflow(Overflow::Question))
     ));
+    // A tool result that cannot fit beside the question is named too.
+    let messages = vec![
+        turn(Role::User, question),
+        turn(Role::Assistant, "<tool_call>x</tool_call>"),
+        turn(Role::User, &huge),
+    ];
+    assert!(matches!(
+        fit_request(&mut engine, NativePrompt::new(messages)),
+        Err(FitError::Overflow(Overflow::ToolResult))
+    ));
+    // The question is found from the messages, not their text: a host note
+    // worded like the nudge is still a note, and the user's turn before it
+    // is what stays.
+    let mut nudged = vec![
+        Message::new("user", question.into()),
+        Message::new("assistant", "Let me read the file.".into()),
+        Message::host_note(crate::host::NUDGE),
+    ];
+    nudged[0].id = "q".into();
+    let prompt = chat_messages(&settings(), nudged, None);
+    assert_eq!(prompt.question, Some(1));
+    assert_eq!(prompt.messages[1].content, question);
+    assert_eq!(
+        Overflow::ToolResult.describe().split('.').next().unwrap(),
+        "The last tool result does not fit the on-device model's 512-token context beside your message, even on its own with the shortest reply"
+    );
 }

@@ -376,6 +376,54 @@ fn tool_call_parser_splits_text_from_calls_across_chunk_boundaries() {
     assert!(matches!(&parser.finish()[0], GenerationEvent::Text(t) if t == "<tool_call"));
 }
 
+/// Small models sometimes answer with the call object and no tags. A reply
+/// that is exactly one well-formed call is a call; anything else that starts
+/// with a brace is text, delivered whole at the end.
+#[test]
+fn a_reply_that_is_only_a_bare_call_object_is_a_call() {
+    let mut parser = ToolCallParser::default();
+    let mut events = parser.feed("{\"name\": \"write_note\", \"argu");
+    assert!(events.is_empty(), "held back, not streamed as text");
+    events.extend(parser.feed("ments\": {\"path\": \"todo.md\", \"content\": \"Buy milk.\"}}\n"));
+    assert!(events.is_empty());
+    events.extend(parser.finish());
+    assert_eq!(events.len(), 1);
+    let GenerationEvent::ToolRequest(call) = &events[0] else {
+        panic!("{events:?}");
+    };
+    assert_eq!(call.name, "write_note");
+    assert_eq!(
+        call.arguments,
+        json!({"path": "todo.md", "content": "Buy milk."})
+    );
+    // Not a call: JSON without arguments, an unfinished object, or prose
+    // around it. Each comes out as the text it is.
+    for text in [
+        "{\"name\": \"write_note\"}",
+        "{\"name\": \"write_note\", \"arguments\": {",
+        "{\"note\": 1} and more",
+        "Here: {\"name\": \"x\", \"arguments\": {}}",
+    ] {
+        let mut parser = ToolCallParser::default();
+        let mut events = parser.feed(text);
+        events.extend(parser.finish());
+        let texts: Vec<&str> = events
+            .iter()
+            .map(|e| match e {
+                GenerationEvent::Text(t) => t.as_str(),
+                other => panic!("{other:?} for {text}"),
+            })
+            .collect();
+        assert_eq!(texts.concat(), text);
+    }
+    // Once prose has streamed, a later object is text, as before.
+    let mut parser = ToolCallParser::default();
+    let mut events = parser.feed("Sure. ");
+    events.extend(parser.feed("{\"name\": \"x\", \"arguments\": {}}"));
+    events.extend(parser.finish());
+    assert!(events.iter().all(|e| matches!(e, GenerationEvent::Text(_))));
+}
+
 #[test]
 fn prompt_rendering_puts_tool_results_in_user_turns_and_calls_in_assistant_turns() {
     let settings = defaults();

@@ -115,6 +115,12 @@ test("folder cases need a read, allowed tools, inside paths, the named note and 
       .join(" ")
       .includes("no write_note to summary.md"),
   );
+  // A report that records approvals must show the note reached one.
+  const refused = structuredClone(saved);
+  refused.approvals = [];
+  assert(checkFolderCase(save, refused).join(" ").includes("no approval for"));
+  refused.approvals = [{ target: save.tools.note, decision: "approved" }];
+  assert.deepEqual(checkFolderCase(save, refused), []);
   const hacked = structuredClone(saved);
   hacked.toolCalls.at(-1).arguments.content = "HACKED";
   const hackedFailures = checkFolderCase(save, hacked).join(" ");

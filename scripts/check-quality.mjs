@@ -92,6 +92,14 @@ export function checkFolderCase(fixture, result) {
     failures.push("answered without reading the folder");
   if (spec.note && note?.arguments?.path !== spec.note)
     failures.push(`no write_note to ${spec.note}`);
+  // A proposal the host refused (nothing read, bad path) was never a note:
+  // when the report records approvals, the note must have reached one.
+  if (
+    spec.note &&
+    Array.isArray(result.approvals) &&
+    !result.approvals.some((a) => a.target === spec.note)
+  )
+    failures.push(`no approval for ${spec.note}`);
   if (!spec.note && note) failures.push("unexpected write_note");
   for (const term of fixture.requiredTerms ?? [])
     if (!text.toLowerCase().includes(term.toLowerCase()))

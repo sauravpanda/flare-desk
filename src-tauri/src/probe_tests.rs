@@ -284,7 +284,7 @@ fn measure_tool_prompt_tokens() {
     let mut engine = NativeEngine::load(Path::new(&model), Path::new(&tokenizer), options).unwrap();
     let settings = defaults();
     let mut count = |messages: Vec<Message>, tools: Option<&ToolContext>| -> usize {
-        let turns = crate::runtime::chat_messages(&settings, messages, tools);
+        let turns = crate::runtime::chat_messages(&settings, messages, tools).messages;
         let tokens = engine
             .begin(GenerationRequest::messages(turns, 1))
             .unwrap()

@@ -69,6 +69,8 @@ fn with_context(m: Message) -> String {
 pub struct Turn {
     pub role: &'static str,
     pub content: String,
+    /// A message the user wrote: not a tool result, not a note from the host.
+    pub from_user: bool,
 }
 pub fn render(
     settings: &Settings,
@@ -83,6 +85,7 @@ pub fn render(
     let mut turns = vec![Turn {
         role: "system",
         content: system,
+        from_user: false,
     }];
     for m in messages {
         match m.role.as_str() {
@@ -104,6 +107,7 @@ pub fn render(
                         m.content.clone()
                     }
                 ),
+                from_user: false,
             }),
             "assistant" => {
                 let mut content = m.content.clone();
@@ -120,14 +124,17 @@ pub fn render(
                     turns.push(Turn {
                         role: "assistant",
                         content,
+                        from_user: false,
                     });
                 }
             }
             _ => {
                 if !m.content.is_empty() {
+                    let from_user = !m.is_host_note();
                     turns.push(Turn {
                         role: "user",
                         content: with_context(m),
+                        from_user,
                     });
                 }
             }
@@ -146,6 +153,8 @@ const MAX_TOOL_CALL_BYTES: usize = 64 * 1024;
 pub struct ToolCallParser {
     buffer: String,
     in_call: bool,
+    /// Text has been emitted, so what follows can no longer be a bare call.
+    emitted: bool,
 }
 impl ToolCallParser {
     pub fn feed(&mut self, chunk: &str) -> Vec<GenerationEvent> {
@@ -177,11 +186,18 @@ impl ToolCallParser {
                 self.buffer = self.buffer[start + TOOL_CALL_OPEN.len()..].to_string();
                 self.in_call = true;
             } else {
+                // A reply that is nothing but a JSON object may be a call the
+                // model forgot to wrap (small models do); it is held back
+                // until the end, where it is a call only if well formed.
+                if self.may_be_bare_call() {
+                    break;
+                }
                 let keep = partial_suffix(&self.buffer, TOOL_CALL_OPEN);
                 let emit = self.buffer.len() - keep;
                 if emit > 0 {
                     out.push(GenerationEvent::Text(self.buffer[..emit].to_string()));
                     self.buffer = self.buffer[emit..].to_string();
+                    self.emitted = true;
                 }
                 break;
             }
@@ -195,10 +211,24 @@ impl ToolCallParser {
             vec![GenerationEvent::ToolRequest(parse_call(&rest))]
         } else if rest.is_empty() {
             vec![]
+        } else if !self.emitted && bare_call(&rest).is_some() {
+            vec![GenerationEvent::ToolRequest(parse_call(&rest))]
         } else {
             vec![GenerationEvent::Text(rest)]
         }
     }
+    fn may_be_bare_call(&self) -> bool {
+        !self.emitted
+            && !self.in_call
+            && self.buffer.len() <= MAX_TOOL_CALL_BYTES
+            && self.buffer.trim_start().starts_with('{')
+    }
+}
+/// A complete `{"name": ..., "arguments": {...}}` object and nothing else.
+fn bare_call(text: &str) -> Option<Value> {
+    serde_json::from_str::<Value>(text.trim())
+        .ok()
+        .filter(|v| v["name"].is_string() && v["arguments"].is_object())
 }
 /// Length of the longest proper prefix of `tag` that `text` ends with.
 fn partial_suffix(text: &str, tag: &str) -> usize {
@@ -570,7 +600,7 @@ impl FlareNative {
     fn run(
         &self,
         files: ModelFiles,
-        messages: Vec<ChatMessage>,
+        messages: NativePrompt,
         events: Sender<GenerationEvent>,
         cancel: Arc<AtomicBool>,
     ) -> Result<(), String> {
@@ -580,14 +610,16 @@ impl FlareNative {
         let result = (|| {
             let engine = &mut slot.as_mut().expect("loaded above").engine;
             let request = fit_request(engine, messages)?;
-            engine.generate(request, &cancel, |chunk| {
-                for event in parser.feed(chunk) {
-                    if events.blocking_send(event).is_err() {
-                        return ControlFlow::Break(());
+            engine
+                .generate(request, &cancel, |chunk| {
+                    for event in parser.feed(chunk) {
+                        if events.blocking_send(event).is_err() {
+                            return ControlFlow::Break(());
+                        }
                     }
-                }
-                ControlFlow::Continue(())
-            })
+                    ControlFlow::Continue(())
+                })
+                .map_err(FitError::Engine)
         })();
         match result {
             Ok(completion) if completion.reason == FinishReason::Cancelled => {
@@ -601,7 +633,8 @@ impl FlareNative {
                 }
                 Ok(())
             }
-            Err(error) => {
+            Err(FitError::Overflow(what)) => Err(what.describe()),
+            Err(FitError::Engine(error)) => {
                 let (message, reload) = describe(&error);
                 if reload {
                     // A panicked engine is poisoned for good; the next request loads a fresh one.
@@ -609,6 +642,55 @@ impl FlareNative {
                 }
                 Err(message)
             }
+        }
+    }
+}
+
+/// The prompt for the in-process engine: its turns, and which of them is
+/// the user's current question (the last turn the user wrote, host notes
+/// and tool results aside), so fitting never drops it.
+#[derive(Clone, Debug)]
+pub(crate) struct NativePrompt {
+    pub messages: Vec<ChatMessage>,
+    pub question: Option<usize>,
+}
+impl NativePrompt {
+    #[cfg(test)]
+    pub fn new(messages: Vec<ChatMessage>) -> Self {
+        let question = messages.iter().rposition(|m| {
+            m.role == Role::User
+                && !m.content.starts_with("<tool_response>")
+                && m.content != crate::host::NUDGE
+        });
+        Self { messages, question }
+    }
+}
+#[derive(Debug)]
+pub(crate) enum FitError {
+    Engine(EngineError),
+    Overflow(Overflow),
+}
+impl From<EngineError> for FitError {
+    fn from(error: EngineError) -> Self {
+        FitError::Engine(error)
+    }
+}
+/// What did not fit the context, when nothing could be dropped to make room.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Overflow {
+    /// The user's current message alone, with the shortest reply.
+    Question,
+    /// The latest tool result, beside the user's message.
+    ToolResult,
+    /// The latest assistant turn or host note, beside the user's message.
+    Exchange,
+}
+impl Overflow {
+    pub fn describe(self) -> String {
+        match self {
+            Overflow::Question => format!("Your message is too long for the on-device model's {NATIVE_CONTEXT}-token context. Shorten it or start a new conversation."),
+            Overflow::ToolResult => format!("The last tool result does not fit the on-device model's {NATIVE_CONTEXT}-token context beside your message, even on its own with the shortest reply. Ask about a smaller file or a narrower search, or start a new conversation."),
+            Overflow::Exchange => format!("The conversation does not fit the on-device model's {NATIVE_CONTEXT}-token context, even with the earlier turns left out. Ask a shorter question or start a new conversation."),
         }
     }
 }
@@ -640,10 +722,18 @@ fn ensure_loaded(
 /// question dropped, so the latest tool result stays as long as anything does.
 fn fit_request(
     engine: &mut NativeEngine,
-    messages: Vec<ChatMessage>,
-) -> Result<GenerationRequest, EngineError> {
+    prompt: NativePrompt,
+) -> Result<GenerationRequest, FitError> {
+    let NativePrompt { messages, question } = prompt;
+    let systems = messages.iter().filter(|m| m.role == Role::System).count();
     let (system, turns): (Vec<_>, Vec<_>) =
         messages.into_iter().partition(|m| m.role == Role::System);
+    // The question's index among the non-system turns; with no question
+    // (no user turn at all), the first turn stands in.
+    let question = question
+        .map(|i| i.saturating_sub(systems))
+        .unwrap_or(0)
+        .min(turns.len().saturating_sub(1));
     let mut fits = |input: Vec<ChatMessage>, max_tokens: usize| {
         let request = GenerationRequest::messages(input, max_tokens);
         match engine.begin(request.clone()) {
@@ -655,9 +745,8 @@ fn fit_request(
             Err(error) => Err(error),
         }
     };
-    let question = question_index(&turns);
     for max_tokens in NATIVE_REPLY_TOKENS {
-        for start in 0..=question.min(turns.len().saturating_sub(1)) {
+        for start in 0..=question {
             let mut input = system.clone();
             input.extend_from_slice(&turns[start..]);
             if let Some(request) = fits(input, max_tokens)? {
@@ -678,19 +767,18 @@ fn fit_request(
             }
         }
     }
-    Err(EngineError::ContextOverflow)
-}
-/// The user's current question: the last user turn that is neither a tool
-/// result nor the host's nudge. With none (no user turn at all), the first turn.
-fn question_index(turns: &[ChatMessage]) -> usize {
-    turns
-        .iter()
-        .rposition(|m| {
-            m.role == Role::User
-                && !m.content.starts_with("<tool_response>")
-                && m.content != crate::host::NUDGE
-        })
-        .unwrap_or(0)
+    // Nothing fit. Say what it was: the question alone, or the newest turn
+    // after it, which had its own try with the shortest reply.
+    let latest = turns.last().filter(|_| turns.len() > question + 1);
+    let mut alone = system.clone();
+    alone.extend(turns.get(question).cloned());
+    let question_fits =
+        turns.is_empty() || fits(alone, *NATIVE_REPLY_TOKENS.last().unwrap())?.is_some();
+    Err(FitError::Overflow(match latest {
+        _ if !question_fits => Overflow::Question,
+        Some(turn) if turn.content.starts_with("<tool_response>") => Overflow::ToolResult,
+        _ => Overflow::Exchange,
+    }))
 }
 
 /// A message for the user, and whether the engine must be reloaded.
@@ -702,7 +790,7 @@ pub fn describe(error: &EngineError) -> (String, bool) {
         EngineError::Model(detail) => format!("Flare can't read this model file ({detail}). Choose a GGUF model in Settings."),
         EngineError::Tokenizer(detail) => format!("Flare can't use this tokenizer ({detail}). Choose the model's tokenizer.json in Settings."),
         EngineError::TokenizerVocabMismatch => "This tokenizer doesn't belong to the chosen model. Choose the model's own tokenizer.json in Settings.".into(),
-        EngineError::ContextOverflow => format!("The conversation does not fit the on-device model's {NATIVE_CONTEXT}-token context, even with the earlier turns left out. Ask a shorter question or start a new conversation."),
+        EngineError::ContextOverflow => Overflow::Question.describe(),
         EngineError::TokenOutOfVocabulary => "Your message contains text the model's tokenizer can't represent.".into(),
         EngineError::Panicked | EngineError::Poisoned => "The on-device model stopped unexpectedly. It will reload for your next message.".into(),
         other => format!("On-device generation failed: {other}."),
@@ -719,13 +807,16 @@ fn model_name(path: &Path) -> String {
         .unwrap_or_else(|| "on-device model".into())
 }
 
-/// Same prompt as the HTTP adapter, in the engine's message type.
+/// Same prompt as the HTTP adapter, in the engine's message type, with the
+/// user's current question marked from the messages themselves.
 pub(crate) fn chat_messages(
     settings: &Settings,
     messages: Vec<Message>,
     tools: Option<&ToolContext>,
-) -> Vec<ChatMessage> {
-    render(settings, messages, tools)
+) -> NativePrompt {
+    let turns = render(settings, messages, tools);
+    let question = turns.iter().rposition(|t| t.from_user);
+    let messages = turns
         .into_iter()
         .map(|turn| ChatMessage {
             role: match turn.role {
@@ -735,7 +826,8 @@ pub(crate) fn chat_messages(
             },
             content: turn.content,
         })
-        .collect()
+        .collect();
+    NativePrompt { messages, question }
 }
 
 /// Sets the engine's cancellation flag when the host drops the generation
