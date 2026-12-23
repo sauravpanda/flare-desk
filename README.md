@@ -75,7 +75,7 @@ A Flare server can run other models that `flarellm` supports. See [On-device mod
 
 - **Small context on the device.** In-app models have 512 tokens for the instructions, conversation and reply together. Older turns are dropped to fit, and a reply is at most 256 tokens.
 - **Small models make mistakes.** No model has passed the project's [quality gates](docs/quality-gates.md) yet. Check anything that matters.
-- **Folder tools are unproven.** They are tested with a scripted model only. Their instructions alone are estimated to exceed the 512-token context, so expect them to need a Flare server and a model with more room.
+- **Folder tools are only partly proven.** In a recorded run, all three in-app models looked up a fact in a shared folder and cited the file. None could reliably save a note: they invented its contents without reading anything first, so check every note before you approve it. These [results](docs/quality-gates.md#folder-workflow-real-model-probe) still need review by a person.
 - **Streaming needs a recent Flare server.** Replies stream and Stop frees the model with `flare-server` built from flarellm commit [`ac53cb2`](https://github.com/sauravpanda/flarellm/commit/ac53cb2f98a84861cd7753d613352190589f854d) or later. An older server sends the whole reply at the end and keeps working after a stop. The app can't tell which one it is talking to, so it always reports a stopped server reply as unconfirmed. In-app models stream and confirm the stop.
 - **The app does not start or manage a Flare server** for you.
 

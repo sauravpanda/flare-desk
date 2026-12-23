@@ -165,6 +165,25 @@ class Client {
 }
 export const desk = new Client();
 
+/** What an import did, counted in conversations (and unfinished tasks). */
+export type ImportReport = {
+  added: number;
+  unchanged: number;
+  kept: number;
+  deleted: number;
+  interrupted: number;
+};
+/**
+ * Export and import of the history. The host opens the file dialogs, so the
+ * page never names a path. The result is false or null when cancelled.
+ */
+export const historyFiles = desktopTools
+  ? {
+      export: () => invoke<boolean>("desk_export"),
+      import: () => invoke<ImportReport | null>("desk_import"),
+    }
+  : null;
+
 /** What the on-device engine reports after loading a model. */
 export type ModelInfo = {
   name: string;

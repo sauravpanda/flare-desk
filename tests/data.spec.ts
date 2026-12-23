@@ -1,0 +1,106 @@
+import { test, expect, type Page } from "@playwright/test";
+
+const settings = {
+  endpoint: "http://127.0.0.1:8080",
+  model: "flare-local",
+  systemPrompt: "Helpful",
+  runtime: "http",
+};
+/** Stands in for the Rust host, which opens the dialogs and owns the rules. */
+async function openSettings(
+  page: Page,
+  reply: (command: string, args: any) => unknown,
+) {
+  const calls: { command: string; args: any }[] = [];
+  const conversations: unknown[] = [];
+  await page.route("**/v1/models", (route) =>
+    route.fulfill({ json: { data: [{ id: "flare-local" }] } }),
+  );
+  await page.exposeFunction("nativeCommand", async (command: string, args) => {
+    if (command === "desk_initialize" || command === "desk_snapshot")
+      return {
+        version: 1,
+        deviceId: "desktop",
+        conversations,
+        tasks: [],
+        settings,
+      };
+    if (command === "desk_models") return { models: [], freeBytes: 1 };
+    if (command.startsWith("plugin:event|") || command === "desk_appearance")
+      return;
+    calls.push({ command, args });
+    return reply(command, args);
+  });
+  await page.addInitScript(() =>
+    Object.assign(window, {
+      isTauri: true,
+      __TAURI_INTERNALS__: {
+        transformCallback: () => 1,
+        invoke: (command: string, args: unknown) =>
+          (window as any).nativeCommand(command, args ?? {}),
+      },
+      __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: () => {} },
+    }),
+  );
+  await page.goto("/");
+  await page.getByRole("button", { name: "Settings v0.1" }).click();
+  return { calls, conversations };
+}
+const section = (page: Page) =>
+  page.getByRole("dialog").getByRole("region", { name: "Your data" });
+
+test("exports and imports the history, and says what an import left out", async ({
+  page,
+}) => {
+  let cancelled = true;
+  const host = await openSettings(page, (command) => {
+    if (command === "desk_export") return !cancelled;
+    if (cancelled) return null;
+    host.conversations.push({
+      id: "restored",
+      title: "Restored chat",
+      updatedAt: 1,
+      messages: [{ id: "m", role: "user", content: "Hello" }],
+    });
+    return { added: 1, unchanged: 2, kept: 1, deleted: 1, interrupted: 1 };
+  });
+  const status = section(page).getByRole("status");
+  // Closing the file dialog claims nothing.
+  await section(page).getByRole("button", { name: "Export…" }).click();
+  await section(page).getByRole("button", { name: "Import…" }).click();
+  await expect.poll(() => host.calls.length).toBe(2);
+  await expect(status).toBeEmpty();
+  cancelled = false;
+  await section(page).getByRole("button", { name: "Export…" }).click();
+  await expect(status).toHaveText("Your history was saved.");
+  await section(page).getByRole("button", { name: "Import…" }).click();
+  await expect(status).toHaveText(
+    "Added 1 conversation. 2 conversations were already here. 1 conversation differs from the file; the version here was kept. 1 conversation you deleted here was not restored. 1 unfinished task was stopped; retry to start again.",
+  );
+  // The page never tells the host which file to use.
+  expect(host.calls.map((call) => call.args)).toEqual([{}, {}, {}, {}]);
+  await page.getByRole("button", { name: "Close settings" }).click();
+  await expect(
+    page.getByRole("button", { name: "Restored chat", exact: true }),
+  ).toBeVisible();
+});
+
+test("a refused import explains why and allows another try", async ({
+  page,
+}) => {
+  await openSettings(page, () => {
+    throw "This file was made by a newer Flare Desk.";
+  });
+  await section(page).getByRole("button", { name: "Import…" }).click();
+  await expect(section(page).getByRole("alert")).toHaveText(/newer Flare Desk/);
+  await expect(
+    section(page).getByRole("button", { name: "Import…" }),
+  ).toBeEnabled();
+});
+
+test("the browser panel offers no export", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Settings v0.1" }).click();
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await expect(section(page)).toHaveCount(0);
+});

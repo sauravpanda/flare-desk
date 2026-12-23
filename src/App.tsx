@@ -29,7 +29,7 @@ import {
   Zap,
 } from "lucide-react";
 import { getModels, normalizeEndpoint } from "./api";
-import { desk, desktopTools, nativeModels } from "./host/client";
+import { desk, desktopTools, historyFiles, nativeModels } from "./host/client";
 import NativeModelFields, { fileName, type ModelState } from "./NativeModel";
 import { isActive, isWaiting } from "./host/contract";
 import { ApprovalCard } from "./ToolActivity";
@@ -42,6 +42,7 @@ import ModelManager from "./ModelManager";
 import PhoneDev from "./PhoneDev";
 import { phoneControl } from "./phone-control";
 import SharedFolders from "./SharedFolders";
+import YourData from "./YourData";
 import { MessageList } from "./MessageList";
 import { modelStore } from "./models";
 import { phoneQuery, useKeyboardInset, useMediaQuery } from "./phone";
@@ -991,6 +992,7 @@ function SettingsDialog({
             onChange={(e) => setForm({ ...form, systemPrompt: e.target.value })}
           />
         </label>
+        {historyFiles && <YourData />}
         {!onDevice && (
           <details>
             <summary>Start your Flare server</summary>
