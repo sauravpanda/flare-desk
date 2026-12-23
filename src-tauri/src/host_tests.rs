@@ -1943,3 +1943,72 @@ async fn a_note_is_saved_in_the_folder_its_answer_was_read_from() {
         b.id
     );
 }
+
+/// A folder shared again is the same folder: the earlier answer's note can
+/// still be saved beside its sources. Sharing it while it is shared adds no
+/// second grant, and a different folder with the same name is not it.
+#[tokio::test]
+async fn a_folder_shared_again_still_takes_the_notes_of_earlier_answers() {
+    let (shared, namesake) = (Shared::new(), Shared::new());
+    let db = Database::new();
+    let runtime = ScriptedRuntime::new(vec![
+        vec![call("c1", "read_file", json!({"path": "notes.md"}))],
+        vec![text("The notes say hello.")],
+    ]);
+    let host = Host::new(db.open(), runtime).unwrap();
+    let first = host.grant_folder(&shared.root()).unwrap();
+    assert_eq!(
+        host.grant_folder(&shared.root()).unwrap().id,
+        first.id,
+        "no duplicate grant"
+    );
+    let request = with_tools(&first);
+    let conversation_id = request.conversation.id.clone();
+    let task = host.submit(request).unwrap();
+    assert_eq!(settled(&host, &task.id).await.state, Status::Completed);
+    let answer = messages(&host, &conversation_id)
+        .into_iter()
+        .filter(|m| m.role == "assistant" && !m.content.is_empty())
+        .last()
+        .unwrap();
+    host.revoke_grant(&first.id).unwrap();
+    // Another folder that happens to have the same name is not the source.
+    let other = host.grant_folder(&namesake.root()).unwrap();
+    assert_eq!(other.label, first.label);
+    let error = host
+        .note_draft(&conversation_id, &answer.id, &other.id)
+        .unwrap_err();
+    assert!(error.contains("no longer shared"), "{error}");
+    // The same folder, shared again: a new grant, the same root.
+    let again = host.grant_folder(&shared.root()).unwrap();
+    assert_ne!(again.id, first.id);
+    assert_eq!(again.root, first.root);
+    assert_eq!(host.snapshot().unwrap().grants.len(), 3);
+    let draft = host
+        .note_draft(&conversation_id, &answer.id, &other.id)
+        .unwrap();
+    assert_eq!(
+        draft.grant_id, again.id,
+        "the live grant, never the revoked one"
+    );
+    let saving = host
+        .save_note(SaveNote {
+            idempotency_key: id(),
+            conversation_id: conversation_id.clone(),
+            message_id: answer.id.clone(),
+            grant_id: again.id.clone(),
+            path: "hello.md".into(),
+            content: draft.content.clone(),
+        })
+        .unwrap();
+    let approval = host
+        .snapshot()
+        .unwrap()
+        .approvals
+        .into_iter()
+        .find(|a| a.task_id == saving.id)
+        .unwrap();
+    host.approve(&approval.id).unwrap();
+    assert_eq!(settled(&host, &saving.id).await.state, Status::Completed);
+    assert!(shared.file("hello.md").exists() && !namesake.file("hello.md").exists());
+}

@@ -403,10 +403,16 @@ impl Host {
     pub fn grant_folder(&self, path: &str) -> Result<Grant, String> {
         let (root, label) = tools::grant_root(path)?;
         let mut store = self.store.lock().unwrap();
+        let root = root.to_string_lossy().into_owned();
+        // Sharing a folder that is already shared is the same grant, not a
+        // second one: tasks and notes keep pointing at one id.
+        if let Some(existing) = active_grant_for(&store, &root)? {
+            return Ok(existing);
+        }
         let grant = Grant {
             id: id(),
             device: store.device.clone(),
-            root: root.to_string_lossy().into_owned(),
+            root,
             label,
             created_at: now(),
             revoked_at: None,
@@ -1100,13 +1106,26 @@ fn source_grant(
         return store.grant(picked);
     };
     let grant = store.grant(&read_from)?;
-    if grant.revoked_at.is_some() {
-        return Err(format!(
+    if grant.revoked_at.is_none() {
+        return Ok(grant);
+    }
+    // Shared again since: the folder is the same (same canonical root, this
+    // device), only the grant is new. The revoked grant itself never comes
+    // back, and a different folder with the same name is not it.
+    active_grant_for(store, &grant.root)?.ok_or_else(|| {
+        format!(
             "This answer was read from \"{}\", which is no longer shared. Share it again to save the note beside its sources.",
             grant.label
-        ));
-    }
-    Ok(grant)
+        )
+    })
+}
+/// The live grant for a folder on this device, by canonical root.
+fn active_grant_for(store: &Store, root: &str) -> Result<Option<Grant>, String> {
+    Ok(store
+        .snapshot()?
+        .grants
+        .into_iter()
+        .find(|g| g.device == store.device && g.revoked_at.is_none() && g.root == root))
 }
 /// The note: the answer, then the files it rests on.
 pub fn note_text(answer: &str, sources: &[String]) -> String {
