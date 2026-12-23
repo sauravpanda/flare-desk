@@ -92,7 +92,23 @@ pub fn render(
         content: system,
         from_user: false,
     }];
+    // The host's own write ("Save as note") and its result are the user's
+    // doing, not the model's. They are left out of what the model sees, so a
+    // small context keeps the real question and answer instead of the note,
+    // and a small model gets no example of writing one.
+    let mut host_calls: std::collections::HashSet<String> = std::collections::HashSet::new();
     for m in messages {
+        if m.role == "assistant" && m.name.as_deref() == Some(crate::contract::HOST_NOTE) {
+            host_calls.extend(m.tool_calls.iter().flatten().map(|c| c.id.clone()));
+            continue;
+        }
+        if m.role == "tool"
+            && m.tool_call_id
+                .as_ref()
+                .is_some_and(|id| host_calls.contains(id))
+        {
+            continue;
+        }
         match m.role.as_str() {
             "tool" => turns.push(Turn {
                 // The tool result is data: it is wrapped as a tool_response

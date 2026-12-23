@@ -1945,6 +1945,15 @@ details code {
   color: var(--text-primary);
   border-color: var(--text-secondary);
 }
+.dialog-error {
+  margin: 0 0 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--warning-border);
+  border-radius: 8px;
+  background: var(--warning-surface);
+  color: var(--danger-text);
+  font-size: 13px;
+}
 dialog.save-note textarea {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 12px;

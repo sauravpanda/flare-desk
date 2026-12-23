@@ -284,12 +284,14 @@ impl Host {
     ) -> Result<NoteDraft, String> {
         let store = self.store.lock().unwrap();
         let c = store.conversation(conversation_id)?;
-        let grant = store.grant(grant_id)?;
-        let folder = Folder::open(&grant)?;
         let (answer, question, sources) = answer_in(&c, message_id)?;
+        let grant = source_grant(&store, &c, message_id, grant_id, &sources)?;
+        let folder = Folder::open(&grant)?;
         let path = default_note_path(&question);
         Ok(NoteDraft {
             exists: folder.version(&path)?.is_some(),
+            grant_id: grant.id,
+            folder: grant.label,
             path,
             content: note_text(&answer, &sources),
             sources,
@@ -330,13 +332,19 @@ impl Host {
                 "Approve or deny the pending action before continuing this conversation.".into(),
             );
         }
-        let grant = store.grant(&input.grant_id)?;
+        let mut c = store.conversation(&input.conversation_id)?;
+        let (_, _, sources) = answer_in(&c, &input.message_id)?;
+        let grant = source_grant(&store, &c, &input.message_id, &input.grant_id, &sources)?;
+        if grant.id != input.grant_id {
+            return Err(format!(
+                "This answer was read from \"{}\"; the note belongs there, beside its sources.",
+                grant.label
+            ));
+        }
         if grant.device != store.device {
             return Err("That folder was shared on another device.".into());
         }
         let folder = Folder::open(&grant)?;
-        let mut c = store.conversation(&input.conversation_id)?;
-        answer_in(&c, &input.message_id)?;
         if input.content.trim().is_empty() {
             return Err("The note is empty; nothing to save.".into());
         }
@@ -1067,6 +1075,38 @@ fn answer_in(c: &Conversation, message_id: &str) -> Result<(String, String, Vec<
         before[start].content.clone(),
         sources,
     ))
+}
+/// The folder a note about this answer goes to. Sources are paths relative to
+/// the folder the answer's task read them from, so an answer that read
+/// anything is saved there, whatever folder the user has picked since; one
+/// that read nothing goes to the folder the user picked.
+fn source_grant(
+    store: &Store,
+    c: &Conversation,
+    message_id: &str,
+    picked: &str,
+    sources: &[String],
+) -> Result<Grant, String> {
+    if sources.is_empty() {
+        return store.grant(picked);
+    }
+    let read_from = store
+        .snapshot()?
+        .tasks
+        .into_iter()
+        .find(|t| t.conversation_id == c.id && t.assistant_id == message_id)
+        .and_then(|t| t.grant_id);
+    let Some(read_from) = read_from else {
+        return store.grant(picked);
+    };
+    let grant = store.grant(&read_from)?;
+    if grant.revoked_at.is_some() {
+        return Err(format!(
+            "This answer was read from \"{}\", which is no longer shared. Share it again to save the note beside its sources.",
+            grant.label
+        ));
+    }
+    Ok(grant)
 }
 /// The note: the answer, then the files it rests on.
 pub fn note_text(answer: &str, sources: &[String]) -> String {

@@ -1859,3 +1859,87 @@ fn note_names_come_from_the_question() {
     let long = crate::host::default_note_path(&"word ".repeat(20));
     assert!(long.len() <= 51 && long.ends_with(".md"), "{long}");
 }
+
+/// Sources are paths inside the folder the answer's task read them from, so
+/// the note goes there, whatever folder the user has picked since; an answer
+/// that read nothing goes to the folder picked now.
+#[tokio::test]
+async fn a_note_is_saved_in_the_folder_its_answer_was_read_from() {
+    let (first, second) = (Shared::new(), Shared::new());
+    let db = Database::new();
+    let runtime = ScriptedRuntime::new(vec![
+        vec![call("c1", "read_file", json!({"path": "notes.md"}))],
+        vec![text("From the first folder's notes.")],
+        vec![text("Nothing read for this one.")],
+    ]);
+    let host = Host::new(db.open(), runtime).unwrap();
+    let a = host.grant_folder(&first.root()).unwrap();
+    let b = host.grant_folder(&second.root()).unwrap();
+    let request = with_tools(&a);
+    let conversation_id = request.conversation.id.clone();
+    let task = host.submit(request.clone()).unwrap();
+    assert_eq!(settled(&host, &task.id).await.state, Status::Completed);
+    // The user switches to the second folder and asks again; nothing is read.
+    let mut follow_up = request.clone();
+    follow_up.idempotency_key = id();
+    follow_up.grant_id = Some(b.id.clone());
+    follow_up.conversation.messages = messages(&host, &conversation_id);
+    follow_up
+        .conversation
+        .messages
+        .push(Message::new("user", "Anything else?".into()));
+    let task = host.submit(follow_up).unwrap();
+    assert_eq!(settled(&host, &task.id).await.state, Status::Completed);
+    let answers: Vec<Message> = messages(&host, &conversation_id)
+        .into_iter()
+        .filter(|m| m.role == "assistant" && !m.content.is_empty())
+        .collect();
+    let (read, unread) = (&answers[0], &answers[1]);
+    // Drafted while the second folder is picked: the cited answer still goes
+    // to the first, the uncited one to the second.
+    let draft = host.note_draft(&conversation_id, &read.id, &b.id).unwrap();
+    assert_eq!(
+        (draft.grant_id.as_str(), &draft.sources[..]),
+        (a.id.as_str(), &["notes.md".to_string()][..])
+    );
+    let other = host
+        .note_draft(&conversation_id, &unread.id, &b.id)
+        .unwrap();
+    assert_eq!(other.grant_id, b.id);
+    assert!(other.sources.is_empty());
+    let save = |message_id: &str, grant_id: &str| SaveNote {
+        idempotency_key: id(),
+        conversation_id: conversation_id.clone(),
+        message_id: message_id.into(),
+        grant_id: grant_id.into(),
+        path: "kept.md".into(),
+        content: draft.content.clone(),
+    };
+    let error = host.save_note(save(&read.id, &b.id)).unwrap_err();
+    assert!(error.contains("belongs there"), "{error}");
+    let saving = host.save_note(save(&read.id, &a.id)).unwrap();
+    let approval = host
+        .snapshot()
+        .unwrap()
+        .approvals
+        .into_iter()
+        .find(|a| a.task_id == saving.id)
+        .unwrap();
+    host.approve(&approval.id).unwrap();
+    assert_eq!(settled(&host, &saving.id).await.state, Status::Completed);
+    assert!(first.file("kept.md").exists() && !second.file("kept.md").exists());
+    // Once the first folder is no longer shared, the cited answer cannot be
+    // saved elsewhere, and the user is told which folder it needs.
+    host.revoke_grant(&a.id).unwrap();
+    let error = host
+        .note_draft(&conversation_id, &read.id, &b.id)
+        .unwrap_err();
+    assert!(error.contains("no longer shared"), "{error}");
+    assert!(host.save_note(save(&read.id, &b.id)).is_err());
+    assert_eq!(
+        host.note_draft(&conversation_id, &unread.id, &b.id)
+            .unwrap()
+            .grant_id,
+        b.id
+    );
+}

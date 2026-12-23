@@ -266,6 +266,10 @@ pub struct SaveNote {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NoteDraft {
+    /// The folder the note goes to: the one the answer's task read from when
+    /// it read anything, else the one the user picked.
+    pub grant_id: String,
+    pub folder: String,
     pub path: String,
     pub content: String,
     /// The files the answer's task really read or matched, from the recorded

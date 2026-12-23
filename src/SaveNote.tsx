@@ -9,13 +9,14 @@ import type { NoteDraft } from "./host/contract";
  */
 export function SaveNoteDialog({
   draft,
-  folder,
+  error,
   busy,
   onCancel,
   onSave,
 }: {
   draft: NoteDraft;
-  folder: string;
+  /** Why the last attempt was refused; the user's edits stay. */
+  error: string;
   busy: boolean;
   onCancel: () => void;
   onSave: (path: string, content: string) => void;
@@ -48,8 +49,8 @@ export function SaveNoteDialog({
           <h2>Save as note</h2>
         </div>
         <p className="dialog-intro">
-          A file in {folder} with this answer and the files it was read from.
-          Nothing is written until you approve it on the next card.
+          A file in {draft.folder} with this answer and the files it was read
+          from. Nothing is written until you approve it on the next card.
         </p>
         <label>
           File name
@@ -75,6 +76,11 @@ export function SaveNoteDialog({
             spellCheck={false}
           />
         </label>
+        {error && (
+          <p className="dialog-error" role="alert">
+            {error}
+          </p>
+        )}
         <div className="dialog-footer">
           <span>
             {draft.sources.length

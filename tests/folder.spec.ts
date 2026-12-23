@@ -27,6 +27,8 @@ class FakeHost {
   nudgedFailure = false;
   /** With a grant, the model reads plan.md and answers; nothing is proposed. */
   answersPlainly = false;
+  /** The host refuses the next save with this message. */
+  rejectSave: string | null = null;
   snapshot: any = {
     version: 1,
     deviceId: "desktop",
@@ -99,6 +101,8 @@ class FakeHost {
         return this.decide(command === "desk_approve", args.approvalId);
       case "desk_note_draft":
         return {
+          grantId: "grant-1",
+          folder: "Garden",
           path: "summarize-the-plan.md",
           content: `${answer}\n\nSources:\n- plan.md\n`,
           sources: ["plan.md"],
@@ -112,6 +116,7 @@ class FakeHost {
   }
   /** The host's own task for "Save as note": waits for approval, no model. */
   private saveNote(input: any) {
+    if (this.rejectSave) throw this.rejectSave;
     const n = this.snapshot.tasks.length + 1;
     const task = {
       id: `task-${n}`,
@@ -628,6 +633,7 @@ test.describe("saving an answer as a note", () => {
     await expect(dialog.getByLabel("Note")).toHaveValue(
       `${answer}\n\nSources:\n- plan.md\n`,
     );
+    await expect(dialog).toContainText("A file in Garden");
     await expect(dialog).toContainText("Read for this answer: plan.md");
     await expect(dialog).not.toContainText("replaces it");
     expect(host.sent("desk_note_draft")).toEqual([
@@ -666,6 +672,36 @@ test.describe("saving an answer as a note", () => {
     await expect(page.getByLabel("Task progress")).toContainText("completed");
     await expect(composer(page)).toBeEnabled();
     await expect(page.getByRole("button", { name: "Retry" })).toHaveCount(0);
+  });
+
+  test("a refused save is explained inside the dialog and keeps the edits", async ({
+    page,
+  }) => {
+    await answered(page);
+    host.rejectSave = "Notes must be a file path ending in .md or .txt.";
+    await page.getByRole("button", { name: "Save as note" }).click();
+    const dialog = noteDialog(page);
+    await dialog.getByLabel("File name").fill("opening.txt.bak");
+    await dialog.getByLabel("Note").fill("Edited before the refusal.");
+    await dialog.getByRole("button", { name: "Review and save" }).click();
+    await expect(dialog.getByRole("alert")).toHaveText(
+      "Notes must be a file path ending in .md or .txt.",
+    );
+    await expect(dialog.getByLabel("File name")).toHaveValue("opening.txt.bak");
+    await expect(dialog.getByLabel("Note")).toHaveValue(
+      "Edited before the refusal.",
+    );
+    await expect(card(page)).toHaveCount(0);
+    host.rejectSave = null;
+    await dialog.getByLabel("File name").fill("opening.txt");
+    await dialog.getByRole("button", { name: "Review and save" }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(card(page)).toContainText("Create opening.txt");
+    expect(host.sent("desk_save_note").at(-1).input).toMatchObject({
+      grantId: "grant-1",
+      path: "opening.txt",
+      content: "Edited before the refusal.",
+    });
   });
 
   test("says when the note would replace an existing file", async ({

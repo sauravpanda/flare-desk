@@ -58,6 +58,9 @@ export type SaveNote = {
 };
 /** What the host proposes to save for an answer, for the user to edit first. */
 export type NoteDraft = {
+  /** The folder the note goes to: the answer's own when it read anything. */
+  grantId: string;
+  folder: string;
   path: string;
   content: string;
   /** The files the answer's task really read or matched, from the recorded results. */

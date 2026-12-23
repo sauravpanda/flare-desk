@@ -107,6 +107,7 @@ export default function App() {
     message: Message;
     draft: NoteDraft;
   } | null>(null);
+  const [noteError, setNoteError] = useState("");
   // Settings previews an appearance live; closing without saving reverts it.
   const [previewAppearance, setPreviewAppearance] = useState<Appearance | null>(
     null,
@@ -202,6 +203,7 @@ export default function App() {
       setError("");
       try {
         const draft = await desk.noteDraft(activeId, message.id, grantId);
+        setNoteError("");
         setNoteDraft({ message, draft });
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e));
@@ -210,20 +212,22 @@ export default function App() {
     [activeId, grantId],
   );
   async function saveNote(path: string, content: string) {
-    if (!noteDraft || !activeId || !grantId) return;
-    setError("");
+    if (!noteDraft || !activeId) return;
+    setNoteError("");
     try {
       await desk.saveNote({
         idempotencyKey: crypto.randomUUID(),
         conversationId: activeId,
         messageId: noteDraft.message.id,
-        grantId,
+        grantId: noteDraft.draft.grantId,
         path,
         content,
       });
       setNoteDraft(null);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      // Shown inside the dialog: it is modal, so the page's own error line
+      // would sit behind it, and the user's edits must stay.
+      setNoteError(e instanceof Error ? e.message : String(e));
     }
   }
   async function shareFolder() {
@@ -882,7 +886,7 @@ export default function App() {
       {noteDraft && (
         <SaveNoteDialog
           draft={noteDraft.draft}
-          folder={grant?.label ?? "the shared folder"}
+          error={noteError}
           busy={busy}
           onCancel={() => setNoteDraft(null)}
           onSave={(path, content) => void saveNote(path, content)}
