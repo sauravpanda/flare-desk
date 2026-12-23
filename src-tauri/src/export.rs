@@ -160,19 +160,7 @@ fn validate(file: &Export) -> Result<(), String> {
         return Err(damaged("it has missing or repeated IDs"));
     }
     for c in &file.conversations {
-        let mut c = c.clone();
-        // A call the model garbled is kept as text, and was rejected then.
-        for call in c
-            .messages
-            .iter_mut()
-            .flat_map(|m| &mut m.tool_calls)
-            .flatten()
-        {
-            if call.arguments.is_string() {
-                call.arguments = serde_json::json!({});
-            }
-        }
-        validate_conversation(&c).map_err(|_| damaged("a conversation is damaged"))?;
+        validate_conversation(c).map_err(|_| damaged("a conversation is damaged"))?;
     }
     let conversations: HashSet<&str> = file.conversations.iter().map(|c| &*c.id).collect();
     if file

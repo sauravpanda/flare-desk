@@ -253,6 +253,31 @@ describe("durable browser host", () => {
       expect(() => transition(t, "running")).toThrow("Illegal");
     }
   });
+  it("can retry and continue after a garbled tool call", async () => {
+    const host = new BrowserHost(
+      new MemoryStorage(),
+      new FakeRuntime([
+        { type: "text", text: "Reading" },
+        { type: "tool-request", request: { name: "", arguments: "garbage" } },
+      ]),
+    );
+    await host.initialize();
+    const first = input();
+    await host.submit(first);
+    const failed = await settled(host);
+    expect(failed.state).toBe("failed");
+    const retry = { ...first, idempotencyKey: "retry", retryOf: failed.id };
+    await expect(host.submit(retry)).resolves.toMatchObject({ attempt: 2 });
+    await settled(host);
+    const { conversations } = await host.snapshot();
+    conversations[0].messages.push({
+      id: "u2",
+      role: "user",
+      content: "Go on",
+    });
+    const next = { ...input(), conversation: conversations[0] };
+    await expect(host.submit(next)).resolves.toMatchObject({ state: "queued" });
+  });
   it("keeps folder tools out of the panel while sharing the approval states", async () => {
     const host = new BrowserHost(new MemoryStorage(), new FakeRuntime([]));
     const snapshot = await host.initialize();

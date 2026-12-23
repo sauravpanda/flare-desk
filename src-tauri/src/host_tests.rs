@@ -1121,3 +1121,100 @@ async fn tool_and_step_budgets_end_the_task_truthfully() {
     bad.grant_id = Some("missing".into());
     assert!(host.submit(bad).is_err());
 }
+
+#[tokio::test]
+async fn a_conversation_with_garbled_calls_can_be_continued_and_retried() {
+    let shared = Shared::new();
+    let db = Database::new();
+    // What the runtime makes of calls it can't read; one names a real tool.
+    let written = [
+        "{\"name\": \"read_file\", \"arguments\": {oops",
+        r#"{"name": "write_note", "arguments": "path=notes.md content=Gone"}"#,
+    ];
+    let garbled = || {
+        written
+            .iter()
+            .map(|body| GenerationEvent::ToolRequest(crate::runtime::parse_call(body)))
+            .collect::<Vec<_>>()
+    };
+    let kept = |m: &[Message]| -> Vec<serde_json::Value> {
+        m.iter()
+            .flat_map(|m| m.tool_calls.iter().flatten())
+            .map(|call| {
+                assert_eq!(call.name, "");
+                call.arguments.clone()
+            })
+            .collect()
+    };
+    let follow_up = |host: &Host, text: &str| {
+        let mut request = input();
+        request.conversation = host.snapshot().unwrap().conversations[0].clone();
+        let message = Message::new("user", text.into());
+        request.conversation.messages.push(message);
+        request
+    };
+    let conversation = {
+        let runtime = ScriptedRuntime::new(vec![garbled(), vec![text("Let me explain.")]]);
+        let host = Host::new(db.open(), runtime).unwrap();
+        let grant = host.grant_folder(&shared.root()).unwrap();
+        let request = with_tools(&grant);
+        let task = host.submit(request.clone()).unwrap();
+        let done = settled(&host, &task.id).await;
+        assert_eq!(done.state, Status::Completed, "{:?}", done.error);
+        request.conversation.id
+    };
+
+    // Saved in that state and reopened, the conversation goes on. This turn has
+    // no folder, so its own garbled calls end it.
+    let runtime = ScriptedRuntime::new(vec![garbled(), vec![text("Retried.")]]);
+    let host = Host::new(db.reopen().await, runtime).unwrap();
+    let request = follow_up(&host, "Go on");
+    let failed = host.submit(request.clone()).unwrap();
+    assert_eq!(settled(&host, &failed.id).await.state, Status::Failed);
+    assert_eq!(kept(&messages(&host, &conversation)).len(), 4);
+
+    let mut retry = request;
+    retry.idempotency_key = id();
+    retry.retry_of = Some(failed.id);
+    let task = host.submit(retry).unwrap();
+    assert_eq!(settled(&host, &task.id).await.state, Status::Completed);
+    let m = messages(&host, &conversation);
+    assert_eq!(m.last().unwrap().content, "Retried.");
+    // The model's own words are still there, and none of it ran.
+    assert_eq!(kept(&m), written.map(|body| json!(body)));
+    assert!(tool_messages(&host, &conversation)
+        .iter()
+        .all(|m| m.is_error && m.content.contains("Malformed")));
+    assert!(host.snapshot().unwrap().approvals.is_empty());
+    let note = std::fs::read_to_string(shared.file("notes.md")).unwrap();
+    assert_eq!(note, "Project notes: hello from the folder.");
+}
+
+#[test]
+fn damaged_calls_are_still_refused() {
+    let with = |id: &str, name: &str, arguments: serde_json::Value| {
+        let mut c = input().conversation;
+        let mut assistant = Message::new("assistant", String::new());
+        assistant.tool_calls = Some(vec![ToolCall {
+            id: id.into(),
+            name: name.into(),
+            arguments,
+        }]);
+        c.messages.push(assistant);
+        validate_conversation(&c)
+    };
+    assert!(with("c1", "", json!("garbage")).is_ok());
+    assert!(with("c1", "read_file", json!({"path": "a.md"})).is_ok());
+    for (id, name, arguments) in [
+        ("", "", json!("garbage")),
+        ("c1", "write_note", json!("path=a.md")),
+        ("c1", "", json!(null)),
+        ("c1", "", json!(["garbage"])),
+        ("c1", "read_file", json!(7)),
+    ] {
+        assert!(
+            with(id, name, arguments.clone()).is_err(),
+            "{name} {arguments}"
+        );
+    }
+}
