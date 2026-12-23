@@ -542,6 +542,109 @@ test.describe("a new desktop user with no Flare server", () => {
     });
 });
 
+test.describe("a server started after the app", () => {
+  test.beforeEach(async ({ page }) => page.clock.install());
+  /** A server that can be started, and counts the checks it gets. */
+  async function mockServer(page: Page, up = false) {
+    const state = { up, hold: false, checks: 0 };
+    await page.route(server, async (route) => {
+      state.checks++;
+      if (state.hold) return;
+      if (state.up)
+        await route.fulfill({ json: { data: [{ id: "flare-local" }] } });
+      else await route.abort();
+    });
+    return state;
+  }
+  const choices = (page: Page) => page.getByText("Choose where Flare runs");
+  const setVisibility = (page: Page, value: "visible" | "hidden") =>
+    page.evaluate((value) => {
+      Object.defineProperty(document, "visibilityState", {
+        value,
+        configurable: true,
+      });
+      document.dispatchEvent(new Event("visibilitychange"));
+    }, value);
+  const focus = (page: Page) =>
+    page.evaluate(() => window.dispatchEvent(new Event("focus")));
+
+  test("is found by the slow retry, and the setup choices go away", async ({
+    page,
+  }) => {
+    const flare = await mockServer(page);
+    await mockApp(page, { runtime: "http" });
+    await page.goto("/");
+    await expect(choices(page)).toBeVisible();
+    flare.up = true;
+    await page.clock.runFor(16_000);
+    await expect(page.getByText("Local server connected")).toBeVisible();
+    await expect(choices(page)).toHaveCount(0);
+    // Once connected, it stops asking.
+    const { checks } = flare;
+    await page.clock.runFor(60_000);
+    await focus(page);
+    expect(flare.checks).toBe(checks);
+  });
+
+  for (const event of ["focus", "visible"])
+    test(`is found when the window gets ${event}`, async ({ page }) => {
+      const flare = await mockServer(page);
+      await mockApp(page, { runtime: "http" });
+      await page.goto("/");
+      await expect(choices(page)).toBeVisible();
+      flare.up = true;
+      if (event === "focus") await focus(page);
+      else await setVisibility(page, "visible");
+      await expect(page.getByText("Local server connected")).toBeVisible();
+      await expect(choices(page)).toHaveCount(0);
+    });
+
+  test("is rechecked quietly, one check at a time, and not while hidden", async ({
+    page,
+  }) => {
+    const flare = await mockServer(page);
+    await mockApp(page, { runtime: "http" });
+    await page.goto("/");
+    await expect(choices(page)).toBeVisible();
+
+    await setVisibility(page, "hidden");
+    let { checks } = flare;
+    await page.clock.runFor(60_000);
+    expect(flare.checks).toBe(checks);
+
+    // A recheck that hangs keeps showing offline, and nothing joins it.
+    flare.hold = true;
+    await setVisibility(page, "visible");
+    await expect.poll(() => flare.checks).toBe(++checks);
+    await focus(page);
+    await focus(page);
+    await expect(page.getByText("Local server offline")).toBeVisible();
+    await expect(page.getByText("Connecting to Flare…")).toHaveCount(0);
+    await expect(choices(page)).toBeVisible();
+    expect(flare.checks).toBe(checks);
+
+    // It gives up after 5 s, and the next retry comes later.
+    await page.clock.runFor(5_100);
+    await page.clock.runFor(16_000);
+    await expect.poll(() => flare.checks).toBe(checks + 1);
+    await expect(choices(page)).toBeVisible();
+  });
+
+  test("is not looked for when a model runs on the device", async ({
+    page,
+  }) => {
+    const flare = await mockServer(page);
+    await mockApp(page, { modelPath: "/data/m.gguf" });
+    await page.goto("/");
+    await expect(page.getByLabel("Message Flare")).toBeVisible();
+    // The default settings are checked once, before the saved ones load.
+    const { checks } = flare;
+    await page.clock.runFor(60_000);
+    await focus(page);
+    expect(flare.checks).toBe(checks);
+  });
+});
+
 test("the browser panel never shows onboarding", async ({ page }) => {
   await page.route("http://127.0.0.1:8080/v1/models", (route) =>
     route.fulfill({ json: { data: [{ id: "flare-local" }] } }),

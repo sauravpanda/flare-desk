@@ -221,25 +221,43 @@ export default function App() {
       return;
     }
     const { endpoint } = settings;
-    const abort = new AbortController();
-    const timer = setTimeout(() => abort.abort(), 5000);
+    let abort: AbortController | undefined;
+    let offline = false;
     // A replaced check is aborted, which says nothing about the server.
     let current = true;
+    async function check() {
+      if (abort) return;
+      const running = (abort = new AbortController());
+      const timer = setTimeout(() => running.abort(), 5000);
+      try {
+        await getModels(endpoint, running.signal);
+        offline = false;
+      } catch {
+        offline = true;
+      }
+      clearTimeout(timer);
+      abort = undefined;
+      if (!current) return;
+      setStatus(offline ? "offline" : "online");
+      setOfflineEndpoint(offline ? endpoint : null);
+    }
+    // The server may be started after the app. Rechecks are quiet: the status
+    // stays offline until one succeeds.
+    const recheck = () => {
+      if (offline && document.visibilityState === "visible") void check();
+    };
     setStatus("checking");
     setOfflineEndpoint(null);
-    getModels(endpoint, abort.signal)
-      .then(() => {
-        if (current) setStatus("online");
-      })
-      .catch(() => {
-        if (!current) return;
-        setStatus("offline");
-        setOfflineEndpoint(endpoint);
-      });
+    void check();
+    const retry = setInterval(recheck, 15_000);
+    window.addEventListener("focus", recheck);
+    document.addEventListener("visibilitychange", recheck);
     return () => {
       current = false;
-      clearTimeout(timer);
-      abort.abort();
+      abort?.abort();
+      clearInterval(retry);
+      window.removeEventListener("focus", recheck);
+      document.removeEventListener("visibilitychange", recheck);
     };
   }, [onDevice, settings.endpoint, settings.modelPath, settings.tokenizerPath]);
   useEffect(() => {
