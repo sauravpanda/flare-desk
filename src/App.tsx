@@ -603,7 +603,8 @@ export default function App() {
                       aria-label={`Stop sharing ${grant.label}`}
                       disabled={busy || waiting}
                       onClick={() => {
-                        setPickedGrant(null);
+                        // A revoked grant drops out of the snapshot. Until
+                        // then the folder is still shared, so keep showing it.
                         void desk
                           .revokeGrant(grant.id)
                           .catch((e) => setError(String(e)));
