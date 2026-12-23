@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    runtime::{FakeRuntime, FlareHttp},
+    runtime::{FakeRuntime, FlareHttp, RuntimeFuture},
     store::defaults,
 };
 use serde_json::json;
@@ -13,6 +13,20 @@ impl Database {
     }
     fn open(&self) -> Store {
         Store::open(&self.0).unwrap()
+    }
+    /// Opens the database once its previous host is gone. The worker holds the
+    /// host, and so the storage lock, until just after its task settles.
+    async fn reopen(&self) -> Store {
+        let mut opened = None;
+        eventually("the previous host releases its storage", || {
+            match Store::open(&self.0) {
+                Ok(store) => opened = Some(store),
+                Err(error) => assert!(error.contains("owns this storage"), "{error}"),
+            }
+            opened.is_some()
+        })
+        .await;
+        opened.unwrap()
     }
 }
 impl Drop for Database {
@@ -49,6 +63,72 @@ fn fake(events: Vec<GenerationEvent>, delay_ms: u64, confirmed_cancel: bool) -> 
         confirmed_cancel,
         error: None,
     })
+}
+/// Waits for a condition rather than a guessed delay: how long a worker takes
+/// depends on how busy the machine is.
+async fn eventually(what: &str, mut check: impl FnMut() -> bool) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while !check() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "Timed out waiting until {what}"
+        );
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+}
+fn last_content(host: &Host) -> String {
+    host.snapshot().unwrap().conversations[0]
+        .messages
+        .last()
+        .unwrap()
+        .content
+        .clone()
+}
+/// Emits `first`, then holds `rest` back until the test opens the gate, so a
+/// test can act at a known point of a generation.
+struct GatedRuntime {
+    first: Option<&'static str>,
+    rest: &'static str,
+    confirmed_cancel: bool,
+    gate: Arc<tokio::sync::Notify>,
+}
+impl Runtime for GatedRuntime {
+    fn capabilities(&self) -> Capabilities {
+        fake(vec![], 0, self.confirmed_cancel).capabilities()
+    }
+    fn generate(
+        &self,
+        _: Settings,
+        _: Vec<Message>,
+        _: Option<ToolContext>,
+        tx: mpsc::Sender<GenerationEvent>,
+    ) -> RuntimeFuture {
+        let (first, rest, gate) = (self.first, self.rest, self.gate.clone());
+        Box::pin(async move {
+            let text = |text: &str| GenerationEvent::Text(text.into());
+            if let Some(first) = first {
+                tx.send(text(first)).await.map_err(|_| "Host gone")?;
+            }
+            gate.notified().await;
+            tx.send(text(rest)).await.map_err(|_| "Host gone")?;
+            Ok(())
+        })
+    }
+}
+/// A gated runtime and the gate that releases `rest`.
+fn gated(
+    first: Option<&'static str>,
+    rest: &'static str,
+    confirmed_cancel: bool,
+) -> (Arc<dyn Runtime>, Arc<tokio::sync::Notify>) {
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let runtime = GatedRuntime {
+        first,
+        rest,
+        confirmed_cancel,
+        gate: gate.clone(),
+    };
+    (Arc::new(runtime), gate)
 }
 async fn settled(host: &Host, id: &str) -> Task {
     for _ in 0..400 {
@@ -90,7 +170,7 @@ async fn durable_completion_deduplication_and_ordered_events() {
     assert_eq!(done.owner_device, store.device);
     drop(store);
     drop(host);
-    let reopened = Host::new(db.open(), fake(vec![], 0, true)).unwrap();
+    let reopened = Host::new(db.reopen().await, fake(vec![], 0, true)).unwrap();
     let snapshot = reopened.snapshot().unwrap();
     assert_eq!(snapshot.tasks[0].state, Status::Completed);
     assert_eq!(
@@ -120,8 +200,10 @@ async fn worker_survives_client_handle_drop() {
     .unwrap();
     let t = host.submit(input()).unwrap();
     drop(host);
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    assert_eq!(db.open().task(&t.id).unwrap().state, Status::Completed);
+    // The worker's own handle keeps the storage locked, so reopening succeeds
+    // only once it has finished.
+    let store = db.reopen().await;
+    assert_eq!(store.task(&t.id).unwrap().state, Status::Completed);
 }
 #[tokio::test]
 async fn cancellation_is_truthful_and_wins_completion_races() {
@@ -289,7 +371,7 @@ async fn crash_recovery_requires_review_for_unknown_external_outcomes() {
         .unwrap();
     drop(store);
     drop(host);
-    let recovered = Host::new(db.open(), fake(vec![], 0, true)).unwrap();
+    let recovered = Host::new(db.reopen().await, fake(vec![], 0, true)).unwrap();
     let task = recovered.snapshot().unwrap().tasks[0].clone();
     assert_eq!(task.state, Status::WaitingForApproval);
     assert!(task.needs_review);
@@ -325,7 +407,7 @@ async fn ordinary_restart_preserves_partial_output_without_replay() {
     store.save(&mut t, Some(&c), "test-crash").unwrap();
     drop(store);
     drop(host);
-    let host = Host::new(db.open(), fake(vec![], 0, true)).unwrap();
+    let host = Host::new(db.reopen().await, fake(vec![], 0, true)).unwrap();
     assert_eq!(host.snapshot().unwrap().tasks[0].state, Status::Interrupted);
     assert_eq!(
         host.snapshot().unwrap().conversations[0]
@@ -450,80 +532,48 @@ fn a_second_host_cannot_recover_a_live_owners_database() {
 #[tokio::test]
 async fn running_cancellation_preserves_partial_text_and_discards_late_output() {
     let db = Database::new();
-    let host = Host::new(
-        db.open(),
-        fake(
-            vec![
-                GenerationEvent::Text("partial".into()),
-                GenerationEvent::Text("late".into()),
-            ],
-            30,
-            false,
-        ),
-    )
-    .unwrap();
+    let (runtime, gate) = gated(Some("partial"), "late", false);
+    let host = Host::new(db.open(), runtime).unwrap();
     let task = host.submit(input()).unwrap();
-    // Under a loaded test runner the first chunk can take a while to land.
-    for _ in 0..1000 {
-        if host.snapshot().unwrap().conversations[0]
-            .messages
-            .last()
-            .unwrap()
-            .content
-            == "partial"
-        {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(1)).await;
-    }
+    eventually("the first chunk is saved", || {
+        last_content(&host) == "partial"
+    })
+    .await;
     assert_eq!(host.snapshot().unwrap().tasks[0].state, Status::Running);
     host.cancel(&task.id).unwrap();
+    // More output arrives after the cancellation was committed.
+    gate.notify_one();
     assert_eq!(settled(&host, &task.id).await.state, Status::Interrupted);
-    tokio::time::sleep(Duration::from_millis(40)).await;
-    assert_eq!(
-        host.snapshot().unwrap().conversations[0]
-            .messages
-            .last()
-            .unwrap()
-            .content,
-        "partial"
-    );
+    assert_eq!(last_content(&host), "partial");
 }
 
 #[tokio::test]
 async fn checkpoint_failure_is_visible_and_recoverable_after_restart() {
     let db = Database::new();
-    let host = Host::new(
-        db.open(),
-        fake(vec![GenerationEvent::Text("uncommitted".into())], 40, false),
-    )
-    .unwrap();
+    let (runtime, gate) = gated(None, "uncommitted", false);
+    let host = Host::new(db.open(), runtime).unwrap();
     let task = host.submit(input()).unwrap();
-    for _ in 0..100 {
-        if host.snapshot().unwrap().tasks[0].state == Status::Running {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(1)).await;
-    }
+    eventually("the task is running", || {
+        host.snapshot().unwrap().tasks[0].state == Status::Running
+    })
+    .await;
     host.store
         .lock()
         .unwrap()
         .db
         .execute_batch("PRAGMA query_only=ON")
         .unwrap();
-    for _ in 0..100 {
-        if host.snapshot().is_err() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(2)).await;
-    }
-    assert!(host.snapshot().is_err());
+    gate.notify_one();
+    eventually("the storage failure is visible", || {
+        host.snapshot().is_err()
+    })
+    .await;
     assert_eq!(
         host.store.lock().unwrap().task(&task.id).unwrap().state,
         Status::Running
     );
     drop(host);
-    let host = Host::new(db.open(), fake(vec![], 0, true)).unwrap();
+    let host = Host::new(db.reopen().await, fake(vec![], 0, true)).unwrap();
     assert_eq!(host.snapshot().unwrap().tasks[0].state, Status::Interrupted);
     assert_eq!(
         host.snapshot().unwrap().conversations[0]
@@ -538,23 +588,17 @@ async fn checkpoint_failure_is_visible_and_recoverable_after_restart() {
 async fn host_interrupt_ends_like_recovery_and_allows_explicit_retry() {
     for confirmed in [true, false] {
         let db = Database::new();
-        let host = Host::new(
-            db.open(),
-            fake(
-                vec![
-                    GenerationEvent::Text("partial".into()),
-                    GenerationEvent::Text(" late".into()),
-                ],
-                150,
-                confirmed,
-            ),
-        )
-        .unwrap();
+        // The gate stays shut: generation is still under way when interrupted.
+        let (runtime, _gate) = gated(Some("partial"), " late", confirmed);
+        let host = Host::new(db.open(), runtime).unwrap();
         // No executing task: nothing to interrupt.
         host.interrupt("backgrounded").unwrap();
         let request = input();
         let task = host.submit(request.clone()).unwrap();
-        tokio::time::sleep(Duration::from_millis(225)).await;
+        eventually("the first chunk is saved", || {
+            last_content(&host) == "partial"
+        })
+        .await;
         host.interrupt("backgrounded").unwrap();
         let t = settled(&host, &task.id).await;
         // Never "cancelled": the user did not ask to stop.
@@ -600,7 +644,7 @@ async fn killed_after_interrupt_intent_recovers_as_interrupted() {
     store.save(&mut t, None, "test-kill").unwrap();
     drop(store);
     drop(host);
-    let host = Host::new(db.open(), fake(vec![], 0, true)).unwrap();
+    let host = Host::new(db.reopen().await, fake(vec![], 0, true)).unwrap();
     let recovered = &host.snapshot().unwrap().tasks[0];
     assert_eq!(recovered.state, Status::Interrupted);
     assert_eq!(recovered.cancellation, "unknown-after-restart");
@@ -1008,7 +1052,7 @@ async fn a_crash_between_approval_and_outcome_is_quarantined_not_replayed() {
             .unwrap();
     }
     drop(host);
-    let recovered = Host::new(db.open(), ScriptedRuntime::new(vec![])).unwrap();
+    let recovered = Host::new(db.reopen().await, ScriptedRuntime::new(vec![])).unwrap();
     let t = recovered.snapshot().unwrap().tasks[0].clone();
     assert_eq!(t.state, Status::WaitingForApproval);
     assert!(t.needs_review);
