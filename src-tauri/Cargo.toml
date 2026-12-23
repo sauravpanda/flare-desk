@@ -26,7 +26,7 @@ uuid = { version = "1", features = ["v4"] }
 fs2 = "0.4"
 tauri-plugin-dialog = "2"
 # In-process CPU inference (typed Rust API from sauravpanda/flarellm#550; Q4_0 and Q4_K_M from #568).
-flarellm-native = { git = "https://github.com/sauravpanda/flarellm", rev = "4e289133b14e0e9947c830bea8f8502f7029049d" }
+flarellm-native = { git = "https://github.com/sauravpanda/flarellm", rev = "2816b3050f467534820cef423f6c381724d741af" }
 
 [target.'cfg(target_os = "ios")'.dependencies]
 # Already in the tree via wry; used to let the webview draw under the safe areas.
