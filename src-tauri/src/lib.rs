@@ -1,4 +1,5 @@
 mod contract;
+mod export;
 mod host;
 #[cfg(test)]
 mod http_tests;
@@ -16,6 +17,7 @@ use models::{Downloads, ModelsView};
 use runtime::{FlareNative, ModelFiles, ModelInfo};
 use std::{path::PathBuf, sync::Arc};
 use tauri::{Emitter, Manager};
+use tauri_plugin_dialog::{DialogExt, FilePath};
 
 // Keep the UI available to explain startup/storage errors without overwriting data.
 struct ManagedHost(Result<Arc<Host>, String>);
@@ -216,6 +218,60 @@ fn desk_approve(host: tauri::State<ManagedHost>, approval_id: String) -> Result<
 fn desk_deny(host: tauri::State<ManagedHost>, approval_id: String) -> Result<(), String> {
     host.get()?.deny(&approval_id)
 }
+fn picked(path: Option<FilePath>) -> Result<Option<PathBuf>, String> {
+    path.map(|path| {
+        path.into_path()
+            .map_err(|_| "Choose a file on this device.".into())
+    })
+    .transpose()
+}
+/// Saves the history to a file the user picks. The host opens the dialog, so
+/// the page never names a path to write. Returns false when it was cancelled.
+#[tauri::command]
+async fn desk_export(
+    app: tauri::AppHandle,
+    host: tauri::State<'_, ManagedHost>,
+) -> Result<bool, String> {
+    let host = host.get()?.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dialog = app.dialog().file();
+        let dialog = dialog
+            .set_file_name("flare-desk-export.json")
+            .add_filter("Flare Desk export", &["json"]);
+        let Some(path) = picked(dialog.blocking_save_file())? else {
+            return Ok(false);
+        };
+        let file = export::export(&host.store.lock().unwrap())?;
+        let bytes = serde_json::to_vec_pretty(&file).map_err(|_| "The export failed.")?;
+        export::write_file(&path, &bytes)?;
+        Ok(true)
+    })
+    .await
+    .map_err(|_| "The export failed.".to_string())?
+}
+/// Restores history from a file the user picks. Returns nothing when it was
+/// cancelled.
+#[tauri::command]
+async fn desk_import(
+    app: tauri::AppHandle,
+    host: tauri::State<'_, ManagedHost>,
+) -> Result<Option<export::ImportReport>, String> {
+    let host = host.get()?.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dialog = app.dialog().file();
+        let dialog = dialog.add_filter("Flare Desk export", &["json"]);
+        let Some(path) = picked(dialog.blocking_pick_file())? else {
+            return Ok(None);
+        };
+        let file = export::parse(&export::read_file(&path)?)?;
+        // Refuses while storage is known to be broken.
+        host.snapshot()?;
+        let mut store = host.store.lock().unwrap();
+        export::import(&mut store, file).map(Some)
+    })
+    .await
+    .map_err(|_| "The import failed. Nothing was changed.".to_string())?
+}
 /// Matches the native window chrome to the page's theme: the title bar on
 /// desktop, the status bar and system sheets on iOS. `None` follows the system.
 #[tauri::command]
@@ -324,6 +380,8 @@ pub fn run() {
             desk_revoke_grant,
             desk_approve,
             desk_deny,
+            desk_export,
+            desk_import,
             desk_check_model,
             desk_use_file,
             desk_models,
