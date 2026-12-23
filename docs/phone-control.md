@@ -18,9 +18,9 @@ the tool registry, parser, approval rule and executor the host will use.
 | Kotlin service    | `plugins/tauri-plugin-phone/android/.../PhoneAccessibilityService.kt` | An `AccessibilityService` the system binds after the user turns it on. Reads the window in front, dispatches gestures, sets text, presses back/home/recents, launches apps, takes screenshots (Android 11+). |
 | Kotlin plugin     | `.../PhonePlugin.kt`                                                  | The Tauri bridge. One `@Command` per operation; refuses every action while the service is off.                                                                                                               |
 | Rust plugin crate | `plugins/tauri-plugin-phone/src/`                                     | `PhoneActuator` trait, typed models, argument validation, `FakePhone` for tests, an Android backend over `run_mobile_plugin`, and an `Unsupported` backend for desktop and iOS so the app builds everywhere. |
-| Webview commands  | `plugins/tauri-plugin-phone/src/commands.rs` + `permissions/`         | `invoke("plugin:phone                                                                                                                                                                                        | tree")`and friends, enabled by`phone:default` in the app capability. Used only by the developer screen. |
+| Webview commands  | `plugins/tauri-plugin-phone/src/commands.rs` + `permissions/`         | `invoke("plugin:phone\|tree")` and friends, enabled by `phone:default` in the Android debug-only `phone-dev` capability. Used only by the developer screen.                                                  |
 | Host-side tools   | `src-tauri/src/phone_tools.rs`                                        | `ToolSpec`s with read/write scope, `parse` from a model call, `approval_reason`, `execute` over any `PhoneActuator`. Not wired into `host.rs` yet.                                                           |
-| Developer screen  | `src/PhoneDev.tsx`, `src/phone-control.ts`                            | Settings → _Phone control (developer preview)_, Android only.                                                                                                                                                |
+| Developer screen  | `src/PhoneDev.tsx`, `src/phone-control.ts`                            | Settings → _Phone control (developer preview)_, Android debug builds only (`TAURI_ENV_DEBUG`).                                                                                                               |
 
 The trait the host sees:
 
@@ -83,8 +83,10 @@ Can see, within the window in front:
 
 Cannot see or does not report:
 
-- **Password fields.** Nodes flagged `isPassword` are listed, but their text is
-  never read out (`text: null`, `password: true`).
+- **Password fields.** Nodes flagged `isPassword` are listed with `text: null`
+  and `password: true`. This follows the flag, not the secret: a field whose
+  "show password" toggle is on reports `isPassword: false`, and its text is
+  read like any other, and `contentDescription` is reported either way.
 - Anything in a window that is not in front (other apps, the status bar's
   contents, notifications), the clipboard, keystrokes, or events over time.
   The service subscribes to window-state changes only, and uses them for the
@@ -102,14 +104,14 @@ the same process, and the model runs on the device.
 `phone_tools::PhoneAction::approval_reason` encodes the agreed rules; the
 tests in `phone_tools_tests.rs` pin them.
 
-| Operation                                                               | Tool                                                          | Scope     | When it runs                                                                                         |
-| ----------------------------------------------------------------------- | ------------------------------------------------------------- | --------- | ---------------------------------------------------------------------------------------------------- |
-| Read the node tree                                                      | `phone_read_screen`                                           | read      | At once, within the session                                                                          |
-| Screenshot                                                              | `phone_screenshot`                                            | read      | At once; the image goes to the UI, the model gets its size                                           |
-| Tap, type, swipe, back                                                  | `phone_tap`, `phone_type`, `phone_swipe`, `phone_press(back)` | write     | At once, visibly, while the user watches; the session's Stop cancels the task before the next action |
-| Tap something that looks like it sends, pays, orders, deletes or shares | `phone_tap` on a node whose label contains one of those words | write     | Waits for approval, naming the element                                                               |
-| Home or recents                                                         | `phone_press(home                                             | recents)` | write                                                                                                | Waits for approval (leaves the app) |
-| Open another app                                                        | `phone_launch` to a package other than the session's          | write     | Waits for approval, naming the package                                                               |
+| Operation                                                               | Tool                                                          | Scope | When it runs                                                                                         |
+| ----------------------------------------------------------------------- | ------------------------------------------------------------- | ----- | ---------------------------------------------------------------------------------------------------- |
+| Read the node tree                                                      | `phone_read_screen`                                           | read  | At once, within the session                                                                          |
+| Screenshot                                                              | `phone_screenshot`                                            | read  | At once; the image goes to the UI, the model gets its size                                           |
+| Tap, type, swipe, back                                                  | `phone_tap`, `phone_type`, `phone_swipe`, `phone_press(back)` | write | At once, visibly, while the user watches; the session's Stop cancels the task before the next action |
+| Tap something that looks like it sends, pays, orders, deletes or shares | `phone_tap` on a node whose label contains one of those words | write | Waits for approval, naming the element                                                               |
+| Home or recents                                                         | `phone_press(home\|recents)`                                  | write | Waits for approval (leaves the app)                                                                  |
+| Open another app                                                        | `phone_launch` to a package other than the session's          | write | Waits for approval, naming the package                                                               |
 
 The sensitive-label check is a word match on the node's text, description and
 resource id (`send`, `pay`, `buy`, `purchase`, `checkout`, `order`,
@@ -133,8 +135,10 @@ which clips them at 16 KB.
    decides in the UI.
 3. Show each action in the chat's tool activity as it happens, with the
    screenshot when one is taken.
-4. Tighten the capability: drop the write commands from `phone:default` for the
-   webview once the host owns them, keeping `status`, `request_permission`
+4. Tighten the capability: the webview can call the plugin only in Android
+   debug builds today (`src-tauri/capabilities/debug/phone-dev.json`, which
+   `build.rs` leaves out of release builds). Once the host owns the tools,
+   drop the write commands from it, keeping `status`, `request_permission`
    and the reads for the developer screen.
 5. Validate on a device with a real model; the phone's own keyboard and the
    model's prompt both compete for the small context.
@@ -160,7 +164,7 @@ which clips them at 16 KB.
 
 ## Developer screen and emulator demo
 
-Settings → _Phone control (developer preview)_ (Android only) has:
+Settings → _Phone control (developer preview)_ (Android, debug builds only) has:
 
 - **Open accessibility settings** / **Refresh status**: the permission flow.
   The status line also refreshes when the app comes back to the foreground.

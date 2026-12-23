@@ -90,7 +90,7 @@ Phones (≤600px wide) get a drawer for conversations, 44pt touch targets, safe-
 
 ## Android (experimental)
 
-`src-tauri/gen/android` holds the generated Android project; `docs/mobile-feasibility.md` §8 lists the SDK, NDK and JDK setup and the environment to export before `npm run tauri android dev` or `build`. The Android app also carries a **phone actuator**: an accessibility service (`plugins/tauri-plugin-phone`) that can read the screen and tap, type, swipe and open apps when you turn it on under Settings → Accessibility. Today it is reachable only from a developer section in Settings; the model cannot use it yet. `docs/phone-control.md` has the permission model, what it can and cannot see, the approval rules that will apply, and what stays out of scope (no shell, no ADB, no background work).
+`src-tauri/gen/android` holds the generated Android project; `docs/mobile-feasibility.md` §8 lists the SDK, NDK and JDK setup and the environment to export before `npm run tauri android dev` or `build`. The Android app also carries a **phone actuator**: an accessibility service (`plugins/tauri-plugin-phone`) that can read the screen and tap, type, swipe and open apps when you turn it on under Settings → Accessibility. Today it is reachable only from a developer section in Settings in debug builds; the model cannot use it yet. Android app data (chats, settings, models) is excluded from cloud backup and device-to-device transfer. `docs/phone-control.md` has the permission model, what it can and cannot see, the approval rules that will apply, and what stays out of scope (no shell, no ADB, no background work).
 
 ## License
 

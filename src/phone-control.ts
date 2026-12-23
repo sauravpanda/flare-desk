@@ -69,9 +69,15 @@ export type Screenshot = {
 };
 export type ActionResult = { performed: boolean; detail?: string };
 
-/** Only the Android app has a phone to act on; `status()` confirms it. */
+/**
+ * Only the Android app has a phone to act on, and only debug builds let the
+ * webview call the plugin (the `phone-dev` capability is left out of release
+ * builds), so the developer screen is gated the same way here.
+ */
 export const phoneControl =
-  isTauri() && /Android/i.test(navigator.userAgent)
+  isTauri() &&
+  /Android/i.test(navigator.userAgent) &&
+  import.meta.env.TAURI_ENV_DEBUG === "true"
     ? {
         status: () => invoke<PhoneStatus>("plugin:phone|status"),
         requestPermission: () =>

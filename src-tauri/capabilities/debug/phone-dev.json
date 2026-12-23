@@ -1,0 +1,8 @@
+{
+  "$schema": "../../gen/schemas/mobile-schema.json",
+  "identifier": "phone-dev",
+  "description": "The phone developer screen in Settings. Android only, and only in debug builds: build.rs leaves this folder out of release builds. The commands act only through the accessibility service the user turns on.",
+  "windows": ["main"],
+  "platforms": ["android"],
+  "permissions": ["phone:default"]
+}
