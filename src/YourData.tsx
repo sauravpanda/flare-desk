@@ -31,6 +31,62 @@ export function describeImport(report: ImportReport): string {
   return parts.join(" ");
 }
 
+/** Shows the whole report before anything is saved; nothing is ever sent. */
+function Diagnostics() {
+  const [report, setReport] = useState("");
+  const [saved, setSaved] = useState(false);
+  const [error, setError] = useState("");
+  async function run(action: () => Promise<void>) {
+    setSaved(false);
+    setError("");
+    try {
+      await action();
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+  const prepare = () =>
+    run(async () => setReport(await historyFiles!.diagnostics()));
+  return (
+    <details
+      className="diagnostics"
+      onToggle={(e) => {
+        if (e.currentTarget.open) void prepare();
+      }}
+    >
+      <summary>Diagnostic report</summary>
+      <p>
+        For reporting a problem. This is everything the file will contain. It
+        has no messages, file names, folders, addresses or model file names.
+        Flare Desk never sends it anywhere.
+      </p>
+      {report && (
+        <>
+          <pre tabIndex={0} aria-label="Diagnostic report contents">
+            {report}
+          </pre>
+          <button
+            type="button"
+            onClick={() =>
+              void run(async () =>
+                setSaved(await historyFiles!.saveDiagnostics(report)),
+              )
+            }
+          >
+            <Download size={14} aria-hidden="true" /> Save this report…
+          </button>
+        </>
+      )}
+      <p role="status">{saved ? "The report was saved." : ""}</p>
+      {error && (
+        <p className="error-text" role="alert">
+          {error}
+        </p>
+      )}
+    </details>
+  );
+}
+
 /** Settings' export and import of the history. Desktop app only. */
 export default function YourData() {
   const [working, setWorking] = useState<"export" | "import" | null>(null);
@@ -86,6 +142,7 @@ export default function YourData() {
           {error}
         </p>
       )}
+      <Diagnostics />
     </section>
   );
 }

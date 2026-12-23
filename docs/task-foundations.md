@@ -65,6 +65,12 @@ In the desktop app, Settings → **Your data** saves the history to a JSON file 
 
 The host opens the file dialogs, so the page never supplies a path. The browser panel and phones have no export yet. A raw SQLite file is a local recovery backup, not a synchronization or export protocol.
 
+### Diagnostic report
+
+Settings → **Your data** → **Diagnostic report** shows a report for problem reports ([`diagnostics.rs`](../src-tauri/src/diagnostics.rs)). The user sees the complete text first, and saving writes exactly that text to a file they choose. It is never uploaded.
+
+It contains the app version, platform, flarellm revision, storage schema and status, catalog model IDs with their install state, counts of tasks by state and errors by category, and the states of the last 20 tasks. The report is an allowlist: stored text is matched against values in the source code and never copied. An unknown error is `other`, and a server's or user's own model is not named. A new error message needs an entry in `error_category` to be reported as more than `other`.
+
 ## Acceptance coverage and remaining work
 
 Implemented: shared typed v1 contracts; fake/HTTP providers; bounded state machine; host-owned native execution; stable task/step/device IDs; visible progress and honest cancellation; SQLite checkpoints and ordered deduplicated events; idempotent backed-up migration; explicit restart recovery; uncertain-action quarantine; browser/Chrome compatibility; deterministic failure-path tests; multi-step tool execution inside a folder grant with version-bound approvals. Storage tests inject read-only/quota failures; restart tests reopen databases at deliberately persisted crash boundaries. Tool tests cover `..`, absolute and symlink escapes, unknown and malformed calls, file contents that look like calls, denied, expired and revoked approvals, a file changed between proposal and approval, a crash between approval and outcome, and exhausted step and tool budgets, all with a scripted model. The native bridge browser test simulates IPC, while Rust tests exercise the real native worker and SQLite repository.
