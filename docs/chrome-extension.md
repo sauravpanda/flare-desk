@@ -10,7 +10,7 @@ Page capture reads visible text from the main frame, excluding form controls, ed
 
 ## Requests and history
 
-Requests run in a module-owned panel service, independently of React and the background service worker. One panel owns execution at a time. Unloading the panel ends its current request; partial text is retained and recovered as interrupted. Reopening allows an explicit retry. The server may continue computing after cancellation. Reopen the panel and use the conversation-history button to resume a conversation.
+Requests run in a module-owned panel service, independently of React and the background service worker. One panel owns execution at a time. Unloading the panel ends its current request; partial text is retained and recovered as interrupted. Reopening allows an explicit retry. An older server may continue computing after cancellation, so a stop is shown as unconfirmed. Reopen the panel and use the conversation-history button to resume a conversation.
 
 ## Testing
 

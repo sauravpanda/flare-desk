@@ -47,7 +47,8 @@ The checker rejects missing metadata/measurements, raw token markers, missing fa
 - Browser and packaged Chrome tests: simulated Flare responses, including history/migration/reload behavior.
 - Native IPC reload browser test: simulated bridge; native worker lifetime is separately tested in Rust.
 - Real model: **not rerun or validated in this slice**. The previously recorded SmolLM2 135M Q8/GGUF fallback response was incoherent with raw `Ġ`/`Ċ` markers. Root cause remains unassigned; reproduce against a recorded current upstream revision before attributing it to a tokenizer/runtime/model bug. Do not promote this old transport smoke result to a quality pass.
-- True incremental server delivery and confirmed server cancellation remain dependent on [flarellm#519](https://github.com/sauravpanda/flarellm/issues/519).
+- Server streaming and stopping: checked by hand on macOS against `flare-server` at flarellm commit [`ac53cb2`](https://github.com/sauravpanda/flarellm/commit/ac53cb2f98a84861cd7753d613352190589f854d), the minimum version, with Qwen3 0.6B Q8_0. The desktop HTTP adapter, browser host and unpacked extension all showed text while the server was generating. After a disconnect the server's CPU use fell to zero, and the next reply started within 0.4 seconds. This is transport evidence, not a quality result. Confirmed server cancellation still needs a server acknowledgement; see [task foundations](task-foundations.md#ownership-and-runtime-boundary).
+- To repeat the desktop check: `FLARE_SERVER_URL=http://127.0.0.1:8080 cargo test --manifest-path src-tauri/Cargo.toml -- --ignored --nocapture a_real_flare_server`.
 - On-device runtime: `flarellm-native` runs in-process on desktop and iOS. The three catalog models gave coherent short replies in the iOS Simulator, but no fixture report has been recorded for any of them. An iPhone has run development builds; the physical-device measurements listed below have not been made.
 
 ## Release checklist
