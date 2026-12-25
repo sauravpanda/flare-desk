@@ -2460,3 +2460,27 @@ async fn a_conversation_can_be_deleted_without_settling_its_action() {
     next.conversation.id = id();
     k.host.submit(next).unwrap();
 }
+
+/// Stop can't call a write back: if it then runs out of time, the note may
+/// exist, so the task is held for review instead of ending as cancelled.
+#[tokio::test]
+async fn stopping_a_write_that_runs_out_of_time_still_asks_the_user() {
+    let shared = Shared::new();
+    let db = Database::new();
+    let host = Host::new(db.open(), ScriptedRuntime::new(vec![propose_note()])).unwrap();
+    let grant = host.grant_folder(&shared.root()).unwrap();
+    let task = host.submit(with_tools(&grant)).unwrap();
+    settled(&host, &task.id).await;
+    let release = approve_held(&host, Duration::from_millis(500));
+    eventually("the write starts", || {
+        !host.writing.lock().unwrap().is_empty()
+    })
+    .await;
+    host.cancel(&task.id).unwrap();
+    let requested = host.store.lock().unwrap().task(&task.id).unwrap();
+    assert_eq!(requested.state, Status::Cancelling);
+    let task = settled(&host, &task.id).await;
+    assert_eq!(task.state, Status::WaitingForApproval);
+    assert!(task.needs_review);
+    drop(release);
+}
