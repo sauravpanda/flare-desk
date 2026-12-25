@@ -1,5 +1,5 @@
-//! The phone's side of phone access: pairs with a laptop, and lists, watches
-//! and stops the tasks there. The design is in docs/device-pairing.md.
+//! The phone's side of phone access: pairs with a laptop, and lists, watches,
+//! starts and stops the tasks there. The design is in docs/device-pairing.md.
 //!
 //! Nothing is sent to an address, and nothing from it is believed, before the
 //! machine there has signed a fresh greeting with the key from the pairing
@@ -15,8 +15,9 @@ use crate::{
     keys::{Consent, KeyError, KeyId, KeyRole, KeyStore},
     remote::{
         hex, is_id, unhex, Actions, Authorization, ErrorCode, Hello, HelloRequest, PairingAnswer,
-        PairingCode, PairingRequest, PairingState, PairingStatus, RemoteError, RemoteState,
-        RemoteSummary, RemoteTask, RemoteTasks, RemoteUpdate, Request, UpdateNeeded, PROTOCOL,
+        PairingCode, PairingRequest, PairingState, PairingStatus, RemoteChanged, RemoteError,
+        RemoteState, RemoteSubmit, RemoteSummary, RemoteTask, RemoteTasks, RemoteUpdate, Request,
+        UpdateNeeded, PROTOCOL,
     },
     store::Store,
 };
@@ -312,6 +313,57 @@ impl Client {
         call: Call<'_>,
         signed: bool,
     ) -> Result<Response, Problem> {
+        let response = self.exchange(greeting, call, signed).await?;
+        if response.status() == StatusCode::OK {
+            return Ok(response);
+        }
+        let (code, _) = self.refusal(response, MAX_SMALL).await?;
+        Err(Problem::Refused(code))
+    }
+    /// The laptop's reason for not doing something, and all that it said.
+    async fn refusal(
+        &self,
+        response: Response,
+        limit: usize,
+    ) -> Result<(ErrorCode, Vec<u8>), Problem> {
+        // A redirect ends here as well: it isn't an answer.
+        if !response.status().is_client_error() && !response.status().is_server_error() {
+            return Err(Problem::Unanswered);
+        }
+        let body = timeout(self.limits.answer, read(response, limit)).await;
+        let body = body
+            .map_err(|_| Problem::Unanswered)?
+            .map_err(|_| Problem::Unanswered)?;
+        let error: RemoteError = serde_json::from_slice(&body).map_err(|_| Problem::Unanswered)?;
+        Ok((error.code, body))
+    }
+    /// Sends a message, once. Only a changed conversation comes with an error
+    /// that is larger than a few words.
+    async fn submit(&self, greeting: Greeting, body: &str) -> Result<Submitted, Problem> {
+        let call = Call {
+            method: Method::POST,
+            target: SUBMIT,
+            body: body.as_bytes().to_vec(),
+        };
+        let response = self.exchange(greeting, call, true).await?;
+        if response.status() == StatusCode::OK {
+            let body = timeout(self.limits.answer, read(response, MAX_TASK)).await;
+            return json(body.map_err(|_| Problem::Unanswered)??).map(Submitted::Started);
+        }
+        let (code, body) = self.refusal(response, MAX_TASK).await?;
+        if code == ErrorCode::ConversationChanged {
+            if let Ok(changed) = json::<RemoteChanged>(body) {
+                return Ok(Submitted::Changed(changed.task));
+            }
+        }
+        Err(Problem::Refused(code))
+    }
+    async fn exchange(
+        &self,
+        greeting: Greeting,
+        call: Call<'_>,
+        signed: bool,
+    ) -> Result<Response, Problem> {
         let url = format!("{}{}", self.base, call.target);
         let mut request = self.http.request(call.method.clone(), url);
         if signed {
@@ -325,20 +377,8 @@ impl Client {
         }
         // The time to read a body is limited where it is read.
         let sent = timeout(self.limits.answer, request.send()).await;
-        let response = sent
-            .map_err(|_| Problem::Unanswered)?
-            .map_err(|_| Problem::Unanswered)?;
-        if response.status() == StatusCode::OK {
-            return Ok(response);
-        }
-        // A redirect ends here as well: it isn't an answer.
-        if !response.status().is_client_error() && !response.status().is_server_error() {
-            return Err(Problem::Unanswered);
-        }
-        let error = timeout(self.limits.answer, read(response, MAX_SMALL)).await;
-        let error = error.map_err(|_| Problem::Unanswered)?;
-        let error: RemoteError = error.and_then(json).map_err(|_| Problem::Unanswered)?;
-        Err(Problem::Refused(error.code))
+        sent.map_err(|_| Problem::Unanswered)?
+            .map_err(|_| Problem::Unanswered)
     }
     /// A short wait of random length, so that two phones don't keep meeting.
     async fn pause(&self) -> Result<(), Problem> {
@@ -408,6 +448,33 @@ impl Client {
         let task: RemoteTask = self.get(&format!("/v1/tasks/{id}"), MAX_TASK).await?;
         same_task(task, id)
     }
+}
+/// The endpoint that takes messages.
+const SUBMIT: &str = "/v1/tasks";
+/// The laptop's answer to a message.
+enum Submitted {
+    Started(RemoteTask),
+    /// Nothing was stored. This is the conversation as it is now.
+    Changed(RemoteTask),
+}
+/// What became of a request that the user sent.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Sent {
+    /// The task to show. None: it arrived, but is too long for this phone.
+    pub task: Option<String>,
+    /// The message was not sent, because the conversation has changed. The task
+    /// is the newest one there.
+    pub changed: bool,
+}
+/// The message in a saved request. None: it is another kind of request.
+fn message_in(operation: &Operation) -> Option<RemoteSubmit> {
+    let message = (operation.target == SUBMIT).then_some(&operation.body)?;
+    serde_json::from_str(message).ok()
+}
+/// Whether a task can be the answer to this message.
+fn answers(task: &RemoteTask, message: &RemoteSubmit) -> bool {
+    let conversation = message.conversation_id.as_ref();
+    is_id(&task.summary.id) && conversation.is_none_or(|id| *id == task.summary.conversation_id)
 }
 /// Whether the laptop knows that this phone left.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -856,10 +923,14 @@ pub enum NotShown {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Delivery {
+    /// A message is on its way.
+    Sending,
     /// It may have arrived.
     Checking,
     /// The laptop shows no sign of it. Only the user can send it again.
     NotSent,
+    /// The message arrived, and its conversation was deleted there since.
+    Deleted,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -867,6 +938,9 @@ pub struct Unanswered {
     pub id: String,
     /// The task it would stop.
     pub task: Option<String>,
+    /// The message it carries, and the conversation it continues.
+    pub text: Option<String>,
+    pub conversation: Option<String>,
     pub delivery: Delivery,
 }
 /// Everything the phone shows about a laptop. Kept in memory only.
@@ -1076,14 +1150,53 @@ impl Companion {
         };
         self.link.deliver(operation).await
     }
+    /// Starts a task with a message. `after` is the conversation it continues
+    /// and the last message the user saw there. When it is `Unanswered`, the
+    /// view has the message and says what is known. After any other error,
+    /// nothing was sent or the laptop kept nothing.
+    pub async fn send(
+        &self,
+        text: String,
+        after: Option<(String, String)>,
+    ) -> Result<Sent, Problem> {
+        let (conversation_id, after) = after.unzip();
+        let message = RemoteSubmit {
+            operation_id: id(),
+            conversation_id,
+            after,
+            text,
+            folder_id: None,
+        };
+        message.validate().map_err(Problem::Refused)?;
+        let _operating = self.link.operating.lock().await;
+        if self.link.unanswered().await?.is_some() {
+            return Err(Problem::Unsettled);
+        }
+        let operation = Operation {
+            id: message.operation_id.clone(),
+            target: SUBMIT.into(),
+            // Kept as it is, since a repeat must have the same contents.
+            body: serde_json::to_string(&message).map_err(|_| Problem::Storage)?,
+            created_at: 0,
+        };
+        self.link.deliver_message(operation, message, true).await
+    }
     /// The user chose to send an unanswered request again.
-    pub async fn send_again(&self, operation: &str) -> Result<RemoteSummary, Problem> {
+    pub async fn send_again(&self, operation: &str) -> Result<Sent, Problem> {
         let _operating = self.link.operating.lock().await;
         let shown = self.link.view.borrow().unanswered.clone();
         let not_sent = shown.is_some_and(|u| u.delivery == Delivery::NotSent);
         let stored = self.link.unanswered().await?;
         let stored = stored.filter(|stored| stored.id == operation && not_sent);
-        self.link.deliver(stored.ok_or(Problem::Unsettled)?).await
+        let stored = stored.ok_or(Problem::Unsettled)?;
+        if let Some(message) = message_in(&stored) {
+            return self.link.deliver_message(stored, message, false).await;
+        }
+        let task = self.link.deliver(stored).await?;
+        Ok(Sent {
+            task: Some(task.id),
+            changed: false,
+        })
     }
     /// The user chose not to.
     pub async fn dismiss(&self, operation: &str) -> Result<(), Problem> {
@@ -1109,9 +1222,13 @@ impl Companion {
     }
 }
 fn shown(operation: &Operation, delivery: Delivery) -> Unanswered {
+    let message = message_in(operation);
+    let (text, conversation) = message.map(|m| (m.text, m.conversation_id)).unzip();
     Unanswered {
         id: operation.id.clone(),
         task: cancelled(&operation.target).map(Into::into),
+        text,
+        conversation: conversation.flatten(),
         delivery,
     }
 }
@@ -1142,8 +1259,11 @@ struct Link {
 }
 /// What became of an unanswered request.
 enum Checked {
-    /// There is none any more. The task, if the request arrived.
+    /// There is none any more. The task, if the request arrived. For a message,
+    /// none means that its task is too long to show.
     Settled(Option<RemoteSummary>),
+    /// The message arrived, but the laptop's user deleted what came of it.
+    Deleted,
     /// It didn't arrive, and it no longer can.
     NotSent,
     /// It may still arrive for this long.
@@ -1316,7 +1436,10 @@ impl Link {
     }
     /// Saves the request that is about to be sent, or that it is settled.
     async fn record(&self, operation: Option<Operation>) -> Result<(), Problem> {
-        let view = operation.as_ref().map(|o| shown(o, Delivery::Checking));
+        let view = operation.as_ref().map(|o| match o.target.as_str() {
+            SUBMIT => shown(o, Delivery::Sending),
+            _ => shown(o, Delivery::Checking),
+        });
         let (id, device) = (self.client.host_id.clone(), self.client.device.clone());
         let host = self.host.clone();
         blocking(move || {
@@ -1368,23 +1491,158 @@ impl Link {
             },
         }
     }
+    /// The same for a message. A refusal means that this request stored nothing,
+    /// but says nothing about an earlier copy of it. So the record goes only if
+    /// this is the `first` time it is sent, or once the laptop was asked.
+    async fn deliver_message(
+        self: &Arc<Self>,
+        mut operation: Operation,
+        message: RemoteSubmit,
+        first: bool,
+    ) -> Result<Sent, Problem> {
+        let greeting = self.learn(self.client.greet().await).await?;
+        let before = std::mem::replace(&mut operation.created_at, greeting.time);
+        self.record(Some(operation.clone())).await?;
+        let problem = match self.client.submit(greeting, &operation.body).await {
+            Ok(Submitted::Started(task)) if answers(&task, &message) => {
+                self.record(None).await?;
+                return Ok(self.started(Some(task.summary)));
+            }
+            Ok(Submitted::Changed(task)) if first && answers(&task, &message) => {
+                self.record(None).await?;
+                let sent = self.started(Some(task.summary));
+                return Ok(Sent {
+                    changed: true,
+                    ..sent
+                });
+            }
+            Ok(Submitted::Changed(_)) => Problem::Refused(ErrorCode::ConversationChanged),
+            Ok(Submitted::Started(_)) => Problem::Unanswered,
+            Err(problem) => problem,
+        };
+        // Without a signature it didn't leave the phone.
+        if first && (problem.says_not_done() || matches!(problem, Problem::Key(_))) {
+            self.record(None).await?;
+            return Err(self.why_not(problem).await);
+        }
+        if problem.says_not_done() {
+            // This copy can't arrive any more. The ones before it are as old as
+            // they were.
+            operation.created_at = before;
+            self.record(Some(operation)).await?;
+        }
+        // The laptop may have it. Ask, but don't send it again.
+        match self.check().await {
+            Ok(Checked::Settled(task)) => return Ok(self.started(task)),
+            Ok(Checked::TooEarly(wait)) => self.ask_later(Some(wait)),
+            _ => {}
+        }
+        Err(if first { Problem::Unanswered } else { problem })
+    }
+    /// What a refused message says about the laptop. A phone that was removed
+    /// hears why only from a request without a body.
+    async fn why_not(&self, problem: Problem) -> Problem {
+        match problem {
+            Problem::Refused(ErrorCode::Unauthorized) => {
+                let list = self.client.get::<RemoteTasks>("/v1/tasks", MAX_LIST).await;
+                if let Err(why) = self.learn(list).await {
+                    return why;
+                }
+                self.heard(|_| {});
+                problem
+            }
+            // It did answer. Trying again in a moment helps.
+            Problem::Refused(ErrorCode::TooManyRequests) => {
+                self.heard(|_| {});
+                problem
+            }
+            _ => self
+                .learn::<()>(Err(problem))
+                .await
+                .err()
+                .unwrap_or(problem),
+        }
+    }
+    /// Puts the task of a message on top of the list.
+    fn started(&self, task: Option<RemoteSummary>) -> Sent {
+        self.heard(|view| {
+            let Some(task) = &task else { return };
+            if !view.tasks.iter().any(|t| t.id == task.id) {
+                view.tasks.insert(0, task.clone());
+            }
+            listed(view, task);
+        });
+        Sent {
+            task: task.map(|task| task.id),
+            changed: false,
+        }
+    }
+    /// Asks the laptop whether a message arrived. Its answers to this question
+    /// are final. Anything else, a refusal too, leaves it open.
+    async fn check_message(
+        &self,
+        operation: Operation,
+        message: RemoteSubmit,
+    ) -> Result<Checked, Problem> {
+        self.delivery(&operation, Delivery::Checking);
+        // The time comes first, as below.
+        let time = self.learn(self.client.greet().await).await?.time;
+        let left = self.left(&operation, time);
+        let target = format!("/v1/operations/{}", operation.id);
+        let found = self.client.get::<RemoteTask>(&target, MAX_TASK).await;
+        match self.learn(found).await {
+            Ok(task) if answers(&task, &message) => {
+                self.record(None).await?;
+                self.started(Some(task.summary.clone()));
+                Ok(Checked::Settled(Some(task.summary)))
+            }
+            Ok(_) => Err(Problem::Unanswered),
+            Err(Problem::TooLarge) => {
+                self.record(None).await?;
+                Ok(Checked::Settled(None))
+            }
+            Err(Problem::Refused(ErrorCode::Deleted)) => {
+                self.delivery(&operation, Delivery::Deleted);
+                Ok(Checked::Deleted)
+            }
+            Err(Problem::Refused(ErrorCode::NotFound)) => match left {
+                Some(wait) => Ok(Checked::TooEarly(wait)),
+                None => {
+                    self.delivery(&operation, Delivery::NotSent);
+                    Ok(Checked::NotSent)
+                }
+            },
+            Err(problem) => Err(problem),
+        }
+    }
+    fn delivery(&self, operation: &Operation, delivery: Delivery) {
+        let view = shown(operation, delivery);
+        self.update(|shown| shown.unanswered = Some(view));
+    }
+    /// How long a request may still arrive, by the laptop's clock. Never longer
+    /// than a new one would be valid.
+    fn left(&self, operation: &Operation, time: u64) -> Option<Duration> {
+        let valid = self.client.limits.valid.as_millis() as u64;
+        let end = operation.created_at.saturating_add(valid);
+        let left = end.saturating_sub(time).min(valid);
+        (left > 0).then(|| Duration::from_millis(left))
+    }
     /// Asks the laptop what became of an unanswered request.
     async fn check(&self) -> Result<Checked, Problem> {
         let nothing = Ok(Checked::Settled(None));
         let Some(operation) = self.unanswered().await? else {
             return nothing;
         };
+        if let Some(message) = message_in(&operation) {
+            return self.check_message(operation, message).await;
+        }
         let Some(id) = cancelled(&operation.target) else {
             return nothing;
         };
         // The time comes first: a request that is too old by then can't arrive
         // after the task was looked at.
         let time = self.learn(self.client.greet().await).await?.time;
-        let valid = self.client.limits.valid.as_millis() as u64;
-        let left = operation
-            .created_at
-            .saturating_add(valid)
-            .saturating_sub(time);
+        let left = self.left(&operation, time);
         use RemoteState::*;
         match self.learn(self.client.state_of(id).await).await {
             Ok(task)
@@ -1407,12 +1665,11 @@ impl Link {
             // The task still runs, or the laptop won't say. Then the user decides.
             _ => {}
         }
-        if left > 0 {
-            // Never longer than a new request would be valid.
-            return Ok(Checked::TooEarly(Duration::from_millis(left.min(valid))));
+        if let Some(wait) = left {
+            return Ok(Checked::TooEarly(wait));
         }
-        let view = shown(&operation, Delivery::NotSent);
-        self.heard(|shown| shown.unanswered = Some(view));
+        self.heard(|_| {});
+        self.delivery(&operation, Delivery::NotSent);
         Ok(Checked::NotSent)
     }
     /// Asks again once the request can't arrive any more. It replaces an
