@@ -118,6 +118,10 @@ export type RemoteApproval = {
   content: string;
   replacesFile: boolean;
   withoutReading: boolean;
+  /** The user's message didn't ask for a note. */
+  unrequested?: boolean;
+  /** The files the task read before it. */
+  readFiles?: string[];
   /** Why it has to be approved on the laptop. */
   laptopOnly:
     | "not-allowed"

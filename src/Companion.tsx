@@ -34,6 +34,7 @@ import {
   type RemoteTask,
 } from "./host/companion";
 import { markdownComponents, useFollowEnd } from "./MessageList";
+import { fileList } from "./ToolActivity";
 
 const REFRESH_MS = 10_000;
 const stateNames: Record<RemoteState, string> = {
@@ -666,6 +667,17 @@ function PendingApproval({
           <p className="approval-source">
             {approval.replacesFile ? "Replaces" : "Creates"} {approval.target}
           </p>
+          {approval.unrequested && (
+            <p className="approval-warning">
+              <AlertTriangle size={13} aria-hidden="true" />
+              <span>You didn’t ask for a note.</span>
+            </p>
+          )}
+          {!!approval.readFiles?.length && (
+            <p className="approval-source">
+              Written after reading {fileList(approval.readFiles)}.
+            </p>
+          )}
           {approval.withoutReading && (
             <p className="approval-warning">
               <AlertTriangle size={13} aria-hidden="true" />

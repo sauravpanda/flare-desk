@@ -386,6 +386,8 @@ test("says what has to happen on the laptop, without offering it here", async ({
     content: "Rest on Monday",
     replacesFile: true,
     withoutReading: false,
+    unrequested: true,
+    readFiles: ["a.md", "b.md"],
     laptopOnly: "replaces-file",
   };
   phone.status.laptop = view({
@@ -404,6 +406,8 @@ test("says what has to happen on the laptop, without offering it here", async ({
   const card = page.getByRole("region", { name: "Approve this on studio" });
   await expect(card).toContainText("replace a file");
   await expect(card).toContainText("Rest on Monday");
+  await expect(card).toContainText("You didn’t ask for a note.");
+  await expect(card).toContainText("Written after reading a.md and b.md.");
   await expect(card.getByRole("button")).toHaveCount(0);
   await button(page, "Tasks on studio").click();
   await page.getByRole("button", { name: /Lost track/ }).click();
