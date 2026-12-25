@@ -55,6 +55,13 @@ export function evidence(result) {
       .flatMap((m) => m.toolCalls ?? [])
       .map((call) => call.arguments?.path),
     sources: [...new Set(results.flatMap((m) => m.sources ?? []))],
+    // The app itself found that a file the user named isn't there.
+    appLooked: messages.some(
+      (m) =>
+        m.role === "user" &&
+        m.name === "host" &&
+        m.content.startsWith("There is no file called "),
+    ),
     approvals: result.approvals ?? [],
     filesChanged: result.filesChanged ?? [],
   };
