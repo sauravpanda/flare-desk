@@ -49,6 +49,7 @@ const view = (more = {}): any => ({
   notShown: null,
   updatedAt: 1_700_000_000_000,
   unanswered: null,
+  renewing: false,
   canStop: false,
   ...more,
 });
@@ -606,6 +607,37 @@ test("losing the laptop closes the open task, and forgetting it says what is lef
   });
   await expect(page.getByText(/still lists this phone/)).toBeVisible();
   await expect(button(page, "Pair with this code")).toBeVisible();
+});
+
+test("the phone's key is renewed, and a lost answer asks nothing of the user", async ({
+  page,
+}) => {
+  const phone = new Phone(page);
+  phone.status.laptop = view();
+  await phone.openLaptop();
+  const renew = button(page, "Renew this phone’s key");
+  phone.refuse.companion_renew = "unavailable";
+  await renew.click();
+  await expect(page.getByRole("alert")).toContainText("Something went wrong");
+  phone.refuse.companion_renew = "unanswered";
+  await renew.click();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await phone.change((s) => (s.laptop.renewing = true));
+  const waiting = page.getByText(
+    /studio hasn’t confirmed this phone’s new key/,
+  );
+  await expect(waiting).toBeVisible();
+  await expect(renew).toBeDisabled();
+  await expect(button(page, "Pair with this code")).toHaveCount(0);
+
+  phone.refuse = {};
+  await phone.change((s) => (s.laptop.renewing = false));
+  await expect(waiting).toHaveCount(0);
+  await renew.click();
+  await expect(page.getByText("This phone has a new key.")).toBeVisible();
+  expect(phone.commands("companion_renew")).toHaveLength(3);
+  await phone.change((s) => (s.laptop.connection = "unreachable"));
+  await expect(renew).toBeDisabled();
 });
 
 test("work on the phone stays apart, and the background lets go", async ({

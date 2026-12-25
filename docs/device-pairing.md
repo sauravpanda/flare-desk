@@ -136,6 +136,7 @@ If the laptop no longer knows the pairing when the phone asks for the result, it
   - The body of `POST /v1/device/keys` is `{publicKey, proof}`. The current key signs the request, and the new key signs `proof` over the host ID, the device ID and itself.
   - The answer is `{publicKey, signature}`. The laptop signs it over the host ID, the device ID, the request's nonce and the new key, and the phone keeps its old key until it has checked that. The laptop signs before it swaps, so one that can't sign changes nothing.
   - Before it asks, the phone saves the new key's name next to the old one's. After a lost reply it sends the same new key again, signed with the old key, and if that is `unauthorized`, with the new one. For as long as the new key is current, the laptop answers that repeat with a signature and changes nothing. The phone never offers another key in the meantime, so a request that arrives late can only lead to a key it has.
+  - Until that answer, the phone asks about the key again with each refresh and before each message or stop. That needs no word from the user, because the laptop answers a repeat the same way and changes nothing. Reading tries the other key after `unauthorized`, and only when neither works does the phone say that it has to pair again. Forgetting the laptop, or pairing again, tries to leave with both keys and deletes both.
   - A request counts only while the key that signed it is the phone's. Its key is compared again under the store lock with every read and change. So what the old key asked for does nothing after the swap, and streams it opened close.
 - **Laptop key.** "Reset phone access" makes a new host key under a new name, revokes every phone and turns phone access off, all in one transaction, and then deletes the old key. If that is cut short, the next start deletes the laptop's other keys, but only after it has found the recorded one. Each phone has to pair again. It can't check a `revoked` answer that the new key signed, so it deletes nothing by itself and its user removes the laptop there. The reset is also the way out when the key is missing. This is for a laptop that may have been copied, and for one whose data was restored from a backup: the restored database again lists phones that were removed since the backup. The guide for users should say so.
 - **Address.** The user can edit the address on the phone when the laptop or tailnet is renamed. The phone accepts it only if the machine there proves it holds the pinned host key, so changing the address needs no new pairing.
@@ -620,10 +621,10 @@ Each is one PR. Tasks 1 to 7 are the thin slice: pair, list tasks, watch one, ca
 **9. Hardware keys and rotation.** Files: `keys.rs`, `gateway.rs`, `companion.rs`, `src/PairedPhones.tsx`, `src/Companion.tsx`.
 
 - [ ] Checked on a real iPhone: Secure Enclave key, refused while locked, gone after a restore to another phone.
-- [ ] A lost reply during rotation leaves the phone working. The laptop's side is done; the phone's follows in `companion.rs`.
+- [x] A lost reply during rotation leaves the phone working.
 - [x] A request checked with the old key does nothing once the key is replaced: the key that verified it is passed to `still`, which compares it under the store lock.
-- [ ] The laptop signs its `revoked` answer over the request's nonce, and the phone deletes nothing without that signature. The laptop's side is done.
-- [ ] A key left by an app that was killed in the middle of pairing is found and deleted. `delete_unused_keys` in `devices.rs` does it; the phone has to call it at start.
+- [x] The laptop signs its `revoked` answer over the request's nonce, and the phone deletes nothing without that signature.
+- [x] A key left by an app that was killed in the middle of pairing is found and deleted. `delete_unused_keys` in `devices.rs` does it when the phone's app starts, before it can pair.
 - [x] "Reset phone access" gives the laptop a new key and removes every phone, also when the old key is missing.
 - [ ] Release builds for devices can't use the software key.
 

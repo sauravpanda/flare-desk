@@ -488,6 +488,48 @@ function Unanswered({
   );
 }
 
+/**
+ * A new key for this phone. An answer that got lost needs nothing from the
+ * user: the host asks about the same key again with every refresh.
+ */
+function RenewKey({ laptop }: { laptop: LaptopView }) {
+  const { name, renewing } = laptop;
+  const { busy, error, run } = useAction(name);
+  const [renewed, setRenewed] = useState(false);
+  async function renew() {
+    setRenewed(false);
+    try {
+      await pairedLaptop!.renew();
+    } catch (problem) {
+      // The note below says so.
+      if (problem === "unanswered") return;
+      throw problem;
+    }
+    setRenewed(true);
+  }
+  return (
+    <div className="companion-key">
+      <button
+        type="button"
+        className="secondary"
+        disabled={busy || renewing || laptop.connection !== "connected"}
+        onClick={() => void run(renew)}
+      >
+        {busy ? "Renewing…" : "Renew this phone’s key"}
+      </button>
+      <p role="status">
+        {busy
+          ? ""
+          : renewing
+            ? `${name} hasn’t confirmed this phone’s new key yet. The phone asks again by itself. Until then it keeps both keys.`
+            : renewed
+              ? "This phone has a new key."
+              : ""}
+      </p>
+      <Alert text={error} />
+    </div>
+  );
+}
 function Forget({ name }: { name: string }) {
   const [asking, setAsking] = useState(false);
   const { busy, error, run } = useAction(name);
@@ -1100,6 +1142,9 @@ export default function Companion() {
                   />
                 </>
               )
+            )}
+            {!needsPairing(laptop) && laptop.connection !== "forgotten" && (
+              <RenewKey laptop={laptop} />
             )}
             {laptop.connection !== "removed" && <Forget name={laptop.name} />}
           </>

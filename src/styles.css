@@ -2617,6 +2617,10 @@ dialog.save-note textarea {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.companion-key p:empty {
+  display: none;
+}
+.companion-key,
 .companion-forget {
   display: grid;
   gap: 10px;

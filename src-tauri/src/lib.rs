@@ -557,6 +557,8 @@ pub fn run() {
             #[cfg(all(mobile, debug_assertions))]
             laptop::commands::companion_dismiss,
             #[cfg(all(mobile, debug_assertions))]
+            laptop::commands::companion_renew,
+            #[cfg(all(mobile, debug_assertions))]
             laptop::commands::companion_forget,
             #[cfg(all(mobile, debug_assertions))]
             laptop::commands::companion_background,
