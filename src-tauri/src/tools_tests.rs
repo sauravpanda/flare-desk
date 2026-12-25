@@ -654,7 +654,10 @@ fn results_render_as_compact_text_the_model_and_the_user_read_alike() {
 fn folder_tools_are_offered_only_when_instructions_a_result_and_a_reply_fit() {
     let default_prompt = defaults().system_prompt;
     assert_eq!(context_shortfall(512, &default_prompt), None);
-    assert_eq!(context_shortfall(4096, &"p".repeat(4000)), None);
+    // A desktop's context has room for a long system prompt of the user's own.
+    let desktop = crate::runtime::DESKTOP_CONTEXT;
+    assert_eq!(context_shortfall(desktop, &"p".repeat(4000)), None);
+    assert!(context_shortfall(desktop, &"p".repeat(8000)).is_some());
     let note = context_shortfall(512, &format!("{default_prompt}{}", "x".repeat(400))).unwrap();
     assert!(note.contains("this model has 512"), "{note}");
     let small = context_shortfall(256, &default_prompt).unwrap();

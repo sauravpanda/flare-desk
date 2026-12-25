@@ -77,7 +77,7 @@ class FakeHost {
         provider: "flare-native",
         incremental: true,
         cancellation: "confirmed",
-        contextTokens: 4096,
+        contextTokens: 2048,
         tools: true,
       };
     if (command.startsWith("plugin:event|")) return 1;

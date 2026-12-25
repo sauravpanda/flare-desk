@@ -499,15 +499,18 @@ impl Runtime for Runtimes {
     }
 }
 
-/// Context the on-device engine is loaded with. Desktops use the engine's
-/// maximum; a full one takes about 1.3 GB besides the weights. Phones stay
-/// lower: a longer context costs memory (about 230 KB a token) and waiting,
-/// since the engine reads the whole prompt again for every reply, and neither
-/// has been measured on a phone yet.
+/// Context on desktops. The engine accepts up to 4,096, but a longer context
+/// costs memory (224 KiB a token, plus working space) that stays allocated,
+/// and waiting, since the engine reads the whole prompt again for every reply
+/// (measurements in docs/on-device-models.md).
+pub const DESKTOP_CONTEXT: usize = 2048;
+/// Context on iOS and Android, where nothing longer has been measured.
+pub const PHONE_CONTEXT: usize = 512;
+/// Context the on-device engine is loaded with on this platform.
 pub const NATIVE_CONTEXT: usize = if cfg!(mobile) {
-    1024
+    PHONE_CONTEXT
 } else {
-    flare_native::MAX_CONTEXT
+    DESKTOP_CONTEXT
 };
 /// Reply lengths to try, longest first, when a conversation is long enough that
 /// prompt plus reply would overflow the context.
@@ -807,8 +810,10 @@ fn fit_request(
         Ok::<_, EngineError>((prompt + max_tokens <= context).then_some(request))
     };
     // The first index in `from..to` whose prompt fits. Starting later only
-    // removes turns, so a binary search finds it; a long chat would otherwise
-    // be tokenized once per turn it has to drop.
+    // removes turns, and the chat template renders the rest as before (it
+    // depends on the last user turn, which every range keeps), so a binary
+    // search finds it; a long chat would otherwise be tokenized once per turn
+    // it has to drop.
     let mut first_fit =
         |from: usize, to: usize, max_tokens: usize, input: &dyn Fn(usize) -> Vec<ChatMessage>| {
             let (mut low, mut high, mut found) = (from, to, None);
@@ -925,7 +930,8 @@ impl Runtime for FlareNative {
             version: VERSION,
             provider: "flare-native".into(),
             incremental: true,
-            // In-process: the engine checks the flag before every token.
+            // In-process: the engine checks the flag before every token, and
+            // between steps of at most 256 tokens while it reads the prompt.
             cancellation: "confirmed".into(),
             context_tokens: Some(NATIVE_CONTEXT as u32),
             // Prompt-described tools, parsed from the Qwen3 <tool_call> format.
