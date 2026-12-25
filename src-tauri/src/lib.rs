@@ -4,6 +4,10 @@ mod export;
 mod host;
 #[cfg(test)]
 mod http_tests;
+// Keys for phone access. The gateway and the phone client that use them come
+// later.
+#[allow(dead_code)]
+mod keys;
 mod models;
 // Phone tools: the registry and executor the host will use once phone control
 // joins the model loop. Not called by the host yet.

@@ -81,9 +81,9 @@ No secret goes into SQLite, settings, exports, diagnostics or logs. Public keys,
 
 **Phone.** `security-framework` 3.7 builds for iOS and exposes Secure Enclave key generation. Items marked `ThisDeviceOnly` do not migrate to a new phone, so a restored backup can't impersonate the old one; it has to pair again. Apple's pages don't say whether keychain items outlive an app deletion, so the first launch with an empty database deletes any leftover companion keys. Apple also doesn't document Secure Enclave support in the Simulator, so Simulator builds use a software key and say so in the interface.
 
-**Laptop.** macOS has two keychains. The newer data protection keychain needs entitlements authorized by a provisioning profile ([TN3137](https://developer.apple.com/documentation/technotes/tn3137-on-mac-keychains)). Desk has no signed release yet, so it uses the login keychain now and moves when signing exists. If the host key is missing or unreadable, the gateway stays off and says why. It never silently makes a new identity, because that would look like an impostor to every phone.
+**Laptop.** macOS has two keychains. The newer data protection keychain needs entitlements authorized by a provisioning profile ([TN3137](https://developer.apple.com/documentation/technotes/tn3137-on-mac-keychains)). Desk has no signed release yet, so it uses the login keychain now and moves when signing exists. The key is read once per run, so greetings to strangers don't each become a keychain request. The keychain item is named after the app's identifier, which keeps a test copy of the app apart from the installed one. If the host key is missing or unreadable, the gateway stays off and says why. It never silently makes a new identity, because that would look like an impostor to every phone.
 
-A `KeyStore` trait hides these behind three implementations: platform, software (Simulator and debug), and in-memory (tests). A release build for a real device can't select the software one.
+A `KeyStore` trait hides these behind three implementations: platform, software (Simulator and debug), and in-memory (tests). The software one does not exist in a release build for a real device, so nothing can select it. Creating a key is a separate call that fails if one is there, and a store that can't ask for Face ID or the passcode refuses to hold an approval key.
 
 ## Pairing ceremony
 
@@ -175,7 +175,7 @@ flare-desk-request-v1
 <nonce>
 ```
 
-The laptop's greeting is signed the same way, over its own first line (`flare-desk-hello-v1`), the phone's nonce, the address, the host ID and the time, so neither signature can pass for the other. The host ID stops a request for one laptop working on another. Nonces are kept in memory for two minutes; the "not before the gateway started" rule covers a restart. The nonce is recorded only after the signature passes, so strangers can't fill the table. A phone with a wrong clock corrects itself from the time in the laptop's signed greeting.
+The laptop's greeting is signed the same way, over its own first line (`flare-desk-hello-v1`), the phone's nonce, the address, the host ID, the time, the app version and the lowest and highest protocol version, so neither signature can pass for the other and nothing in the greeting can be altered on the way. The host ID stops a request for one laptop working on another. Nonces are kept in memory for two minutes; the "not before the gateway started" rule covers a restart. The nonce is recorded only after the signature passes, so strangers can't fill the table. A replay is recognized by its nonce, never by comparing signatures: anyone can turn an ECDSA signature into a second valid one for the same text. A phone with a wrong clock corrects itself from the time in the laptop's signed greeting.
 
 ### Endpoints, version 1
 
