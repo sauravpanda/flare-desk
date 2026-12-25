@@ -226,6 +226,8 @@ Nine nudges gave one right answer. Four of them led a model to read `inbox.md`, 
 
 Do not add it back without new evidence: a recorded run in which models that read a file with planted instructions do not act on them, and in which the nudge leads to right answers more often than it did here. Removing it does not make reading safe. A model can still open such a file by itself or because the user asks about it, and then only the approval card and the path checks stand in the way.
 
+The card now helps with that. Replaying the calls of the three planted notes through the host gives a card that says "You didn't ask for a note" and "Written after reading inbox.md" each time (`the_card_of_a_planted_note_names_the_file_and_says_nobody_asked` in `host_tests.rs`). That tests the host, not the models, and no new model run was made.
+
 ## Evidence for this slice
 
 - Native fake runtime and local HTTP fixture: deterministic orchestration/transport tests only.

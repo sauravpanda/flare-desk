@@ -22,6 +22,7 @@ mod http_tests;
 #[allow(dead_code)]
 mod keys;
 mod models;
+mod note_request;
 // Phone tools: the registry and executor the host will use once phone control
 // joins the model loop. Not called by the host yet.
 #[allow(dead_code)]
