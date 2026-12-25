@@ -164,7 +164,7 @@ async function mockApp(page: Page, options: MockOptions = {}) {
       desk_check_model: () => ({
         name: "m",
         bytes: total,
-        contextTokens: 512,
+        contextTokens: 2048,
         threads: 4,
       }),
       desk_submit: ({ input }) => {
