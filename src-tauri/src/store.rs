@@ -404,9 +404,9 @@ impl Store {
             .snapshot()?
             .tasks
             .iter()
-            .any(|t| t.conversation_id == id && (t.state.active() || t.needs_review))
+            .any(|t| t.conversation_id == id && t.state.active())
         {
-            return Err("Finish or review this task before deleting its conversation.".into());
+            return Err("Stop this task before deleting its conversation.".into());
         }
         let tx = self.db.transaction().map_err(err)?;
         for table in ["events", "steps", "approvals"] {

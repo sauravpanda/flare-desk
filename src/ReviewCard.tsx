@@ -98,7 +98,8 @@ export function ReviewCard({
       )}
       <p className="review-hint">
         This conversation can continue once you choose. Neither choice writes
-        anything.
+        anything. You can also delete the conversation; that leaves the file as
+        it is.
       </p>
       <div className="approval-actions">
         <button

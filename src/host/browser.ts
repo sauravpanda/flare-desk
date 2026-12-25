@@ -370,14 +370,8 @@ export class BrowserHost implements DeskHost {
   }
   async deleteConversation(id: string) {
     const next = structuredClone(this.data!);
-    if (
-      next.tasks.some(
-        (t) => t.conversationId === id && (isActive(t) || t.needsReview),
-      )
-    )
-      throw new Error(
-        "Finish or review the task before deleting its conversation.",
-      );
+    if (next.tasks.some((t) => t.conversationId === id && isActive(t)))
+      throw new Error("Stop the task before deleting its conversation.");
     const ids = next.tasks
       .filter((t) => t.conversationId === id)
       .map((t) => t.id);

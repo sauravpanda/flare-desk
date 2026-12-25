@@ -387,7 +387,7 @@ async fn crash_recovery_requires_review_for_unknown_external_outcomes() {
         .lock()
         .unwrap()
         .delete(&task.conversation_id)
-        .is_err());
+        .is_ok());
 }
 #[tokio::test]
 async fn ordinary_restart_preserves_partial_output_without_replay() {
@@ -2433,4 +2433,20 @@ async fn stopping_during_a_write_keeps_its_result() {
         assert!(result.content.contains("Wrote note.md"));
         assert!(shared.file("note.md").exists());
     }
+}
+
+#[tokio::test]
+async fn a_conversation_can_be_deleted_without_settling_its_action() {
+    let k = killed(None, vec![]).await;
+    std::fs::write(k.shared.file("note.md"), APPROVED).unwrap();
+    let conversation = k.task.conversation_id.clone();
+    k.host.store.lock().unwrap().delete(&conversation).unwrap();
+    let snapshot = k.host.snapshot().unwrap();
+    assert!(snapshot.conversations.is_empty());
+    assert!(snapshot.tasks.is_empty() && snapshot.approvals.is_empty());
+    assert!(k.shared.file("note.md").exists());
+    // Nothing of it holds up new work.
+    let mut next = with_tools(&k.grant);
+    next.conversation.id = id();
+    k.host.submit(next).unwrap();
 }

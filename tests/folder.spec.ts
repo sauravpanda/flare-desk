@@ -106,6 +106,11 @@ class FakeHost {
         return this.decide(command === "desk_approve", args.approvalId);
       case "desk_check_action":
         return this.check;
+      case "desk_delete":
+        this.snapshot.conversations = [];
+        this.snapshot.tasks = [];
+        this.snapshot.approvals = [];
+        return;
       case "desk_settle_action":
         return this.settle(args.outcome);
       case "desk_note_draft":
@@ -990,6 +995,20 @@ test.describe("a write whose result was never recorded", () => {
       .click();
     await expect(progress(page)).toContainText("not saved");
     await expect(page.getByRole("button", { name: "Retry" })).toHaveCount(0);
+  });
+
+  test("the conversation can be deleted without an answer", async ({
+    page,
+  }) => {
+    await reopenAfterCrash(page);
+    await page
+      .getByRole("button", { name: "Delete Summarize the plan" })
+      .click();
+    await expect(review(page)).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: /Summarize the plan/ }),
+    ).toHaveCount(0);
+    expect(host.sent("desk_settle_action")).toEqual([]);
   });
 
   test("it can be left for later", async ({ page }) => {
