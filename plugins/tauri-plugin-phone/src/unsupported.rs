@@ -1,4 +1,4 @@
-//! Desktop and iOS: the plugin loads so the app and its permissions build
+//! Desktop, iOS and release builds for Android: the plugin loads so the app and its permissions build
 //! everywhere, but every operation reports that there is no phone to act on.
 use crate::{
     error::{Error, Result},
