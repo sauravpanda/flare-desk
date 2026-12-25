@@ -348,7 +348,9 @@ test("a lost connection keeps the text and disables stopping", async ({
     }),
   );
   await expect(
-    page.getByText("Connection lost. The task keeps running on studio."),
+    page.getByText(
+      "Connection lost. Losing it doesn’t stop the task on studio.",
+    ),
   ).toBeVisible();
   await expect(page.getByText(/Last updated at/)).toBeVisible();
   await expect(page.getByText("Response interrupted")).toHaveCount(0);

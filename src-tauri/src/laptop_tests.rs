@@ -278,7 +278,7 @@ async fn a_laptop_for_the_simulator() {
             write("approval", &waits_for_approval(&real).await);
         }
         if !there("task") && !real.host.busy() {
-            write("task", &real.submit("Count for me, please"));
+            write("task", &real.submit("Count to a thousand"));
         }
         words += 1;
         real.say.send(format!("{words} ").leak()).unwrap();
@@ -288,7 +288,7 @@ async fn a_laptop_for_the_simulator() {
 }
 /// A task as it is while a note waits for the laptop's user.
 async fn waits_for_approval(real: &Real) -> String {
-    let task = real.submit("Save who leads the project");
+    let task = real.submit("Note down who leads the project");
     real.host.cancel(&task).unwrap();
     while real.host.busy() {
         tokio::time::sleep(Duration::from_millis(5)).await;

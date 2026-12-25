@@ -2270,7 +2270,7 @@ impl Real {
             settings: defaults(),
             conversation: Conversation {
                 id: id(),
-                title: "Title".into(),
+                title: text.into(),
                 updated_at: 1,
                 messages: vec![Message::new("user", text.into())],
             },

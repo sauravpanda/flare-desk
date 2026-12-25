@@ -101,7 +101,7 @@ function connectionText({ connection, name, task }: LaptopView) {
       return `Connected to ${name}`;
     case "unreachable":
       return task && isActive(task.state)
-        ? `Connection lost. The task keeps running on ${name}.`
+        ? `Connection lost. Losing it doesn’t stop the task on ${name}.`
         : explain("unreachable", name);
     case "not-the-laptop":
       return "This is not the laptop you paired with. Nothing was sent.";
