@@ -27,7 +27,7 @@ pub const MAX_COORDINATE: i32 = 16384;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Status {
-    /// `false` everywhere but the Android app.
+    /// `false` everywhere but debug builds of the Android app.
     pub supported: bool,
     /// The accessibility service is bound: the user turned it on in the
     /// system settings and Android started it.

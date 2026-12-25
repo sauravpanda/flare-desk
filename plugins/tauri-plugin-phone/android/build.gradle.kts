@@ -10,6 +10,8 @@ android {
     // Matches the tauri-android module this links against.
     compileSdk = 36
 
+    // Everything is in src/debug: a release build gets an empty module, so it
+    // has no accessibility service to offer. src/lib.rs matches this.
     defaultConfig {
         // dispatchGesture needs 24; screenshots need 30 and are gated at runtime.
         minSdk = 24

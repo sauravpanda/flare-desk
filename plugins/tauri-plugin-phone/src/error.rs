@@ -2,7 +2,7 @@ use serde::{Serialize, Serializer};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("Phone control is only available in the Android app.")]
+    #[error("Phone control is only available in debug builds of the Android app.")]
     Unsupported,
     #[error("Flare Desk's accessibility service is off. Turn it on under Settings > Accessibility > Flare Desk, then try again.")]
     ServiceNotEnabled,

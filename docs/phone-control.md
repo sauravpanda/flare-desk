@@ -10,9 +10,11 @@ Status: the actuator exists as a Tauri 2 mobile plugin
 tests, and a hidden developer screen in Settings that proves the pipeline on an
 emulator. The model cannot reach it yet; `src-tauri/src/phone_tools.rs` holds
 the tool registry, parser and session (approval rule and executor) the host
-will use. In a release build the developer screen and the webview's permission
-to call the plugin are left out, but the plugin and its accessibility service
-are still in the app: Android lists Flare Desk under Settings > Accessibility.
+will use. Release builds have none of the Android side: the service, its
+manifest entry and the Kotlin plugin are in `android/src/debug`, and the Rust
+plugin reports `Unsupported`, as it does on desktop. Android does not list
+Flare Desk under Settings > Accessibility there. Connecting the model means
+moving that folder back to `src/main` and the `cfg` in `src/lib.rs` with it.
 
 ## How it is built
 

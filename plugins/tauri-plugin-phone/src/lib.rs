@@ -10,23 +10,25 @@
 //! the user started is running.
 //!
 //! The host sees one trait, [`PhoneActuator`]. The Android build implements
-//! it over the Kotlin plugin; every other platform reports [`Error::Unsupported`];
+//! it over the Kotlin plugin in debug builds; everything else reports [`Error::Unsupported`];
 //! and [`FakePhone`] is an in-memory implementation for tests.
 mod commands;
 mod error;
 pub mod fake;
 mod models;
-#[cfg(any(target_os = "android", test))]
+#[cfg(any(all(target_os = "android", debug_assertions), test))]
 mod timing;
 pub mod validate;
 
-#[cfg(target_os = "android")]
+// Phone control is a developer preview: the Kotlin side, with its
+// accessibility service, is in debug builds only (`android/src/debug`).
+#[cfg(all(target_os = "android", debug_assertions))]
 mod android;
-#[cfg(target_os = "android")]
+#[cfg(all(target_os = "android", debug_assertions))]
 use android as platform;
-#[cfg(not(target_os = "android"))]
+#[cfg(not(all(target_os = "android", debug_assertions)))]
 mod unsupported;
-#[cfg(not(target_os = "android"))]
+#[cfg(not(all(target_os = "android", debug_assertions)))]
 use unsupported as platform;
 
 pub use error::{Error, Result};

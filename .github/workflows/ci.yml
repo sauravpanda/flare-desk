@@ -71,3 +71,10 @@ jobs:
       # Needs the Gradle settings the build above generates.
       - run: ./gradlew :tauri-plugin-phone:testDebugUnitTest
         working-directory: src-tauri/gen/android
+      - name: Check that release builds have no accessibility service
+        working-directory: src-tauri/gen/android
+        run: |
+          ./gradlew :app:processUniversalReleaseManifest
+          manifest=app/build/intermediates/merged_manifests/universalRelease/processUniversalReleaseManifest/AndroidManifest.xml
+          grep -q MainActivity "$manifest"
+          if grep -i accessibility "$manifest"; then exit 1; fi
