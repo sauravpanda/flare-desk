@@ -557,6 +557,7 @@ Each is one PR. Tasks 1 to 7 are the thin slice: pair, list tasks, watch one, ca
 **12. Release gate.** Files: `docs/phone-companion-setup.md`, `docs/quality-gates.md`, `docs/task-foundations.md`, `README.md`, `diagnostics.rs`, `lib.rs` (removes the developer switch).
 
 - [ ] The real-device checklist is complete and dated.
+- [ ] The pairing dialog is checked by hand: a real press of Return on macOS refuses, and on Windows and Linux only "Allow" allows. Esc, the close button and Return refuse there.
 - [ ] A separate security review of tasks 2 to 11 has no open serious finding.
 - [ ] Local-only use and the extension behave as before.
 

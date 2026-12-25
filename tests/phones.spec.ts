@@ -25,6 +25,8 @@ class Laptop {
   /** Commands that fail, and what they say. */
   refuse: Record<string, string> = {};
   moved = false;
+  /** Commands that answer only once this is resolved. */
+  hold: Record<string, Promise<void>> = {};
   /** The status doesn't mention a new code yet. */
   slow = false;
   status: any = {
@@ -121,8 +123,13 @@ class Laptop {
     await this.page.route("**/v1/models", (route) =>
       route.fulfill({ json: { data: [{ id: "flare-local" }] } }),
     );
-    await this.page.exposeFunction("nativeCommand", (command: string, a: any) =>
-      this.reply(command, a),
+    await this.page.exposeFunction(
+      "nativeCommand",
+      async (command: string, a: any) => {
+        const reply = this.reply(command, a);
+        await this.hold[command];
+        return reply;
+      },
     );
     await this.page.addInitScript(() => {
       const copied: string[] = [];
@@ -262,6 +269,36 @@ test("a new code isn't called over before the host mentions it", async ({
   // Once it was mentioned, a code the host forgot is over.
   laptop.status.pairing = null;
   await expect(section(page).getByText("The pairing has ended")).toBeVisible();
+});
+
+test("a failed refresh keeps the phones on the screen and tries again", async ({
+  page,
+}) => {
+  const laptop = new Laptop(page).on(phone("a", "Alex's iPhone"));
+  await laptop.open();
+  const name = section(page).getByText("Alex's iPhone", { exact: true });
+  await expect(name).toBeVisible();
+  laptop.refuse.phones_status = "The laptop is busy.";
+  const notice = section(page).getByText(/couldn’t be refreshed/);
+  await expect(notice).toBeVisible();
+  await expect(name).toBeVisible();
+  delete laptop.refuse.phones_status;
+  laptop.status.phones[0].name = "Alex's new iPhone";
+  await expect(section(page).getByText("Alex's new iPhone")).toBeVisible();
+  await expect(notice).toHaveCount(0);
+});
+
+test("a code that arrives after Settings closed is ended", async ({ page }) => {
+  const laptop = new Laptop(page).on();
+  await laptop.open();
+  let arrive = () => {};
+  laptop.hold.phones_pair = new Promise((resolve) => (arrive = resolve));
+  await button(page, "Pair a phone").click();
+  await expect.poll(() => laptop.count("phones_pair")).toBe(1);
+  await page.getByRole("button", { name: "Close settings" }).click();
+  await expect.poll(() => laptop.count("phones_end_pairing")).toBe(1);
+  arrive();
+  await expect.poll(() => laptop.count("phones_end_pairing")).toBe(2);
 });
 
 test("renames and removes phones, and the last one turns access off", async ({
