@@ -221,7 +221,7 @@ class FakeHost {
         state: "failed",
         attempt: 1,
         error:
-          "The conversation does not fit the on-device model's 512-token context.",
+          "The conversation does not fit the on-device model's 4096-token context.",
         cancellation: "none",
         needsReview: false,
         grantId: input.grantId,
@@ -501,7 +501,7 @@ test.describe("sharing a folder", () => {
     await shareFolder(page);
     host.nudgedFailure = true;
     await ask(page, "What does inbox.md say?");
-    await expect(page.getByRole("alert")).toContainText("512-token context");
+    await expect(page.getByRole("alert")).toContainText("4096-token context");
     // The host's note reads as a note, never as something the user said.
     const note = page.getByLabel("Note from Flare Desk");
     await expect(note).toContainText("made no call");

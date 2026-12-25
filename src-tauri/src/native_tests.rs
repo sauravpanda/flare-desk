@@ -24,6 +24,15 @@ fn user(content: &str) -> Message {
 fn engine() -> FlareNative {
     FlareNative::new(NonZeroUsize::new(2))
 }
+/// The fitting tests use a small context, so short texts reach its limits.
+const SMALL_CONTEXT: usize = 512;
+fn small_engine() -> NativeEngine {
+    let options = LoadOptions {
+        context: SMALL_CONTEXT,
+        threads: NonZeroUsize::new(2),
+    };
+    NativeEngine::load(fixture("tiny.gguf"), fixture("tokenizer.json"), options).unwrap()
+}
 /// Runs one generation to the end and returns its text.
 async fn complete(
     native: &FlareNative,
@@ -52,9 +61,8 @@ async fn completed_run_streams_text_and_reuses_the_loaded_engine() {
     let first = complete(&native, settings(), vec![user("ace")])
         .await
         .unwrap();
-    // The fixture greedily repeats one byte-level token until max_tokens
-    // (the chat template leaves room for a 128-token reply).
-    assert_eq!(first.len(), NATIVE_REPLY_TOKENS[1]);
+    // The fixture greedily repeats one byte-level token until max_tokens.
+    assert_eq!(first.len(), NATIVE_REPLY_TOKENS[0]);
     let second = complete(&native, settings(), vec![user("ace")])
         .await
         .unwrap();
@@ -77,7 +85,7 @@ async fn prepare_reports_the_model_and_warms_the_engine() {
         .await
         .unwrap();
     assert_eq!(info.name, "tiny");
-    assert_eq!(info.context_tokens, 512);
+    assert_eq!(info.context_tokens, 4096);
     assert_eq!(info.threads, Some(2));
     assert!(info.bytes > 0);
     complete(&native, settings(), vec![user("ace")])
@@ -110,7 +118,7 @@ async fn dropping_the_future_cancels_between_tokens_and_frees_the_engine() {
     let text = complete(&native, settings(), vec![user("ace")])
         .await
         .unwrap();
-    assert_eq!(text.len(), NATIVE_REPLY_TOKENS[1]);
+    assert_eq!(text.len(), NATIVE_REPLY_TOKENS[0]);
     assert_eq!(native.loads(), 1);
 }
 
@@ -118,7 +126,7 @@ async fn dropping_the_future_cancels_between_tokens_and_frees_the_engine() {
 async fn long_conversations_drop_old_turns_to_fit_the_context() {
     let native = engine();
     let mut history = Vec::new();
-    for turn in 0..12 {
+    for turn in 0..60 {
         history.push(user(&format!("turn {turn}: {}", "a".repeat(60))));
         history.push(Message {
             role: "assistant".into(),
@@ -129,25 +137,20 @@ async fn long_conversations_drop_old_turns_to_fit_the_context() {
     let text = complete(&native, settings(), history).await.unwrap();
     assert!(!text.is_empty());
     // A single message that cannot fit even a short reply is a clear error.
-    let error = complete(&native, settings(), vec![user(&"a".repeat(600))])
+    let error = complete(&native, settings(), vec![user(&"a".repeat(NATIVE_CONTEXT))])
         .await
         .unwrap_err();
-    assert!(error.contains("512-token context"), "{error}");
+    assert!(error.contains("4096-token context"), "{error}");
 }
 
 /// Decoding past a full context is the engine's least-travelled path
 /// (flarellm#574), so no request may leave room for a reply to get there.
 #[test]
 fn a_fitted_prompt_and_its_whole_reply_stay_inside_the_context() {
-    let options = LoadOptions {
-        context: NATIVE_CONTEXT,
-        threads: NonZeroUsize::new(2),
-    };
-    let mut engine =
-        NativeEngine::load(fixture("tiny.gguf"), fixture("tokenizer.json"), options).unwrap();
+    let mut engine = small_engine();
     let never = AtomicBool::new(false);
     let mut filled = 0;
-    for length in 1..NATIVE_CONTEXT {
+    for length in 1..SMALL_CONTEXT {
         let messages = chat_messages(&settings(), vec![user(&"a".repeat(length))], None);
         let request = match fit_request(&mut engine, messages) {
             Ok(request) => request,
@@ -158,8 +161,8 @@ fn a_fitted_prompt_and_its_whole_reply_stay_inside_the_context() {
         let prompt = engine.begin(request.clone()).unwrap().prompt_tokens;
         engine.reset().unwrap();
         let total = prompt + request.max_tokens;
-        assert!(total <= NATIVE_CONTEXT, "{total} tokens at length {length}");
-        if total == NATIVE_CONTEXT {
+        assert!(total <= SMALL_CONTEXT, "{total} tokens at length {length}");
+        if total == SMALL_CONTEXT {
             filled += 1;
             engine
                 .generate(request, &never, |_| ControlFlow::Continue(()))
@@ -167,6 +170,62 @@ fn a_fitted_prompt_and_its_whole_reply_stay_inside_the_context() {
         }
     }
     assert!(filled > 0, "some request should fill the context exactly");
+}
+
+/// The shipped context holds a long chat whole, and the fitter keeps as many
+/// turns as fit: one more would overflow beside the longest reply.
+#[test]
+fn a_longer_context_keeps_more_of_the_conversation() {
+    let options = LoadOptions {
+        context: NATIVE_CONTEXT,
+        threads: NonZeroUsize::new(2),
+    };
+    let mut large =
+        NativeEngine::load(fixture("tiny.gguf"), fixture("tokenizer.json"), options).unwrap();
+    let chat = |exchanges: usize| {
+        let mut messages = Vec::new();
+        for turn in 0..exchanges {
+            messages.push(user(&format!("question {turn} {}", "a".repeat(60))));
+            messages.push(Message {
+                role: "assistant".into(),
+                ..user(&"e".repeat(60))
+            });
+        }
+        messages.push(user("And now?"));
+        chat_messages(&settings(), messages, None)
+    };
+    let kept = |engine: &mut NativeEngine, prompt: NativePrompt| {
+        let request = fit_request(engine, prompt).unwrap();
+        let tokens = engine.count_tokens(&request.input).unwrap();
+        let flare_native::Input::Messages(messages) = request.input else {
+            panic!("messages input");
+        };
+        (messages, tokens, request.max_tokens)
+    };
+    let all = chat(8);
+    let (messages, _, reply) = kept(&mut large, all.clone());
+    assert_eq!(messages.len(), all.messages.len(), "nothing was dropped");
+    assert_eq!(reply, NATIVE_REPLY_TOKENS[0]);
+    assert!(kept(&mut small_engine(), all).0.len() < messages.len());
+
+    let long = chat(100);
+    let (messages, tokens, reply) = kept(&mut large, long.clone());
+    assert_eq!(reply, NATIVE_REPLY_TOKENS[0]);
+    assert!(tokens + reply <= NATIVE_CONTEXT);
+    // The system turn, then the newest turns; the next older one had no room.
+    let dropped = long.messages.len() - messages.len();
+    assert!(dropped > 0);
+    let one_more = [&long.messages[..1], &long.messages[dropped..]].concat();
+    let input = flare_native::Input::Messages(one_more);
+    assert!(large.count_tokens(&input).unwrap() + reply > NATIVE_CONTEXT);
+}
+
+#[test]
+fn only_a_large_context_reserves_the_longest_reply() {
+    assert_eq!(reply_tokens(4096).next(), Some(512));
+    for context in [512, 1024] {
+        assert_eq!(reply_tokens(context).collect::<Vec<_>>(), [256, 128, 64]);
+    }
 }
 
 #[tokio::test]
@@ -245,7 +304,7 @@ fn runtime_selection_follows_settings() {
     let native = runtimes.capabilities_for(&settings());
     assert_eq!(native.provider, "flare-native");
     assert_eq!(native.cancellation, "confirmed");
-    assert_eq!(native.context_tokens, Some(512));
+    assert_eq!(native.context_tokens, Some(4096));
     let http = runtimes.capabilities_for(&Settings {
         runtime: RuntimeKind::Http,
         ..settings()
@@ -273,12 +332,7 @@ fn runtime_selection_follows_settings() {
 /// the question, so the newest tool result survives as long as anything does.
 #[test]
 fn fitting_keeps_the_question_and_the_latest_tool_result() {
-    let options = LoadOptions {
-        context: NATIVE_CONTEXT,
-        threads: NonZeroUsize::new(2),
-    };
-    let mut engine =
-        NativeEngine::load(fixture("tiny.gguf"), fixture("tokenizer.json"), options).unwrap();
+    let mut engine = small_engine();
     let turn = |role: Role, content: &str| ChatMessage {
         role,
         content: content.into(),
@@ -333,7 +387,7 @@ fn fitting_keeps_the_question_and_the_latest_tool_result() {
         .any(|c: &&str| c.starts_with("earlier question 0")));
     let prompt = engine.begin(request.clone()).unwrap().prompt_tokens;
     engine.reset().unwrap();
-    assert!(prompt + request.max_tokens <= NATIVE_CONTEXT);
+    assert!(prompt + request.max_tokens <= SMALL_CONTEXT);
     // Even with everything after the question dropped, the question stays.
     let huge = format!("<tool_response>\n{}\n</tool_response>", "h".repeat(1500));
     let mut messages = vec![
@@ -388,7 +442,7 @@ fn fitting_keeps_the_question_and_the_latest_tool_result() {
     assert_eq!(prompt.messages[1].content, question);
     assert_eq!(
         Overflow::ToolResult.describe().split('.').next().unwrap(),
-        "The last tool result does not fit the on-device model's 512-token context beside your message, even on its own with the shortest reply"
+        "The last tool result does not fit the on-device model's 4096-token context beside your message, even on its own with the shortest reply"
     );
 }
 
@@ -397,12 +451,9 @@ fn fitting_keeps_the_question_and_the_latest_tool_result() {
 /// turn, where before it kept a 256-token reply and forgot everything.
 #[test]
 fn fitting_a_chat_shortens_the_reply_before_dropping_the_last_exchange() {
-    let options = LoadOptions {
-        context: NATIVE_CONTEXT,
-        threads: NonZeroUsize::new(2),
-    };
-    let mut engine =
-        NativeEngine::load(fixture("tiny.gguf"), fixture("tokenizer.json"), options).unwrap();
+    let mut engine = small_engine();
+    let mut replies = reply_tokens(SMALL_CONTEXT);
+    let (longest, shorter) = (replies.next().unwrap(), replies.next().unwrap());
     let fits = |engine: &mut NativeEngine, kept: Vec<ChatMessage>, max_tokens: usize| {
         let ok = engine
             .begin(GenerationRequest::messages(kept, max_tokens))
@@ -433,21 +484,13 @@ fn fitting_a_chat_shortens_the_reply_before_dropping_the_last_exchange() {
     let mut a2 = String::new();
     let turns = turns_with(&a2);
     assert!(
-        fits(
-            &mut engine,
-            [&turns[..1], &turns[3..]].concat(),
-            NATIVE_REPLY_TOKENS[0]
-        ),
+        fits(&mut engine, [&turns[..1], &turns[3..]].concat(), longest),
         "the scenario starts inside the context"
     );
     let turns = loop {
         a2.push_str("second answer ");
         let turns = turns_with(&a2);
-        if !fits(
-            &mut engine,
-            [&turns[..1], &turns[3..]].concat(),
-            NATIVE_REPLY_TOKENS[0],
-        ) {
+        if !fits(&mut engine, [&turns[..1], &turns[3..]].concat(), longest) {
             break turns;
         }
     };
@@ -457,12 +500,12 @@ fn fitting_a_chat_shortens_the_reply_before_dropping_the_last_exchange() {
     assert!(fits(
         &mut engine,
         [&turns[..1], &turns[3..]].concat(),
-        NATIVE_REPLY_TOKENS[1]
+        shorter
     ));
     assert!(fits(
         &mut engine,
         [&turns[..1], &turns[4..]].concat(),
-        NATIVE_REPLY_TOKENS[0]
+        longest
     ));
     let prompt = NativePrompt::new(turns);
     assert_eq!(prompt.question, Some(5));
@@ -475,7 +518,7 @@ fn fitting_a_chat_shortens_the_reply_before_dropping_the_last_exchange() {
     assert_eq!(contents[2], a2);
     assert_eq!(contents[3], u3);
     assert!(!contents.contains(&u1.as_str()));
-    assert!(request.max_tokens < NATIVE_REPLY_TOKENS[0]);
+    assert!(request.max_tokens < longest);
 }
 
 /// Attached web page text goes into the user's turn, so a page carrying the
@@ -559,12 +602,7 @@ fn the_hosts_save_is_left_out_of_what_the_model_is_sent() {
     // Fitting then keeps the question and answer as the latest exchange.
     let prompt = chat_messages(&settings, messages, None);
     assert_eq!(prompt.question, Some(prompt.messages.len() - 1));
-    let options = LoadOptions {
-        context: NATIVE_CONTEXT,
-        threads: NonZeroUsize::new(2),
-    };
-    let mut engine =
-        NativeEngine::load(fixture("tiny.gguf"), fixture("tokenizer.json"), options).unwrap();
+    let mut engine = small_engine();
     let request = fit_request(&mut engine, prompt).unwrap();
     let flare_native::Input::Messages(kept) = &request.input else {
         panic!("messages input");

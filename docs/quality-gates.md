@@ -48,7 +48,7 @@ The folder tools are offered to the model only when their instructions, one resu
 The probe that produces such a report is `live_folder_probe` in `src-tauri/src/probe_tests.rs`: the real host, a real folder grant, the model's own calls, approvals granted automatically. It is ignored by default and configured through `FLARE_PROBE_*` variables (listed at the top of that file).
 
 ```sh
-# In-process engine, as the app runs it (greedy, 512-token context):
+# In-process engine, as the app runs it (greedy, 4,096-token context on desktop):
 FLARE_PROBE_RUNTIME=native FLARE_PROBE_MODEL=/path/Qwen3-0.6B-Q8_0.gguf FLARE_PROBE_TOKENIZER=/path/tokenizer.json \
   FLARE_PROBE_REPORT=/private/folder-probe.json \
   cargo test --manifest-path src-tauri/Cargo.toml live_folder_probe -- --ignored --nocapture
@@ -59,8 +59,10 @@ FLARE_PROBE_RUNTIME=http FLARE_PROBE_ENDPOINT=http://127.0.0.1:8081 FLARE_PROBE_
 
 ### Recorded run: 2026-12-23
 
+The app has since moved to flarellm `8c3e915` with a 4,096-token context on desktop and replies of up to 512 tokens. The native results below were recorded with the earlier 512-token context and have not been rerun.
+
 - Device: Apple M1 Max, 64 GiB, macOS 27.0.1. Build: `cargo test` profile (inference crates at opt-level 3).
-- Runtime: flarellm `2816b3050f467534820cef423f6c381724d741af` (flare-native, CPU, greedy, 512-token context, reply 256/128/64 tokens), the revision the app ships. The engine runs dense Qwen3 models up to 1.7B parameters in Q8_0, Q4_K_M, Q4_0 or F32. All three catalog entries were run in-process from the exact catalog files (checksums verified against `src-tauri/models.json`): Qwen3 0.6B Q8_0 ("Fast"), Qwen3 1.7B Q4_K_M ("Better") and Qwen3 0.6B Q4_K_M ("Smallest"). Greedy decoding repeats itself on the same input, so each native configuration was run once. Other sessions kept the machine busy during the native runs (1-minute load average 24–26, 15-minute average falling from 137 to 122), so the native timings are upper bounds.
+- Runtime: flarellm `2816b3050f467534820cef423f6c381724d741af` (flare-native, CPU, greedy, 512-token context, reply 256/128/64 tokens), the revision the app shipped then. The engine runs dense Qwen3 models up to 1.7B parameters in Q8_0, Q4_K_M, Q4_0 or F32. All three catalog entries were run in-process from the exact catalog files (checksums verified against `src-tauri/models.json`): Qwen3 0.6B Q8_0 ("Fast"), Qwen3 1.7B Q4_K_M ("Better") and Qwen3 0.6B Q4_K_M ("Smallest"). Greedy decoding repeats itself on the same input, so each native configuration was run once. Other sessions kept the machine busy during the native runs (1-minute load average 24–26, 15-minute average falling from 137 to 122), so the native timings are upper bounds.
 - Qwen3 4B exceeds the engine's limit, so 4B Q4_K_M (Qwen's own GGUF export) was run through the app's HTTP adapter against Homebrew llama.cpp (`llama-server -c 8192 --jinja --reasoning off`, ggml 0.9.11). Qwen3 0.6B Q8_0 and 1.7B Q8_0 were run the same way as controls for the 512-token context and for sampling. The HTTP rows are not the shipped path; they show what the same prompt does with a larger model, a larger context and sampling.
 - An earlier pass of this probe on the previous engine revision (`fcfeb523…`, native 0.6B Q8_0 only) gave the same pass/fail pattern at 55–197 s per case; the rows below replace it.
 - Sampling differs between paths: native is greedy; the HTTP adapter sends `temperature: 0.7`, so HTTP configurations were run three times each.

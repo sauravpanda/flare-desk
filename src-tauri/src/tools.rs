@@ -539,7 +539,7 @@ pub fn render(result: &Result<Value, String>) -> (String, bool) {
 /// The system-prompt section that describes the tools. Calls keep Qwen3's
 /// `<tool_call>` convention, but the tools are listed in plain text instead of
 /// Hermes-style JSON Schema signatures: that `<tools>` block alone was 516
-/// tokens, more than the on-device engine's whole 512-token context, and the
+/// tokens, more than the on-device engine's whole context then (512), and the
 /// live probe (docs/quality-gates.md, "Folder workflow") found the short form
 /// at least as reliable for every model size tried. The rules at the end name
 /// the failures seen there: calls narrated in prose, paths prefixed with the
@@ -615,7 +615,7 @@ pub fn context_shortfall(context_tokens: usize, system_prompt: &str) -> Option<S
 }
 
 /// Plain text instead of pretty JSON: a four-file listing with its call costs
-/// 66 tokens instead of 197, which decides whether a 512-token context has
+/// 66 tokens instead of 197, which decided whether a 512-token context had
 /// room left for a reply after it.
 fn compact(value: &Value) -> String {
     let text = |v: &Value, key: &str| v[key].as_str().unwrap_or("").to_string();
