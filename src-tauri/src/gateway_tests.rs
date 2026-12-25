@@ -938,18 +938,71 @@ async fn the_gateway_reserves_its_time_ahead() {
         .call(&laptop, "GET", "/v1/tasks")
         .with("authorization", &beyond);
     let _: RemoteTasks = laptop.send(call).await.read();
-    server.clock.reserved.store(laptop.now(), Ordering::SeqCst);
-    let header = phone.sign(
-        &laptop.host_id(),
-        "GET",
-        "/v1/tasks",
-        b"",
-        laptop.now() + 30_000,
-    );
+}
+/// Makes every write to the store fail, or work again.
+fn read_only(laptop: &Laptop, on: bool) {
+    let sql = format!("PRAGMA query_only={}", i32::from(on));
+    laptop.store().db.execute_batch(&sql).unwrap();
+}
+#[tokio::test]
+async fn without_reserved_time_requests_are_refused_as_unavailable() {
+    let laptop = Laptop::on().await;
+    let phone = laptop.phone();
+    read_only(&laptop, true);
+    laptop.pass(RESERVE_MS + WINDOW_MS);
+    let call = phone.call(&laptop, "GET", "/v1/tasks");
+    // Not `ClockSkew`: a new greeting would give the phone the same time.
+    let refused = laptop.send(call.clone()).await;
+    assert_eq!(refused.error(), ErrorCode::Unavailable);
+    let before = laptop.store().gateway().unwrap().reserved;
+    read_only(&laptop, false);
+    let _: RemoteTasks = laptop.ask(&phone, "GET", "/v1/tasks").await.read();
+    assert!(laptop.store().gateway().unwrap().reserved > before);
+    // The one that was refused stays refused.
+    assert_eq!(laptop.send(call).await.error(), ErrorCode::Replayed);
+}
+/// The laptop slept, and a phone is answered with its first request.
+#[tokio::test]
+async fn sleep_locks_nobody_out() {
+    let laptop = Laptop::on().await;
+    let phone = laptop.phone();
+    let now = laptop.now();
+    laptop.pass(8 * 3_600_000);
+    assert!(laptop.now() >= now + 8 * 3_600_000);
+    let _: RemoteTasks = laptop.ask(&phone, "GET", "/v1/tasks").await.read();
+}
+/// If the steady clock does stand still while the date moves on, a request the
+/// laptop took for one from the future can't be used when its time comes.
+#[tokio::test]
+async fn a_request_from_the_future_never_becomes_good() {
+    let laptop = Laptop::on().await;
+    let phone = laptop.phone();
+    let hour = 3_600_000;
+    laptop.set_clock(hour as i64);
+    let ts = laptop.now() + hour;
+    let header = phone.sign(&laptop.host_id(), "GET", "/v1/tasks", b"", ts);
+    let early = phone
+        .call(&laptop, "GET", "/v1/tasks")
+        .with("authorization", &header);
+    let refused = laptop.send(early.clone()).await;
+    assert_eq!(refused.error(), ErrorCode::ClockSkew);
+    // The phone asks for the laptop's time and goes on.
+    let hello: Hello = laptop.hello().await.read();
+    let header = phone.sign(&laptop.host_id(), "GET", "/v1/tasks", b"", hello.time);
     let call = phone
         .call(&laptop, "GET", "/v1/tasks")
         .with("authorization", &header);
-    assert_eq!(laptop.send(call).await.error(), ErrorCode::ClockSkew);
+    let _: RemoteTasks = laptop.send(call).await.read();
+    laptop.pass(hour);
+    assert!(laptop.now().abs_diff(ts) < WINDOW_MS);
+    assert_eq!(laptop.send(early).await.error(), ErrorCode::Replayed);
+}
+#[test]
+fn the_steady_clock_runs_in_milliseconds() {
+    let (began, before) = (Instant::now(), steady_ms());
+    std::thread::sleep(Duration::from_millis(50));
+    let (steady, real) = (steady_ms() - before, began.elapsed().as_millis() as u64);
+    assert!(steady >= 49 && steady <= real + 1, "{steady} {real}");
 }
 #[tokio::test]
 async fn anything_that_is_not_an_endpoint_is_an_empty_404() {
@@ -1991,4 +2044,33 @@ async fn two_phones_keep_working_through_a_flood() {
         () = flood => unreachable!(),
         () = work => {}
     }
+}
+
+#[tokio::test]
+async fn turning_off_after_the_last_phone_survives_a_failure_and_a_restart() {
+    // The write fails at first.
+    let laptop = Laptop::on().await;
+    let phone = laptop.phone();
+    let _asked = code(&laptop).await;
+    laptop.access.remove_phone(&phone.id).await.unwrap();
+    read_only(&laptop, true);
+    laptop.access.end_pairing().await;
+    assert!(laptop.server().is_over().is_err());
+    assert!(laptop.server().last_left.load(Ordering::SeqCst));
+    read_only(&laptop, false);
+    eventually("phone access turns off", || {
+        !laptop.store().gateway().unwrap().enabled
+    })
+    .await;
+
+    // The app ends during the pairing.
+    let laptop = Laptop::on().await;
+    let phone = laptop.phone();
+    let _asked = code(&laptop).await;
+    laptop.access.remove_phone(&phone.id).await.unwrap();
+    stop(&mut *laptop.access.running.lock().await).await;
+    assert!(laptop.store().gateway().unwrap().enabled);
+    assert!(!laptop.access.resume().await.unwrap());
+    assert!(!laptop.store().gateway().unwrap().enabled);
+    assert_eq!(laptop.access.port().await, None);
 }

@@ -43,6 +43,10 @@ axum = { version = "0.8", default-features = false, features = ["http1", "json",
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 
+# For a clock that also counts the time a laptop sleeps.
+[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
+libc = "0.2"
+
 [target.'cfg(target_os = "macos")'.dependencies]
 # The login keychain, which holds this laptop's identity for paired phones.
 security-framework = "3.7"

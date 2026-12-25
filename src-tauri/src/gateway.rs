@@ -132,18 +132,41 @@ pub struct Options {
     /// The laptop's date and time in milliseconds. The user or the system can
     /// set it, so it is only written down and never decides anything alone.
     pub wall: Arc<dyn Fn() -> u64 + Send + Sync>,
-    /// Milliseconds that only ever go forward.
+    /// Milliseconds that only ever go forward, also while the laptop sleeps.
     pub steady: Arc<dyn Fn() -> u64 + Send + Sync>,
 }
 impl Default for Options {
     fn default() -> Self {
-        let began = Instant::now();
         Self {
             limits: Limits::default(),
             wall: Arc::new(crate::contract::now),
-            steady: Arc::new(move || began.elapsed().as_millis() as u64),
+            steady: Arc::new(steady_ms),
         }
     }
+}
+/// `Instant` stands still while a Mac or a Linux laptop sleeps. The phone's
+/// clock doesn't, so its requests would then seem to come from the future.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn steady_ms() -> u64 {
+    // On macOS this one counts sleep, like CLOCK_MONOTONIC, and unlike it is
+    // not moved when the date is set.
+    #[cfg(target_os = "macos")]
+    const CLOCK: libc::clockid_t = libc::CLOCK_MONOTONIC_RAW;
+    #[cfg(target_os = "linux")]
+    const CLOCK: libc::clockid_t = libc::CLOCK_BOOTTIME;
+    let mut time = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `time` is a valid place for the result.
+    let failed = unsafe { libc::clock_gettime(CLOCK, &mut time) };
+    assert_eq!(failed, 0, "this system has no steady clock");
+    time.tv_sec as u64 * 1000 + time.tv_nsec as u64 / 1_000_000
+}
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn steady_ms() -> u64 {
+    static BEGAN: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    BEGAN.get_or_init(Instant::now).elapsed().as_millis() as u64
 }
 /// The time that requests are signed with. It starts from the laptop's clock,
 /// then goes its own steady way: setting the laptop's clock neither locks a
@@ -174,6 +197,9 @@ impl Clock {
     }
     fn reserved(&self) -> u64 {
         self.reserved.load(Ordering::SeqCst)
+    }
+    fn is_running_out(&self) -> bool {
+        self.now() + RESERVE_MS / 2 > self.reserved()
     }
 }
 
@@ -218,7 +244,19 @@ impl PhoneAccess {
     pub async fn resume(&self) -> Result<bool, String> {
         let host = self.host.clone();
         let gateway = blocking(move || host.store.lock().unwrap().gateway()).await??;
-        let on = gateway.enabled;
+        // The app may have ended during the pairing that kept access on after
+        // the last phone was removed.
+        let host = self.host.clone();
+        let left = blocking(move || {
+            let mut store = host.store.lock().unwrap();
+            let left = gateway.enabled && !store.devices()?.is_empty() && no_phones(&store)?;
+            if left {
+                turn_off(&mut store)?;
+            }
+            Ok::<_, String>((left, gateway))
+        });
+        let (left, gateway) = left.await??;
+        let on = gateway.enabled && !left;
         if on {
             self.start(gateway).await?;
         }
@@ -419,8 +457,7 @@ pub enum Answer {
 struct Pairing {
     id: String,
     secret: [u8; 32],
-    /// When it ends, by both clocks. The steady one can stand still while the
-    /// laptop sleeps, and the other one can be set back.
+    /// When it ends, by both clocks, whichever gets there first.
     expires: (u64, u64),
     wrong_proofs: u8,
     ask: Option<Box<dyn FnOnce(PairingQuestion) + Send>>,
@@ -924,24 +961,35 @@ impl Server {
         let pairing = self.pairing.lock().unwrap();
         let waits = pairing.as_ref().is_some_and(|p| p.waits(&self.options));
         let mut store = self.host.store.lock().unwrap();
-        let mut gateway = store.gateway()?;
-        if !gateway.enabled {
+        if !store.gateway()?.enabled {
             return Ok(true);
         }
         *self.paired_logins.lock().unwrap() = paired_logins(&store)?;
-        if !waits && self.last_left.swap(false, Ordering::SeqCst) && no_phones(&store)? {
-            turn_off(&mut store)?;
-            return Ok(true);
+        if !waits && self.last_left.load(Ordering::SeqCst) {
+            // Forgotten only once it is done, so a failure is tried again.
+            let over = no_phones(&store)?;
+            if over {
+                turn_off(&mut store)?;
+            }
+            self.last_left.store(false, Ordering::SeqCst);
+            if over {
+                return Ok(true);
+            }
         }
-        let now = self.now();
-        if now + RESERVE_MS / 2 > gateway.reserved {
-            gateway.reserved = now + RESERVE_MS;
+        self.reserve(&mut store)?;
+        Ok(false)
+    }
+    /// Writes down that time up to a while from now may be used.
+    fn reserve(&self, store: &mut Store) -> Result<(), String> {
+        if self.clock.is_running_out() {
+            let mut gateway = store.gateway()?;
+            gateway.reserved = self.now() + RESERVE_MS;
             store.save_gateway(&gateway)?;
             self.clock
                 .reserved
                 .store(gateway.reserved, Ordering::SeqCst);
         }
-        Ok(false)
+        Ok(())
     }
     /// Removes a phone if `allowed` agrees, both under one lock. The last one
     /// turns phone access off, unless another is being paired.
@@ -1207,12 +1255,10 @@ impl Server {
     }
     /// The time, the nonce and the request rate, for a signature that is good.
     fn admit(&self, authorization: &Authorization) -> Result<(), ErrorCode> {
-        let (now, ts) = (self.now(), authorization.ts);
-        // Nonces live in memory. A request from before this run may have been
-        // answered by the last one, and one from beyond the reserved time could
-        // be good again in the next.
-        if ts.abs_diff(now) > WINDOW_MS || ts <= self.clock.started || ts > self.clock.reserved() {
-            return Err(ErrorCode::ClockSkew);
+        // The laptop may have slept past all the time that was reserved.
+        if self.clock.is_running_out() {
+            // If this fails, the request is refused below.
+            let _ = self.reserve(&mut self.host.store.lock().unwrap());
         }
         let limits = &self.options.limits;
         let mut phones = self.phones.lock().unwrap();
@@ -1224,6 +1270,14 @@ impl Server {
                 counted: Instant::now(),
                 streams: Vec::new(),
             });
+        // Read with the nonces locked: another request may just have dropped
+        // those that are out of date by a later time than one read before.
+        let (now, ts) = (self.now(), authorization.ts);
+        // Nonces live in memory, and a request from before this run may have
+        // been answered by the last one.
+        if ts <= self.clock.started || ts.saturating_add(WINDOW_MS) < now {
+            return Err(ErrorCode::ClockSkew);
+        }
         phone.nonces.retain(|_, until| *until >= now);
         if phone.nonces.contains_key(&authorization.nonce) {
             return Err(ErrorCode::Replayed);
@@ -1231,9 +1285,19 @@ impl Server {
         if phone.nonces.len() >= MAX_NONCES {
             return Err(ErrorCode::TooManyRequests);
         }
-        // Used up even if the rate limit refuses it now, or a copy of this
-        // request could succeed after the phone was told it had failed.
-        phone.nonces.insert(authorization.nonce, ts + WINDOW_MS);
+        // Used up even if it is refused below, or a copy of this request could
+        // succeed after the phone was told it had failed. That goes for one
+        // from the future most of all, because its time will come.
+        phone
+            .nonces
+            .insert(authorization.nonce, ts.saturating_add(WINDOW_MS));
+        if ts > now + WINDOW_MS {
+            return Err(ErrorCode::ClockSkew);
+        }
+        // The next run could take it for a new one.
+        if ts > self.clock.reserved() {
+            return Err(ErrorCode::Unavailable);
+        }
         let earned = phone.counted.elapsed().as_secs_f64() * limits.per_second;
         phone.allowance = (phone.allowance + earned).min(limits.burst);
         phone.counted = Instant::now();

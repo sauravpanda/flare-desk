@@ -177,6 +177,7 @@ For later tasks, once there is an app to test:
 - [ ] Scanning with the camera.
 - [ ] Certificates, streaming and name lookup inside the iOS app, and moving between Wi-Fi and cellular.
 - [ ] No local network prompt, on iOS and on macOS.
+- [ ] A `POST` without a body arrives without one. If Serve sends it on as chunked, the gateway refuses it, and stopping a task from the phone fails.
 - [ ] Laptop sleep and wake, phone suspension for several minutes, and revoking while the phone is offline.
 - [ ] A second tailnet device without a key, and the tailnet policy.
 
