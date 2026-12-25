@@ -226,16 +226,72 @@ mod temporary_keychain {
     use super::*;
     use crate::keys::keychain::Keychain;
     use security_framework::os::macos::keychain::{CreateOptions, SecKeychain};
-    use std::{path::Path, process::Command};
+    use std::{
+        ffi::{c_char, c_void, CStr, CString},
+        os::unix::ffi::OsStrExt,
+        path::Path,
+        ptr::null,
+    };
 
     const PASSWORD: &str = "only for this test";
 
-    fn security(arguments: &[&str], path: Option<&Path>) -> String {
-        let mut command = Command::new("/usr/bin/security");
-        command.args(arguments).args(path);
-        let output = command.output().unwrap();
-        assert!(output.status.success(), "security {arguments:?}");
-        String::from_utf8(output.stdout).unwrap()
+    // Called here and not through /usr/bin/security: a program holds a copy of
+    // every open socket and file of these tests for a moment while it starts.
+    // Another test's port, or the lock on its store, then stays in use after
+    // it was closed. So no test should start a program.
+    type Ref = *const c_void;
+    #[link(name = "Security", kind = "framework")]
+    extern "C" {
+        fn SecKeychainOpen(path: *const c_char, keychain: *mut Ref) -> i32;
+        fn SecKeychainLock(keychain: Ref) -> i32;
+        fn SecKeychainDelete(keychain: Ref) -> i32;
+        fn SecKeychainCopyDefault(keychain: *mut Ref) -> i32;
+        fn SecKeychainCopySearchList(list: *mut Ref) -> i32;
+        fn SecKeychainGetPath(keychain: Ref, length: *mut u32, path: *mut c_char) -> i32;
+    }
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        fn CFArrayGetCount(array: Ref) -> isize;
+        fn CFArrayGetValueAtIndex(array: Ref, index: isize) -> Ref;
+        fn CFRelease(value: Ref);
+    }
+    fn path_of(keychain: Ref) -> CString {
+        let mut path = [0; 1024];
+        let mut length = path.len() as u32;
+        // SAFETY: `path` has `length` bytes, and the call ends it with a zero.
+        unsafe {
+            let status = SecKeychainGetPath(keychain, &mut length, path.as_mut_ptr());
+            assert_eq!(status, 0);
+            CStr::from_ptr(path.as_ptr()).into()
+        }
+    }
+    /// The user's default keychain, then all those the system searches.
+    fn users_keychains() -> Vec<CString> {
+        let (mut default, mut list) = (null(), null());
+        // SAFETY: both results are ours to release, and the list keeps its
+        // members alive until then.
+        unsafe {
+            assert_eq!(SecKeychainCopyDefault(&mut default), 0);
+            assert_eq!(SecKeychainCopySearchList(&mut list), 0);
+            let mut paths = vec![path_of(default)];
+            for i in 0..CFArrayGetCount(list) {
+                paths.push(path_of(CFArrayGetValueAtIndex(list, i)));
+            }
+            CFRelease(default);
+            CFRelease(list);
+            paths
+        }
+    }
+    fn with_keychain(path: &Path, act: unsafe extern "C" fn(Ref) -> i32) -> i32 {
+        let path = CString::new(path.as_os_str().as_bytes()).unwrap();
+        let mut keychain = null();
+        // SAFETY: `act` gets a keychain that was just opened.
+        unsafe {
+            assert_eq!(SecKeychainOpen(path.as_ptr(), &mut keychain), 0);
+            let status = act(keychain);
+            CFRelease(keychain);
+            status
+        }
     }
     struct Temporary {
         path: PathBuf,
@@ -267,10 +323,7 @@ mod temporary_keychain {
     }
     impl Drop for Temporary {
         fn drop(&mut self) {
-            let _ = Command::new("/usr/bin/security")
-                .arg("delete-keychain")
-                .arg(&self.path)
-                .output();
+            with_keychain(&self.path, SecKeychainDelete);
         }
     }
 
@@ -278,12 +331,10 @@ mod temporary_keychain {
     #[test]
     fn keychain_store_keeps_its_promises() {
         let _no_prompts = SecKeychain::disable_user_interaction().unwrap();
-        let users = security(&["list-keychains"], None);
-        let default = security(&["default-keychain"], None);
+        let users = users_keychains();
         let temporary = Temporary::new();
         // Making the file left the user's own list and default alone.
-        assert_eq!(security(&["list-keychains"], None), users);
-        assert_eq!(security(&["default-keychain"], None), default);
+        assert_eq!(users_keychains(), users);
 
         keeps_its_promises(&temporary.store());
         refuses_approval_keys(&temporary.store());
@@ -296,7 +347,7 @@ mod temporary_keychain {
 
         // Locked: an app that has read its key goes on, a new one is refused,
         // and neither gets a new identity.
-        security(&["lock-keychain"], Some(&temporary.path));
+        assert_eq!(with_keychain(&temporary.path, SecKeychainLock), 0);
         assert!(running.sign(&id, b"text", Consent::NotNeeded).is_ok());
         let started = temporary.store();
         assert_eq!(started.public_key(&id), Err(KeyError::Refused));
@@ -330,7 +381,6 @@ mod temporary_keychain {
         let path = temporary.path.clone();
         drop(temporary);
         assert!(!path.exists());
-        assert_eq!(security(&["list-keychains"], None), users);
-        assert_eq!(security(&["default-keychain"], None), default);
+        assert_eq!(users_keychains(), users);
     }
 }
