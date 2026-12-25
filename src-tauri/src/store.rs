@@ -102,7 +102,7 @@ impl Store {
     /// A number that grows after each commit that changes what a reader could
     /// see. It says only that something changed: read the store to learn what.
     /// It starts again at 0 with each run.
-    #[allow(dead_code)] // The gateway will wait on it.
+    #[cfg_attr(not(debug_assertions), allow(dead_code))] // Only the gateway waits on it.
     pub fn changes(&self) -> tokio::sync::watch::Receiver<u64> {
         self.changes.subscribe()
     }

@@ -1,6 +1,6 @@
 # Device pairing and the private gateway
 
-Status: design, not implemented. It covers the first deliverable of M2 in [roadmap #3](https://github.com/sauravpanda/flare-desk/issues/3): a paired phone that can safely submit, watch, approve and cancel tasks on its laptop. It answers [#9](https://github.com/sauravpanda/flare-desk/issues/9) and the paired-laptop part of [#10](https://github.com/sauravpanda/flare-desk/issues/10). Offline queues, history sync and automatic routing ([#11](https://github.com/sauravpanda/flare-desk/issues/11)) come later and are only kept possible here.
+Status: in progress. The remote types, key storage, device records and gateway exist (tasks 2 to 4 below), but no released app can turn phone access on. This design covers the first deliverable of M2 in [roadmap #3](https://github.com/sauravpanda/flare-desk/issues/3): a paired phone that can safely submit, watch, approve and cancel tasks on its laptop. It answers [#9](https://github.com/sauravpanda/flare-desk/issues/9) and the paired-laptop part of [#10](https://github.com/sauravpanda/flare-desk/issues/10). Offline queues, history sync and automatic routing ([#11](https://github.com/sauravpanda/flare-desk/issues/11)) come later and are only kept possible here.
 
 ## Question for the user
 
@@ -110,9 +110,13 @@ Port 7443 is deliberate. Funnel, Tailscale's public option, can listen only on 4
 
 The code holds a format version, the address, the host's ID and public key, the pairing ID and the secret. The six digits come from a hash of both public keys, the pairing ID and nonces from both sides. They reveal the case where someone else used the code first.
 
+The laptop signs its reply in step 4 over the phone's key and both nonces, and the phone checks it before showing any digits. Without that, someone who had photographed the code and controlled the connection could pair a key of their own, then try nonces until the phone showed the laptop's digits.
+
 Rules:
 
-- There is one pairing at a time, held in memory. Quitting, closing the screen, or five wrong proofs ends it.
+- There is one pairing at a time, held in memory. Quitting, closing the screen, or five wrong proofs ends it. A proof counts only if it names the pairing's ID, which is in the QR code, so a stranger can't end a pairing by guessing.
+- The phone chooses its own ID and may repeat step 4 if the reply is lost. It gets the same reply, and the laptop asks once.
+- Once a phone has used the code, the user has two minutes to answer.
 - The device row is written only after the laptop confirms.
 - Scanning uses Tauri's barcode scanner plugin, which needs `NSCameraUsageDescription`. Desk does not register a link scheme for pairing: iOS lets another app claim the same custom scheme, and the link would carry the secret.
 - A phone can pair with several laptops in the data model. The first interface shows one.
@@ -157,6 +161,8 @@ In this order, so that the cheap checks run first:
 6. The time is within 60 seconds and not before the gateway started, and the nonce is new.
 7. The device has the capability this endpoint needs.
 
+A request that names an unknown phone is refused before its body is read. A nonce is used up even when the rate limit then refuses the request, so a copy can't succeed after the phone was told that it failed.
+
 A local program can forge the login header, so it counts only as an extra reason to refuse, never as proof.
 
 ### Request signature
@@ -179,21 +185,21 @@ The laptop's greeting is signed the same way, over its own first line (`flare-de
 
 ### Endpoints, version 1
 
-| Endpoint                          | Needs      | Maps to                                                                                  |
-| --------------------------------- | ---------- | ---------------------------------------------------------------------------------------- |
-| `POST /v1/hello`                  | no key     | The laptop signs the phone's nonce, and returns its time, app version and protocol range |
-| `POST /v1/pairings/{id}`          | HMAC       | Step 4 of pairing. Exists only while a code is showing                                   |
-| `GET /v1/pairings/{id}`           | device key | Step 6: waiting, allowed, refused or expired                                             |
-| `GET /v1/tasks?before=`           | `view`     | A page of up to 50 task summaries, newest first, and whether the laptop is busy          |
-| `GET /v1/tasks/{id}`              | `view`     | The task and its conversation as a `RemoteTask`                                          |
-| `GET /v1/tasks/{id}/stream`       | `view`     | The same, live. See below                                                                |
-| `POST /v1/tasks`                  | `submit`   | New `Host::submit_remote`                                                                |
-| `POST /v1/tasks/{id}/cancel`      | `cancel`   | `Host::cancel`, then the task as it now is                                               |
-| `GET /v1/operations/{id}`         | `submit`   | "Did my request arrive?" Returns the task, or 404                                        |
-| `POST /v1/approvals/{id}/approve` | `approve`  | New `Host::approve_remote`                                                               |
-| `POST /v1/approvals/{id}/deny`    | `cancel`   | `Host::deny`, recording which device decided                                             |
-| `POST /v1/device/keys`            | device key | Rotation, and adding the approval key                                                    |
-| `DELETE /v1/device`               | device key | The phone revokes itself                                                                 |
+| Endpoint                          | Needs            | Maps to                                                                                  |
+| --------------------------------- | ---------------- | ---------------------------------------------------------------------------------------- |
+| `POST /v1/hello`                  | no key           | The laptop signs the phone's nonce, and returns its time, app version and protocol range |
+| `POST /v1/pairings/{id}`          | HMAC             | Step 4 of pairing. Exists only while a code is showing                                   |
+| `GET /v1/pairings/{id}`           | device key       | Step 6: waiting, allowed, refused or expired                                             |
+| `GET /v1/tasks?before=`           | `view`           | A page of up to 50 task summaries, newest first, and whether the laptop is busy          |
+| `GET /v1/tasks/{id}`              | `view`           | The task and its conversation as a `RemoteTask`                                          |
+| `GET /v1/tasks/{id}/stream`       | `view`           | The same, live. See below                                                                |
+| `POST /v1/tasks`                  | `submit`         | New `Host::submit_remote`                                                                |
+| `POST /v1/tasks/{id}/cancel`      | `view`, `cancel` | `Host::cancel`, then the task as it now is                                               |
+| `GET /v1/operations/{id}`         | `submit`         | "Did my request arrive?" Returns the task, or 404                                        |
+| `POST /v1/approvals/{id}/approve` | `approve`        | New `Host::approve_remote`                                                               |
+| `POST /v1/approvals/{id}/deny`    | `cancel`         | `Host::deny`, recording which device decided                                             |
+| `POST /v1/device/keys`            | device key       | Rotation, and adding the approval key                                                    |
+| `DELETE /v1/device`               | device key       | The phone revokes itself                                                                 |
 
 There is no endpoint for settings, models, files, folders to share, deletion, export or other phones. Unknown paths and methods get an empty 404.
 
@@ -233,7 +239,7 @@ The phone saves an unanswered operation before sending it. If the app dies, on r
 The stream is server-sent events. `Store` gains a change counter, bumped after each commit, so the gateway waits for changes and doesn't poll the database.
 
 - The first event is always the whole `RemoteTask`. Later events add text to one message at a byte offset, or replace the task when its state changes.
-- Each event carries the task's `sequence`. The phone ignores one that isn't newer, and reconnects if an offset doesn't match.
+- Events of one stream arrive in order, and the phone applies each to what it shows. It reconnects if an offset doesn't match. Each carries the task's `sequence`, but the phone can't use it to drop an event: a later task in the same conversation, or a folder that is no longer shared, changes the view without moving it.
 - Updates are merged to at most four a second. A heartbeat goes out every 15 seconds; after 40 seconds of silence the phone treats the laptop as unreachable.
 - A stream ends after ten minutes, or at once on revocation. Reconnecting takes a newly signed request.
 
@@ -245,19 +251,19 @@ When iOS suspends the app, the stream drops. On return the phone sends hello, re
 
 ### Limits
 
-| Limit              | Value                                                   |
-| ------------------ | ------------------------------------------------------- |
-| Request body       | 64 KiB, set explicitly (axum's default is 2 MB)         |
-| Headers            | 16 KiB, read within 5 seconds                           |
-| Connections        | 32 in total. Requests without a valid key use at most 8 |
-| Requests per phone | 10 a second, with bursts to 30                          |
-| Streams per phone  | 2                                                       |
-| Paired phones      | 5                                                       |
-| Pairing code       | One use, 5 minutes, 5 wrong proofs                      |
+| Limit              | Value                                                                               |
+| ------------------ | ----------------------------------------------------------------------------------- |
+| Request body       | 64 KiB, set explicitly (axum's default is 2 MB)                                     |
+| Headers            | 16 KiB, read within 5 seconds                                                       |
+| Connections        | 32 in total, one request each. Requests that don't name a known phone use at most 8 |
+| Requests per phone | 10 a second, with bursts to 30                                                      |
+| Streams per phone  | 2. A third replaces the oldest, which may be a lost connection                      |
+| Paired phones      | 5                                                                                   |
+| Pairing code       | One use, 5 minutes, 5 wrong proofs                                                  |
 
 Failures from strangers never lock out a paired phone.
 
-Errors are `{ code, message }` with a fixed list of codes. Logs hold the endpoint, code, device ID and duration. They never hold bodies, headers, keys, pairing codes or titles. The diagnostic report adds only whether phone access is on and how many phones are paired.
+Errors are `{ code, message }` with a fixed list of codes. The gateway writes no logs today. If it ever does, they may hold the endpoint, code, device ID and duration, and never bodies, headers, keys, pairing codes or titles. The diagnostic report adds only whether phone access is on and how many phones are paired.
 
 ### Versions
 
@@ -340,22 +346,22 @@ There are two optional fields, so the contract version stays 1: `Task.remote { d
 
 ### Files
 
-| File                                              | Change                                                                                                                                                                 |
-| ------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `src-tauri/src/remote.rs` (new)                   | Wire types, the projection from host types, signed text, verification, error codes. Built on every platform                                                            |
-| `src-tauri/src/keys.rs` (new)                     | The `KeyStore` trait and its implementations                                                                                                                           |
-| `src-tauri/src/devices.rs` (new)                  | Records of paired phones and laptops, and the rules for changing them                                                                                                  |
-| `src-tauri/src/gateway.rs` (new)                  | Listener, checks, limits, pairing, endpoints, streams. Desktop and tests                                                                                               |
-| `src-tauri/src/companion.rs` (new)                | The phone's client: address rules, hello, signing, reconnecting, unanswered operations. Mobile and tests                                                               |
-| `src-tauri/src/host.rs`                           | `submit_remote` and `approve_remote`, and a shared inner submit. No change to the worker loop                                                                          |
-| `src-tauri/src/lib.rs`                            | `phones_*` commands on desktop, `companion_*` on mobile, gateway start-up, and resume and suspend for the companion                                                    |
-| `src-tauri/src/export.rs`, `diagnostics.rs`       | Drop `remote` and `decidedBy` from exports. Add the two diagnostic facts                                                                                               |
-| `src-tauri/Cargo.toml`                            | `axum` (`default-features = false`, with `http1`, `json`, `tokio`), `ring`, `qrcode`, `security-framework` for Apple, `keyring-core` with stores for Windows and Linux |
-| `src-tauri/gen/apple/project.yml`, `Info.plist`   | `NSCameraUsageDescription` and `NSFaceIDUsageDescription`                                                                                                              |
-| `src-tauri/capabilities/companion.json` (new)     | `barcode-scanner:allow-scan` and `allow-cancel`, for iOS only                                                                                                          |
-| `src/host/companion.ts` (new)                     | Typed calls and a subscription to `companion-changed` events                                                                                                           |
-| `src/PairedPhones.tsx`, `src/Companion.tsx` (new) | The laptop's settings section, and the phone's laptop screens                                                                                                          |
-| `src/App.tsx`                                     | The "On this phone / On my laptop" switch                                                                                                                              |
+| File                                              | Change                                                                                                                                                                                         |
+| ------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `src-tauri/src/remote.rs` (new)                   | Wire types, the projection from host types, signed text, verification, error codes. Built on every platform                                                                                    |
+| `src-tauri/src/keys.rs` (new)                     | The `KeyStore` trait and its implementations                                                                                                                                                   |
+| `src-tauri/src/devices.rs` (new)                  | Records of paired phones and laptops, and the rules for changing them                                                                                                                          |
+| `src-tauri/src/gateway.rs` (new)                  | Listener, checks, limits, pairing, endpoints, streams. Desktop and tests                                                                                                                       |
+| `src-tauri/src/companion.rs` (new)                | The phone's client: address rules, hello, signing, reconnecting, unanswered operations. Mobile and tests                                                                                       |
+| `src-tauri/src/host.rs`                           | `submit_remote` and `approve_remote`, and a shared inner submit. No change to the worker loop                                                                                                  |
+| `src-tauri/src/lib.rs`                            | `phones_*` commands on desktop, `companion_*` on mobile, gateway start-up, and resume and suspend for the companion                                                                            |
+| `src-tauri/src/export.rs`, `diagnostics.rs`       | Drop `remote` and `decidedBy` from exports. Add the two diagnostic facts                                                                                                                       |
+| `src-tauri/Cargo.toml`                            | `axum` (`default-features = false`, with `http1`, `json`, `tokio`) and `hyper` for desktop, `ring`, `qrcode`, `security-framework` for Apple, `keyring-core` with stores for Windows and Linux |
+| `src-tauri/gen/apple/project.yml`, `Info.plist`   | `NSCameraUsageDescription` and `NSFaceIDUsageDescription`                                                                                                                                      |
+| `src-tauri/capabilities/companion.json` (new)     | `barcode-scanner:allow-scan` and `allow-cancel`, for iOS only                                                                                                                                  |
+| `src/host/companion.ts` (new)                     | Typed calls and a subscription to `companion-changed` events                                                                                                                                   |
+| `src/PairedPhones.tsx`, `src/Companion.tsx` (new) | The laptop's settings section, and the phone's laptop screens                                                                                                                                  |
+| `src/App.tsx`                                     | The "On this phone / On my laptop" switch                                                                                                                                                      |
 
 `companion.ts` does not implement `DeskHost`. Most of that interface has no remote meaning, and a shared one would invite sending a laptop task to the phone's own host.
 
@@ -419,7 +425,7 @@ The setup guide holds this as a checklist, with the versions used and the date.
 | Pairing             | QR code, plus a confirmation and six digits    | **Typing a short code:** needs a password-authenticated key exchange to be safe. **QR code alone:** a photographed code would pair silently.                                                                                                                                                                                                                               |
 | Live updates        | Server-sent events that begin with a full view | **WebSocket:** two-way, which isn't needed, and it would need its own signing rules. **Event replay:** stored events have no text. **Polling:** repeats up to 64 KiB of text each time. Long polling is the fallback.                                                                                                                                                      |
 | Data shape          | Separate remote types                          | **Reusing `Snapshot`:** leaks paths and settings, today and with each new field.                                                                                                                                                                                                                                                                                           |
-| Server library      | `axum`                                         | **`hyper` alone:** already a dependency, but routing, limits and streaming would be hand-written on a security boundary.                                                                                                                                                                                                                                                   |
+| Server library      | `axum`, on `hyper` connections                 | **`axum` alone:** its own server has no limits on connections, headers or time. **`hyper` alone:** bodies and event streams would be hand-written on a security boundary. Routing is one function either way, so that no endpoint can skip the checks.                                                                                                                     |
 | Running Serve       | Show the command                               | **Desk runs it:** easier, but it changes network exposure on the user's behalf, and the command's location and permissions vary by install. Revisit after real use.                                                                                                                                                                                                        |
 
 ### Product choices made here
@@ -449,7 +455,7 @@ Two rules carry over: only the owner changes a task, and a task with side effect
 
 ## Tasks
 
-Each is one PR. Tasks 1 to 7 are the thin slice: pair, list tasks, watch one, cancel it. Until task 9 lands, phone access sits behind a developer switch and is off in release builds.
+Each is one PR. Tasks 1 to 7 are the thin slice: pair, list tasks, watch one, cancel it. Until task 9 lands, phone access sits behind a developer switch and is off in release builds: the gateway is compiled only into debug and test builds, and a debug build listens only when it is started with `FLARE_DESK_PHONE_ACCESS=1` and phone access is on. The controls that turn it on come with task 6, and the exception for plain HTTP over loopback with the first task that needs it.
 
 | #   | Task                       | Depends on | In parallel with |
 | --- | -------------------------- | ---------- | ---------------- |
@@ -488,10 +494,10 @@ Each is one PR. Tasks 1 to 7 are the thin slice: pair, list tasks, watch one, ca
 
 **4. Gateway.** Files: `gateway.rs`, `gateway_tests.rs`, `lib.rs`, `Cargo.toml`. Hello, pairing, list, get, stream, cancel, revoke.
 
-- [ ] Nothing listens until phone access is on, and then only on `127.0.0.1`.
-- [ ] Every attack case for these endpoints is refused with no state change.
-- [ ] Revoking closes an open stream within a second. Dropping a stream doesn't cancel the task.
-- [ ] A stream reopened mid-reply ends with exactly the stored text.
+- [x] Nothing listens until phone access is on, and then only on `127.0.0.1`.
+- [x] Every attack case for these endpoints is refused with no state change.
+- [x] Revoking closes an open stream within a second. Dropping a stream doesn't cancel the task.
+- [x] A stream reopened mid-reply ends with exactly the stored text.
 
 **5. Phone client.** Files: `companion.rs`, `companion_tests.rs`, `lib.rs`. Developed against fixed responses from task 2, then run against the gateway by whichever of 4 and 5 lands second.
 
