@@ -2291,6 +2291,56 @@ async fn copies_of_a_message_that_arrive_together_start_one_task() {
     }
     assert_eq!((ids.len(), laptop.tasks().len()), (1, 1));
 }
+/// Operations are found by their ID alone, so the laptop doesn't ask which
+/// phone it was. This is why that tells another phone nothing: it can read
+/// every task anyway, and is never told an ID that it could ask about.
+#[tokio::test]
+async fn another_phones_operation_tells_a_phone_nothing_new() {
+    let laptop = Laptop::on().await;
+    let (first, second, viewer) = (laptop.phone(), laptop.phone(), laptop.phone());
+    let may = |d: &mut Device| d.capabilities = vec![Capability::View];
+    laptop.store().change_device(&viewer.id, may).unwrap();
+    let request = submission("From the first phone", None);
+    let started: RemoteTask = laptop.submits(&first, &request).await.read();
+    laptop.stop(&started.summary.id).await;
+    let operation = format!("/v1/operations/{}", request.operation_id);
+
+    // What the second phone sees without the ID is all there is to see with it,
+    // and the ID isn't in it.
+    let task = format!("/v1/tasks/{}", started.summary.id);
+    let list = laptop.ask(&second, "GET", "/v1/tasks").await;
+    let shown = laptop.ask(&second, "GET", &task).await;
+    let found = laptop.ask(&second, "GET", &operation).await;
+    assert_eq!((found.status, &found.body), (200, &shown.body));
+    let same = laptop.submits(&second, &request).await;
+    assert_eq!((same.status, &same.body), (200, &shown.body));
+    for seen in [&list, &shown] {
+        assert!(!seen.body.contains(&request.operation_id), "{seen:?}");
+    }
+    // The same ID with other text says only that, and changes nothing.
+    let other = RemoteSubmit {
+        text: "From the second phone".into(),
+        ..request.clone()
+    };
+    let before = laptop.history();
+    let refused = laptop.submits(&second, &other).await;
+    assert_eq!(refused.error(), ErrorCode::OperationMismatch);
+    let text = &refused.body;
+    for private in ["first phone", &started.summary.id, &request.operation_id] {
+        assert!(!text.contains(private), "{text}");
+    }
+    assert_eq!(laptop.history(), before);
+    // A phone that may only look can't ask about operations, whether or not
+    // there is such a one.
+    for id in [request.operation_id.clone(), id()] {
+        let asked = format!("/v1/operations/{id}");
+        let asked = laptop.ask(&viewer, "GET", &asked).await;
+        assert_eq!(asked.error(), ErrorCode::Forbidden);
+    }
+    let sent = laptop.submits(&viewer, &request).await;
+    assert_eq!(sent.error(), ErrorCode::Forbidden);
+    assert_eq!(laptop.tasks().len(), 1);
+}
 /// Its signature was checked in time, but then it waited for the store. The
 /// phone counts on an old message never starting anything.
 #[tokio::test]
