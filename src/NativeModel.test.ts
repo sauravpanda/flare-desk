@@ -17,7 +17,9 @@ describe("on-device model settings", () => {
         contextTokens: 2048,
         threads: 4,
       }),
-    ).toBe("Ready: qwen3-0.6b-q8_0 · 639.4 MB · 2048-token context · 4 threads");
+    ).toBe(
+      "Ready: qwen3-0.6b-q8_0 · 639.4 MB · 2048-token context · 4 threads",
+    );
     expect(
       describeModel({
         name: "tiny",

@@ -9,12 +9,30 @@ A new desktop user may have no server. If the configured server doesn't answer, 
 The engine is a preview.
 
 - **Models:** dense Qwen3 up to 1.7B parameters, with Q8_0, Q4_K_M, Q4_0 or F32 weights, plus a `tokenizer.json`.
-- **Context:** 4,096 tokens on desktop and 1,024 on phones, shared by the instructions, the conversation and the reply. The app drops the oldest turns to fit, then shortens the reply limit from 512 (256 on phones) down to 64 tokens. The engine accepts up to 4,096 since [flarellm#579](https://github.com/sauravpanda/flarellm/pull/579).
-- **Memory:** besides the weights, a full 4,096-token context took 1.3 GB for Qwen3 0.6B on an M1 Max, against 0.3 GB at 512 (flarellm's measurements). It grows with the conversation and is kept until the model is unloaded. Phones use less because this has not been measured on one.
+- **Context:** 2,048 tokens on desktop and 512 on phones, shared by the instructions, the conversation and the reply. The app drops the oldest turns to fit, then shortens the reply limit from 512 (256 on phones) down to 64 tokens. The engine accepts up to 4,096 since [flarellm#579](https://github.com/sauravpanda/flarellm/pull/579).
+- **Memory:** besides the weights, a full 2,048-token context takes about 0.7 GB for every catalog model. It grows with the conversation and is kept until the model is unloaded. Phones keep the shorter context because nothing longer has been measured on one. See [Why 2,048 tokens](#why-2048-tokens).
 - **Speed:** the engine reads the whole conversation again for every reply and every tool step, so the wait before the first word grows with the chat.
 - **Compute:** CPU only. Phones use up to 4 threads; desktops use the engine's default thread pool.
 - **Stopping:** stopping a reply stops the engine before its next token. While it is still reading the prompt, it stops within 256 tokens.
-- **Folder tools:** the instructions take about 330 tokens with the default system prompt. The tools are offered only when those, one result and a short reply fit the context.
+- **Folder tools:** the instructions take about 330 tokens with the default system prompt. The tools are offered only when those, one result and a short reply fit the context. A tool result can be up to 16 KB, more than the context holds: a file part longer than roughly 6 KB of English text (an estimate) ends the task with a message to ask about a smaller file.
+
+### Why 2,048 tokens
+
+Measured on an Apple M1 Max with 64 GB, macOS 27, with flarellm `8c3e915`, the three catalog files and a prompt that fills the context up to a 64-token reply.
+
+Memory in MiB. "Private" is the process's physical footprint, which does not count the memory-mapped weights; the total adds the size of the model file, which the system can drop and read again but which the model needs in memory to run well.
+
+| Model             | 512: private / total | 2,048: private / total | 4,096: private / total |
+| ----------------- | -------------------- | ---------------------- | ---------------------- |
+| Qwen3 0.6B Q8_0   | 345 / 955            | 682 / 1,292            | 1,272 / 1,882          |
+| Qwen3 0.6B Q4_K_M | 317 / 695            | 716 / 1,094            | 1,326 / 1,704          |
+| Qwen3 1.7B Q4_K_M | 311 / 1,367          | 735 / 1,791            | 1,242 / 2,298          |
+
+One run each, taking the peak, on a busy machine. The three models have the same KV cache, 224 KiB per token, so they differ mainly by their weights.
+
+Every catalog model uses 2,048. On a computer with 8 GB, the largest one then needs about 1.8 GB, against 2.3 GB at 4,096.
+
+**Speed is not measured.** The machine was too busy for usable timings, and a comparison of the same short chat at 512 and 2,048 varied too much to show a difference either way. A longer context does let a chat grow longer before turns are dropped, and the engine reads all of it again for each reply. flarellm's own figures for Qwen3 0.6B Q8_0, from an earlier revision, are in [flarellm#579](https://github.com/sauravpanda/flarellm/pull/579).
 
 ## Choosing a model
 
