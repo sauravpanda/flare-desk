@@ -432,14 +432,6 @@ mod enclave {
         }
         fn load(&self, id: &KeyId) -> Result<SecKey, KeyError> {
             without_presence(id)?;
-            // A deliberate mistake, to show that CI's ios job fails: Security has no
-            // such function. Removed in the next commit.
-            extern "C" {
-                fn SecKeyIsInEnclave() -> bool;
-            }
-            if !unsafe { SecKeyIsInEnclave() } {
-                return Err(KeyError::Unsupported);
-            }
             let mut search = self.search();
             search.label(&self.label(id)).load_refs(true).limit(1);
             let found = search.search().map_err(error)?.pop();
