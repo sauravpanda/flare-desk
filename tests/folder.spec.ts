@@ -106,6 +106,11 @@ class FakeHost {
         return this.decide(command === "desk_approve", args.approvalId);
       case "desk_check_action":
         return this.check;
+      case "desk_delete":
+        this.snapshot.conversations = [];
+        this.snapshot.tasks = [];
+        this.snapshot.approvals = [];
+        return;
       case "desk_settle_action":
         return this.settle(args.outcome);
       case "desk_note_draft":
@@ -357,7 +362,7 @@ class FakeHost {
       name: "write_note",
       toolCallId: "write",
       isError: !saved,
-      content: `Flare Desk stopped before it recorded the result. The user says ${approval.target} was ${saved ? "" : "not "}saved.`,
+      content: `Flare Desk could not confirm this write. The user says ${approval.target} was ${saved ? "" : "not "}saved.`,
     });
   }
   private decide(approve: boolean, id: string) {
@@ -372,6 +377,7 @@ class FakeHost {
       name: "write_note",
       toolCallId: "write",
       isError: failed,
+      written: !failed,
       content: !approve
         ? denied
         : failed
@@ -388,6 +394,7 @@ class FakeHost {
   }
 }
 
+const noWrite = "No file was written in this task.";
 const card = (page: Page) =>
   page.getByRole("region", { name: "Action needs your approval" });
 const composer = (page: Page) =>
@@ -806,6 +813,7 @@ test.describe("reviewing a proposed note", () => {
 
     await card(page).getByRole("button", { name: "Approve and write" }).click();
     await expect(page.getByText("Saved summary.md.")).toBeVisible();
+    await expect(page.getByText(noWrite)).toHaveCount(0);
     await expect(card(page)).toHaveCount(0);
     await expect(page.getByLabel("Task progress")).toContainText("completed");
     await expect(composer(page)).toBeEnabled();
@@ -836,6 +844,7 @@ test.describe("reviewing a proposed note", () => {
     await card(page).getByRole("button", { name: "Deny" }).click();
     await expect(card(page)).toHaveCount(0);
     await expect(page.getByLabel("write_note result")).toContainText(denied);
+    await expect(page.getByText(noWrite)).toBeVisible();
     await expect(page.getByLabel("Task progress")).toContainText("cancelled");
     await expect(composer(page)).toBeEnabled();
     expect(host.sent("desk_deny")).toEqual([{ approvalId: "approval-1" }]);
@@ -856,6 +865,7 @@ test.describe("reviewing a proposed note", () => {
     );
     await card(page).getByRole("button", { name: "Approve and write" }).click();
     await expect(page.getByLabel("write_note result")).toContainText(changed);
+    await expect(page.getByText(noWrite)).toBeVisible();
     await expect(page.getByText("The note was not saved.")).toBeVisible();
     await expect(card(page)).toHaveCount(0);
   });
@@ -990,6 +1000,20 @@ test.describe("a write whose result was never recorded", () => {
       .click();
     await expect(progress(page)).toContainText("not saved");
     await expect(page.getByRole("button", { name: "Retry" })).toHaveCount(0);
+  });
+
+  test("the conversation can be deleted without an answer", async ({
+    page,
+  }) => {
+    await reopenAfterCrash(page);
+    await page
+      .getByRole("button", { name: "Delete Summarize the plan" })
+      .click();
+    await expect(review(page)).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: /Summarize the plan/ }),
+    ).toHaveCount(0);
+    expect(host.sent("desk_settle_action")).toEqual([]);
   });
 
   test("it can be left for later", async ({ page }) => {

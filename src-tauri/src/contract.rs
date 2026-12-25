@@ -95,6 +95,10 @@ pub struct Message {
     /// search has none. Recorded by the host, never taken from the text.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<String>,
+    /// Results of a write only: whether the host knows it wrote the file.
+    /// Absent when it can't know, and in results from older versions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub written: Option<bool>,
 }
 impl Message {
     pub fn new(role: &str, content: String) -> Self {
@@ -106,6 +110,7 @@ impl Message {
             context: None,
             tool_calls: None,
             sources: Vec::new(),
+            written: None,
             tool_call_id: None,
             name: None,
             is_error: false,
@@ -122,6 +127,13 @@ impl Message {
     }
     pub fn is_host_note(&self) -> bool {
         self.role == "user" && self.name.as_deref() == Some(HOST_NOTE)
+    }
+    /// The result of a write the host carried out, refused or never started.
+    pub fn write_result(call: &ToolCall, content: String, written: bool) -> Self {
+        Self {
+            written: Some(written),
+            ..Self::tool_result(call, content, !written)
+        }
     }
     pub fn tool_result(call: &ToolCall, content: String, is_error: bool) -> Self {
         Self {

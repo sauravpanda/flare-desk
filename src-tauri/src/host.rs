@@ -1,10 +1,13 @@
 use crate::{
     contract::*,
     runtime::Runtime,
-    store::{validate_conversation, Store},
+    store::{validate_conversation, Store, OUTCOME_UNKNOWN},
     tools::{self, Action, Folder},
 };
-use std::sync::{Arc, Mutex};
+use std::{
+    collections::HashSet,
+    sync::{Arc, Mutex},
+};
 use tokio::sync::{mpsc, watch};
 
 pub struct Host {
@@ -15,6 +18,26 @@ pub struct Host {
     // Set when the host, not the user, stops work (e.g. a mobile app leaving the
     // foreground). The task then ends interrupted with this explanation.
     interrupt_reason: Mutex<Option<String>>,
+    // Tasks whose write is on its way to the disk. A write that outlives its
+    // time limit can't be stopped, so it stays here until it really ends.
+    writing: Arc<Mutex<HashSet<String>>>,
+    /// Holds the next write back until released, under a shorter time limit.
+    #[cfg(test)]
+    hold_write: Mutex<Option<(std::time::Duration, std::sync::mpsc::Receiver<()>)>>,
+}
+/// Marks a task's write as under way until the write itself ends, however long
+/// that takes and however it ends.
+struct Writing(Arc<Mutex<HashSet<String>>>, String);
+impl Writing {
+    fn start(writes: &Arc<Mutex<HashSet<String>>>, task_id: &str) -> Self {
+        writes.lock().unwrap().insert(task_id.into());
+        Self(writes.clone(), task_id.into())
+    }
+}
+impl Drop for Writing {
+    fn drop(&mut self) {
+        self.0.lock().unwrap().remove(&self.1);
+    }
 }
 /// Whether a worker keeps going after a step, or the task has settled.
 enum Flow {
@@ -22,6 +45,7 @@ enum Flow {
     Done,
 }
 const TOOLS_DISABLED: &str = "Unknown or unauthorized tool rejected; tools are disabled for this task. Share a folder to enable them.";
+const STILL_WRITING: &str = "Flare Desk is still trying to write a note. Try again in a moment. If this doesn't change, quit and reopen Flare Desk.";
 const NEEDS_REVIEW: &str =
     "Say whether the last action was saved before continuing this conversation.";
 /// Told to the model when it proposes a note before reading anything.
@@ -37,6 +61,9 @@ impl Host {
             cancel: Mutex::new(None),
             fault: Mutex::new(None),
             interrupt_reason: Mutex::new(None),
+            writing: Arc::default(),
+            #[cfg(test)]
+            hold_write: Mutex::new(None),
         }))
     }
     pub fn snapshot(&self) -> Result<Snapshot, String> {
@@ -227,10 +254,10 @@ impl Host {
                 if approval.state == "pending" {
                     approval.state = "expired".into();
                     approval.decided_at = Some(now());
-                    c.messages.push(Message::tool_result(
+                    c.messages.push(Message::write_result(
                         &approval_call(&approval),
                         "The task was stopped before this action was approved; nothing was written.".into(),
-                        true,
+                        false,
                     ));
                     expired.push(approval);
                 }
@@ -469,6 +496,10 @@ impl Host {
         if cancel.is_some() {
             return Err("A task is already running on this device.".into());
         }
+        // A late write could otherwise land on top of the one approved now.
+        if !self.writing.lock().unwrap().is_empty() {
+            return Err(STILL_WRITING.into());
+        }
         let (mut approval, mut task, c) = self.decide(approval_id)?;
         approval.state = "approved".into();
         approval.decided_at = Some(now());
@@ -489,10 +520,10 @@ impl Host {
         approval.state = "denied".into();
         approval.decided_at = Some(now());
         transition(&mut task, Status::Cancelled)?;
-        c.messages.push(Message::tool_result(
+        c.messages.push(Message::write_result(
             &approval_call(&approval),
             "The user denied this action; nothing was written.".into(),
-            true,
+            false,
         ));
         self.store.lock().unwrap().save_with_approval(
             &mut task,
@@ -528,6 +559,9 @@ impl Host {
                 "Flare Desk has no record of the file, so it can't check. Look for it yourself before you choose.".into(),
             ));
         };
+        if self.writing.lock().unwrap().contains(task_id) {
+            return Ok(unavailable(STILL_WRITING.into()));
+        }
         if grant.revoked_at.is_some() {
             return Ok(unavailable(format!(
                 "\"{}\" is no longer shared, so Flare Desk did not look at the file. Share it again to check, or look in the folder yourself.",
@@ -556,6 +590,10 @@ impl Host {
         let _cancel = self.cancel.lock().unwrap();
         let mut store = self.store.lock().unwrap();
         let (mut task, approval) = uncertain(&store, task_id)?;
+        // An answer given now could be wrong a moment later.
+        if self.writing.lock().unwrap().contains(task_id) {
+            return Err(STILL_WRITING.into());
+        }
         let saved = outcome == ReviewOutcome::Saved;
         let decided_at = now();
         task.review = Some(Review {
@@ -588,9 +626,11 @@ impl Host {
         c.messages.push(Message::tool_result(
             &approval_call(&approval),
             if saved {
-                format!("Flare Desk stopped before it recorded the result. The user says {path} was saved.")
+                format!("Flare Desk could not confirm this write. The user says {path} was saved.")
             } else {
-                format!("Flare Desk stopped before it recorded the result. The user says {path} was not saved.")
+                format!(
+                    "Flare Desk could not confirm this write. The user says {path} was not saved."
+                )
             },
             !saved,
         ));
@@ -631,6 +671,34 @@ impl Host {
             (Some(step), None) => store.save_step(task, Some(c), kind, step),
             (None, None) => store.save(task, Some(c), kind),
         }
+    }
+    /// Records how an action ended. Unlike `checkpoint` this is never skipped
+    /// for a cancellation: the write has happened or failed either way.
+    fn record_action(
+        &self,
+        task: &mut Task,
+        c: &Conversation,
+        outcome: &str,
+        approval: &Approval,
+    ) -> Result<(), String> {
+        let mut store = self.store.lock().unwrap();
+        let current = store.task(&task.id)?;
+        task.sequence = current.sequence;
+        task.state = current.state;
+        task.cancellation = current.cancellation;
+        let step = Some(("external-action", outcome));
+        store.save_with_approval(task, Some(c), "action-finished", step, approval)
+    }
+    /// Holds a task for review because its write may or may not have happened,
+    /// exactly as recovery does after a crash. The approval stays `approved`
+    /// and the step `pending`, and a requested stop does not hide the doubt.
+    fn hold_for_review(&self, task: &mut Task, c: &Conversation) -> Result<(), String> {
+        let mut store = self.store.lock().unwrap();
+        task.sequence = store.task(&task.id)?.sequence;
+        task.state = Status::WaitingForApproval;
+        task.needs_review = true;
+        task.error = Some(OUTCOME_UNKNOWN.into());
+        store.save(task, Some(c), "outcome-unknown")
     }
     /// Ends a task whose cancellation was requested, truthfully: `cancelled`
     /// only when the runtime confirms inference stopped.
@@ -683,7 +751,7 @@ impl Host {
                 if let Flow::Done = self.apply(&mut task, &mut c, approval).await? {
                     return Ok(());
                 }
-                if task.direct {
+                if task.direct && task.state != Status::Cancelling {
                     // The user's own action: no model step follows the write.
                     let failed = c.messages.last().is_some_and(|m| m.is_error);
                     if failed {
@@ -695,7 +763,9 @@ impl Host {
                         Status::Completed
                     };
                     self.persist(&mut task, &c, Some(state), "finished")?;
-                    return Ok(());
+                    if task.state != Status::Cancelling {
+                        return Ok(());
+                    }
                 }
             }
         }
@@ -777,7 +847,11 @@ impl Host {
             return Ok(Flow::Done);
         }
         let reject = |this: &Self, task: &mut Task, c: &mut Conversation, message: String| {
-            c.messages.push(Message::tool_result(call, message, true));
+            c.messages.push(if call.name == "write_note" {
+                Message::write_result(call, message, false)
+            } else {
+                Message::tool_result(call, message, true)
+            });
             this.persist(task, c, None, "tool-rejected")
         };
         let action = match tools::parse(call) {
@@ -866,7 +940,8 @@ impl Host {
     /// Runs an approved write. Intent (an `external-action` step, pending)
     /// commits before the write and its outcome right after, so a crash in
     /// between is recovered as "outcome unknown, review required" rather than
-    /// replayed.
+    /// replayed. A write that runs out of time or dies is held the same way: it
+    /// can't be stopped and may still land.
     async fn apply(
         &self,
         task: &mut Task,
@@ -902,7 +977,8 @@ impl Host {
             Ok(prepared) => prepared,
             Err(message) => {
                 approval.state = "failed".into();
-                c.messages.push(Message::tool_result(&call, message, true));
+                c.messages
+                    .push(Message::write_result(&call, message, false));
                 self.checkpoint(task, c, None, "action-failed", None, Some(&approval))?;
                 return Ok(Flow::Continue);
             }
@@ -928,32 +1004,30 @@ impl Host {
             return Ok(Flow::Continue);
         }
         let expected = approval.expected_version.clone();
-        let result = tokio::time::timeout(
-            std::time::Duration::from_millis(tools::TOOL_TIMEOUT_MS),
-            tokio::task::spawn_blocking(move || {
-                folder.write_note(&path, &content, expected.as_deref())
-            }),
-        )
-        .await
-        .map_err(|_| "The write took too long; check the file before retrying.".to_string())
-        .and_then(|joined| {
-            joined.map_err(|_| {
-                "The write stopped unexpectedly; check the file before retrying.".to_string()
-            })
-        })
-        .and_then(|result| result);
+        let writing = Writing::start(&self.writing, &task.id);
+        let limit = std::time::Duration::from_millis(tools::TOOL_TIMEOUT_MS);
+        #[cfg(test)]
+        let held = self.hold_write.lock().unwrap().take();
+        #[cfg(test)]
+        let limit = held.as_ref().map_or(limit, |(limit, _)| *limit);
+        let write = tokio::task::spawn_blocking(move || {
+            let _writing = writing;
+            #[cfg(test)]
+            if let Some((_, release)) = held {
+                release.recv().expect("the held write was dropped");
+            }
+            folder.write_note(&path, &content, expected.as_deref())
+        });
+        let Ok(Ok(result)) = tokio::time::timeout(limit, write).await else {
+            self.hold_for_review(task, c)?;
+            return Ok(Flow::Done);
+        };
         let (text, is_error) = tools::render(&result);
         let outcome: &str = if is_error { "failed" } else { "applied" };
         approval.state = outcome.into();
-        c.messages.push(Message::tool_result(&call, text, is_error));
-        self.checkpoint(
-            task,
-            c,
-            None,
-            "action-finished",
-            Some(("external-action", outcome)),
-            Some(&approval),
-        )?;
+        c.messages
+            .push(Message::write_result(&call, text, !is_error));
+        self.record_action(task, c, outcome, &approval)?;
         Ok(Flow::Continue)
     }
     /// One generation step into the task's current assistant message. Tool

@@ -15,8 +15,8 @@ const when = (time: number) =>
   });
 
 /**
- * A write that was approved, but whose result was never recorded because the
- * app stopped. Says what was attempted and what the host finds in the folder
+ * A write that was approved, but whose result is unknown: the app stopped, or
+ * the write took too long. Says what was attempted and what the host finds in the folder
  * now; only the user says whether it was saved. Nothing is written from here.
  */
 export function ReviewCard({
@@ -66,7 +66,7 @@ export function ReviewCard({
         <div>
           <strong>Was this note saved?</strong>
           <small>
-            Flare Desk stopped before it could record the result.
+            Flare Desk could not confirm the result.
             {approval && (
               <>
                 {" "}
@@ -98,7 +98,8 @@ export function ReviewCard({
       )}
       <p className="review-hint">
         This conversation can continue once you choose. Neither choice writes
-        anything.
+        anything. You can also delete the conversation; that leaves the file as
+        it is.
       </p>
       <div className="approval-actions">
         <button

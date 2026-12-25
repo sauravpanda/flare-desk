@@ -27,6 +27,8 @@ export type Message = {
   isError?: boolean;
   /** Tool results only: the files really read or matched, recorded by the host. */
   sources?: string[];
+  /** Results of a write only: whether the host knows it wrote the file. */
+  written?: boolean;
 };
 export type Conversation = {
   id: string;

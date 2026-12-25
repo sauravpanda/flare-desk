@@ -6,6 +6,9 @@ use std::path::Path;
 /// SQLite schema version. The wire contract (`VERSION`) is separate: additive
 /// JSON fields do not bump either.
 pub const SCHEMA: u32 = 2;
+/// The error of a task held for review because its write may have happened.
+pub const OUTCOME_UNKNOWN: &str =
+    "External action outcome is unknown. Review is required; automatic replay is disabled.";
 pub struct Store {
     _ownership_lock: std::fs::File,
     pub db: Connection,
@@ -314,7 +317,14 @@ impl Store {
                 };
                 task.needs_review = uncertain;
                 task.cancellation = "unknown-after-restart".into();
-                task.error = Some(if uncertain { "External action outcome is unknown. Review is required; automatic replay is disabled." } else { "Host restarted. Retry explicitly to start a new attempt." }.into());
+                task.error = Some(
+                    if uncertain {
+                        OUTCOME_UNKNOWN
+                    } else {
+                        "Host restarted. Retry explicitly to start a new attempt."
+                    }
+                    .into(),
+                );
                 self.save(&mut task, None, "recovered")?;
             }
         }
@@ -394,9 +404,9 @@ impl Store {
             .snapshot()?
             .tasks
             .iter()
-            .any(|t| t.conversation_id == id && (t.state.active() || t.needs_review))
+            .any(|t| t.conversation_id == id && t.state.active())
         {
-            return Err("Finish or review this task before deleting its conversation.".into());
+            return Err("Stop this task before deleting its conversation.".into());
         }
         let tx = self.db.transaction().map_err(err)?;
         for table in ["events", "steps", "approvals"] {
