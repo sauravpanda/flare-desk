@@ -9,7 +9,7 @@ The laptop is called `studio` here and its address is `https://studio.yak-bebop.
 ## What you need
 
 - A Mac with this repository, Node, Xcode and Tailscale, and a user account that can sign apps in Xcode.
-- An iPhone with iOS 15 or later, its cable, Tailscale, and a cellular connection. Both devices are signed in to the same tailnet.
+- An iPhone with iOS 16 or later, which Tailscale needs, its cable, Tailscale, and a cellular connection. Both devices are signed in to the same tailnet.
 - **A phone whose Flare Desk data you can lose.** Part G deletes the app. If Flare Desk is already on it, its conversations and models go too. To keep them, skip part G.
 - For two of the checks, a second computer on the tailnet. Skip them if you have none.
 - About 25 minutes in which the phone only has to stay on, for the two runs in part B.
@@ -159,7 +159,9 @@ On the phone, choose **On my laptop**.
 2. **With the camera.** **⚠ Changes something:** allow the camera for Flare Desk in the iPhone's Settings. iOS may restart the app. Choose **Scan the code**, try **Cancel** once, then scan. When the laptop asks, **press Esc**.
    **Expect** the camera picture behind the page, a page that looks normal after Cancel, and "Your laptop said no."
 3. **For real.** Scan a new code, compare the digits, and choose **Allow**.
-   **Expect** the same six digits on both, then "Connected to studio".
+   **Expect** the same six digits on both, then "Connected to studio". A moment later the laptop asks a second question, "Let this phone approve notes?".
+4. **Refuse the second question.** **Press Return.** Then choose **Let it approve notes…** in Settings → Phones, and **press Esc** this time.
+   **Expect** that Settings doesn't say "May approve notes" for the phone either time. Whenever you pair again later in this script, answer the second question with Return too. Approving from the phone needs code that isn't finished.
 
 **Write down** what Return and Esc did, and whether scanning worked the first time and in dark mode. If the phone shows "Test app: this phone's key is in a plain file", or "This phone has no safe place for its key yet.", that is a bug: stop here and report it.
 
@@ -169,7 +171,7 @@ Give the laptop a task that takes a while, such as "Write a long story about a l
 
 1. **Watch.** Open the task on the phone. **Expect** the text to grow as on the laptop.
 2. **Stop.** Press **Stop on studio**. **Expect** "Stopped" on both. This also shows that a request without a body gets through Serve.
-3. **Send from the phone.** In the box "Ask studio…", write a short question and press the arrow. **Expect** the new task to open on the phone and its answer to appear on both. Then ask something about it in "Reply on studio…". **Expect** an answer that fits the conversation, and that the keyboard never covers the box or the arrow.
+3. **Send from the phone.** In the box "Ask studio…", write a short question and press the arrow. **Expect** the new task to open on the phone and its answer to appear on both. Wait until the answer is finished, because the box "Reply on studio…" appears only then. Ask something about the answer there. **Expect** an answer that fits the conversation, and that the keyboard never covers the box or the arrow.
 4. **Send while the laptop is busy.** Start a long task on the laptop, then send a message from the phone's task list. **Expect** "studio is working on another task", and your text still in the box. When the task is done, send it again. **Expect** one task.
 5. **Control Center.** During a task, open and close it. **Expect** that nothing is lost.
 6. **Close the app.** Swipe it away in the app switcher and open it again. **Expect** "Connecting to studio…", then "Connected to studio", and no pairing form. This is the proof that the key was stored in the Secure Enclave.
@@ -188,8 +190,12 @@ Keep a task running on the laptop, and open on the phone.
 After each of these, check on the laptop that the task went on or finished there. Losing the phone must not stop it.
 
 5. **Airplane mode right after sending.** **⚠ Changes something:** wait until the laptop is idle. Send a message from the phone and turn on airplane mode at once, then turn it off after a few seconds.
-   **Expect** "Checking whether studio got your message…", for up to 75 seconds. Then either the task opens, or the phone says "studio didn’t get your message. Send it again?".
-   **Write down** which one, and count the tasks with this message on the laptop: **never two**, also after sending it again. If the message got through before the connection was lost, try once or twice more. Turn airplane mode off, and check that Wi-Fi and Tailscale are on.
+   There are three ways this can go:
+   - **The network was gone before the message was sent.** "Can’t reach studio. …", and your text is still in the box. Nothing was sent. Try again, and be faster.
+   - **It was sent, and the answer was lost.** "Checking whether studio got your message…". It can take half a minute to appear, and it is settled only after airplane mode is off again. If the message arrived, the note goes away and the task is at the top of the list. It doesn't open by itself.
+   - **It was sent and didn't arrive.** The same check, then "studio didn’t get your message. Send it again?", once 75 seconds have passed since sending and the phone is connected. Send it again.
+
+   **Write down** which one, and count the tasks with this message on the laptop: **never two**, also after sending it again. If you only saw the first, try once or twice more. Turn airplane mode off, and check that Wi-Fi and Tailscale are on.
 
 ## F. End a pairing
 
@@ -270,6 +276,7 @@ Copy this, fill it in, and check it for names, addresses and logins before it go
 | C3 Return refuses, Esc refuses      |                                       |
 | C3 Camera scan, light and dark      |                                       |
 | C3 Same digits, paired              |                                       |
+| C3 Approving: Return, Esc refuse    |                                       |
 | D1 Text grows live                  |                                       |
 | D2 Stop                             |                                       |
 | D3 Sent, answered, replied          |                                       |
@@ -296,6 +303,7 @@ Copy this, fill it in, and check it for names, addresses and logins before it go
 
 These need code that isn't finished, or a second iPhone. They stay open on the [task list](device-pairing.md#tasks).
 
+- **Approving a note** (the phone's part of task 10).
 - **Renewing the key** (the phone's part of task 9), and again with the answer lost.
 - **F2 once more,** when the phone checks the laptop's signature before it deletes anything.
 - **Leftover keys** (the phone's part of task 9): whether iOS keeps the key when the app is deleted, and that the next start removes it.
