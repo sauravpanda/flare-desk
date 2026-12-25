@@ -577,6 +577,42 @@ test.describe("sharing a folder", () => {
     expect(conversation.messages[0].content).toBe("What does inbox.md say?");
   });
 
+  test("says that retrying a phone's message doesn't use the folder", async ({
+    page,
+  }) => {
+    const host = new FakeHost();
+    const asked = (id: string, phone?: string) => ({
+      id,
+      role: "user",
+      content: `Question ${id}`,
+      ...(phone === undefined ? {} : { phone }),
+    });
+    host.snapshot.conversations = [
+      {
+        id: "from-phone",
+        title: "From the phone",
+        updatedAt: 1,
+        messages: [
+          asked("one", "phone-1"),
+          { id: "two", role: "assistant", content: "An answer." },
+          asked("three", ""),
+          { id: "four", role: "assistant", content: "Another." },
+          asked("five"),
+        ],
+      },
+    ];
+    host.snapshot.phones = { "phone-1": "Alex's iPhone" };
+    await host.attach(page);
+    await page
+      .getByRole("button", { name: "From the phone", exact: true })
+      .click();
+    const rule = "Retrying it doesn’t use your files. To use them, ask here.";
+    await expect(page.getByText(/^Sent from /)).toHaveText([
+      `Sent from Alex's iPhone. ${rule}`,
+      // Imported: a phone wrote it, but which is not known here.
+      `Sent from a phone. ${rule}`,
+    ]);
+  });
   test("still shows the folder as shared when stopping fails", async ({
     page,
   }) => {

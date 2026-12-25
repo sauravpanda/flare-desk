@@ -50,6 +50,8 @@ export type Task = {
   review?: { outcome: ReviewOutcome; decidedAt: number } | null;
   /** The paired phone that asked for this task; absent means this device. */
   remote?: { device: string; requestHash: string } | null;
+  /** It answers a phone's message, so it gets no folder and no earlier contents. */
+  limited?: boolean;
 };
 /** The user's answer for a write whose result was never recorded. */
 export type ReviewOutcome = "saved" | "not-saved";
@@ -127,6 +129,8 @@ export type Snapshot = {
   settings: Settings;
   grants?: Grant[];
   approvals?: Approval[];
+  /** The names of the phones that wrote a message here, by ID. */
+  phones?: Record<string, string>;
 };
 export type Submit = {
   idempotencyKey: string;

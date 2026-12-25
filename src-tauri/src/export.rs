@@ -96,6 +96,8 @@ pub fn export(store: &Store) -> Result<Export, String> {
         .map_err(storage)?
         .collect::<Result<_, _>>()
         .map_err(storage)?;
+    let mut conversations = snapshot.conversations;
+    conversations.iter_mut().for_each(detach_messages);
     let mut tasks = snapshot.tasks;
     tasks.iter_mut().for_each(detach);
     let file = Export {
@@ -104,7 +106,7 @@ pub fn export(store: &Store) -> Result<Export, String> {
         app_version: env!("CARGO_PKG_VERSION").into(),
         exported_at: now(),
         device_id: snapshot.device_id,
-        conversations: snapshot.conversations,
+        conversations,
         tasks,
         events,
         approvals: snapshot.approvals,
@@ -126,6 +128,14 @@ fn detach(task: &mut Task) {
     task.grant_id = None;
     task.settings.model_path = None;
     task.settings.tokenizer_path = None;
+}
+
+/// Forgets which phone wrote a message, but not that one did: retrying it has
+/// the same limits wherever the history is restored.
+fn detach_messages(c: &mut Conversation) {
+    for phone in c.messages.iter_mut().filter_map(|m| m.phone.as_mut()) {
+        phone.clear();
+    }
 }
 
 /// Reads a file completely, or says why it can't be used.
@@ -213,6 +223,8 @@ pub fn import(store: &mut Store, file: Export) -> Result<ImportReport, String> {
     let mut added = HashSet::new();
     // The newest conversation comes first in the file and last in the table.
     for c in file.conversations.iter().rev() {
+        let mut c = c.clone();
+        detach_messages(&mut c);
         let existing: Option<String> = tx
             .query_row("SELECT data FROM conversations WHERE id=?1", [&c.id], |r| {
                 r.get(0)
@@ -220,8 +232,10 @@ pub fn import(store: &mut Store, file: Export) -> Result<ImportReport, String> {
             .optional()
             .map_err(storage)?;
         if let Some(existing) = existing {
-            let existing: Value = serde_json::from_str(&existing).map_err(storage)?;
-            if existing == serde_json::to_value(c).map_err(storage)? {
+            let mut existing: Conversation = serde_json::from_str(&existing).map_err(storage)?;
+            detach_messages(&mut existing);
+            let value = |c: &Conversation| serde_json::to_value(c).map_err(storage);
+            if value(&existing)? == value(&c)? {
                 report.unchanged += 1;
             } else {
                 report.kept += 1;
@@ -229,8 +243,8 @@ pub fn import(store: &mut Store, file: Export) -> Result<ImportReport, String> {
         } else if exists(&tx, "tombstones", &c.id)? {
             report.deleted += 1;
         } else {
-            insert(&tx, "INSERT INTO conversations VALUES(?1,?2)", &c.id, c)?;
-            added.insert(&*c.id);
+            insert(&tx, "INSERT INTO conversations VALUES(?1,?2)", &c.id, &c)?;
+            added.insert(c.id);
             report.added += 1;
         }
     }

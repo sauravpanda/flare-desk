@@ -119,7 +119,7 @@ impl Store {
         let conversations = read("SELECT data FROM conversations ORDER BY rowid DESC")?
             .iter()
             .map(|s| serde_json::from_str(s).map_err(err))
-            .collect::<Result<_, _>>()?;
+            .collect::<Result<Vec<Conversation>, _>>()?;
         let tasks = read("SELECT data FROM tasks ORDER BY rowid")?
             .iter()
             .map(|s| serde_json::from_str(s).map_err(err))
@@ -138,6 +138,11 @@ impl Store {
                 r.get(0)
             })
             .map_err(err)?;
+        let messages = conversations.iter().flat_map(|c| &c.messages);
+        let wrote: std::collections::HashSet<_> =
+            messages.filter_map(|m| m.phone.as_ref()).collect();
+        let mut phones = self.devices()?;
+        phones.retain(|d| wrote.contains(&d.id));
         Ok(Snapshot {
             version: VERSION,
             device_id: self.device.clone(),
@@ -146,6 +151,7 @@ impl Store {
             settings: serde_json::from_str(&settings).map_err(err)?,
             grants,
             approvals,
+            phones: phones.into_iter().map(|d| (d.id, d.name)).collect(),
         })
     }
     pub fn task(&self, id: &str) -> Result<Task, String> {

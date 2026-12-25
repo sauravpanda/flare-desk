@@ -183,7 +183,10 @@ impl Host {
         if conversation.messages.last().map(|m| &m.id) != request.after.as_ref() {
             return Err(ErrorCode::ConversationChanged);
         }
-        let message = Message::new("user", request.text.clone());
+        let message = Message {
+            phone: Some(device.into()),
+            ..Message::new("user", request.text.clone())
+        };
         conversation.messages.push(message);
         conversation.updated_at = now();
         let input = Submit {
@@ -205,10 +208,27 @@ impl Host {
         cancel: &mut Option<(String, watch::Sender<bool>)>,
         store: &mut Store,
         snapshot: &Snapshot,
-        input: Submit,
-        budget: Budget,
+        mut input: Submit,
+        mut budget: Budget,
         remote: Option<RemoteOrigin>,
     ) -> Result<Task, Refusal> {
+        // Who wrote the question decides, not who clicked: retrying a phone's
+        // message here still runs the phone's words.
+        if remote.is_none() {
+            keep_authors(&mut input.conversation, snapshot);
+        }
+        let asked = question(&input.conversation).map(|i| &input.conversation.messages[i]);
+        let retried = snapshot
+            .tasks
+            .iter()
+            .find(|t| Some(&t.id) == input.retry_of.as_ref());
+        let limited = remote.is_some()
+            || asked.is_some_and(|m| m.phone.is_some())
+            || retried.is_some_and(|t| t.limited);
+        if limited {
+            input.grant_id = None;
+            budget = Budget::default();
+        }
         if self.fault.lock().unwrap().is_some() {
             return Err(
                 "Storage failed. Restart after repairing storage before submitting more work."
@@ -325,6 +345,7 @@ impl Host {
             direct: false,
             review: None,
             remote,
+            limited,
         };
         conversation.messages.push(assistant);
         store.save(&mut task, Some(&conversation), "submitted")?;
@@ -559,6 +580,7 @@ impl Host {
             direct: true,
             review: None,
             remote: None,
+            limited: false,
         };
         // Validated before anything is stored: a bad path or a changed file
         // is an error to the user, not a task.
@@ -1234,7 +1256,7 @@ impl Host {
     ) -> Result<Flow, String> {
         let mut messages = c.messages[..c.messages.len() - 1].to_vec();
         let mut settings = task.settings.clone();
-        if task.remote.is_some() {
+        if task.limited {
             // The phone reads the whole answer, so the model gets nothing that
             // the phone may not see: it could be asked to repeat it. That goes
             // for the user's own system prompt too.
@@ -1340,6 +1362,17 @@ fn files_read(c: &Conversation) -> Vec<String> {
         }
     }
     files
+}
+/// Marks the messages that phones wrote from the stored conversation. The page
+/// sends the whole conversation back, and isn't asked who wrote what.
+fn keep_authors(c: &mut Conversation, snapshot: &Snapshot) {
+    let stored = snapshot.conversations.iter().find(|s| s.id == c.id);
+    let stored = stored.map_or(&[][..], |s| &s.messages);
+    let authors: std::collections::HashMap<_, _> =
+        stored.iter().map(|m| (&m.id, &m.phone)).collect();
+    for m in &mut c.messages {
+        m.phone = authors.get(&m.id).copied().cloned().flatten();
+    }
 }
 /// Where the user's latest typed message is; the host's notes are not theirs.
 fn question(c: &Conversation) -> Option<usize> {

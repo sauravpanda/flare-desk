@@ -8,7 +8,7 @@ import {
   useRef,
   type RefObject,
 } from "react";
-import { FilePen, FileX, Flame } from "lucide-react";
+import { FilePen, FileX, Flame, Smartphone } from "lucide-react";
 import Markdown, { type Components } from "react-markdown";
 import { HostNote, ToolCalls, ToolResult } from "./ToolActivity";
 import type { Message } from "./types";
@@ -175,12 +175,15 @@ export const MessageList = memo(function MessageList({
   messages,
   busy,
   scroller,
+  phones,
   onSaveNote,
 }: {
   conversationId: string | null;
   messages: Message[];
   busy: boolean;
   scroller: RefObject<HTMLElement | null>;
+  /** The names of paired phones, by ID. */
+  phones?: Record<string, string>;
   onSaveNote?: (message: Message) => void;
 }) {
   // Geometry as of the last time this list laid out. Whether the reader was
@@ -228,6 +231,15 @@ export const MessageList = memo(function MessageList({
       {messages.map((m) => (
         <Fragment key={m.id}>
           <MessageItem message={m} busy={busy} onSaveNote={onSaveNote} />
+          {m.phone !== undefined && (
+            <p className="no-write">
+              <Smartphone size={12} aria-hidden="true" />
+              <span>
+                Sent from {phones?.[m.phone] ?? "a phone"}. Retrying it doesn’t
+                use your files. To use them, ask here.
+              </span>
+            </p>
+          )}
           {withoutWrite.has(m.id) && !(busy && m === last) && (
             <p className="no-write">
               <FileX size={12} aria-hidden="true" />

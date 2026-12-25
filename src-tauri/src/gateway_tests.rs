@@ -2260,6 +2260,12 @@ async fn a_phone_starts_a_task_and_a_repeat_gets_the_same_one() {
     assert_eq!(laptop.tasks().len(), 1);
     let asked = laptop.tasks()[0].remote.clone().unwrap();
     assert_eq!(asked.device, phone.id);
+    // The laptop's own page can say who wrote it, and learns of no other phone.
+    let page = laptop.host.snapshot().unwrap();
+    let author = &page.conversations[0].messages[0].phone;
+    assert_eq!(author.as_ref(), Some(&phone.id));
+    let names: Vec<_> = page.phones.into_iter().collect();
+    assert_eq!(names, [(phone.id, name.unwrap().to_string())]);
 }
 #[tokio::test]
 async fn copies_of_a_message_that_arrive_together_start_one_task() {

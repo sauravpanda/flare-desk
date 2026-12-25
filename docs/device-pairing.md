@@ -237,7 +237,11 @@ The phone reads the whole answer, so it could ask the model to repeat anything t
 - **Kept:** the user's and the assistant's text, and the title and address of attached pages.
 - **The model is told** that earlier contents aren't available and that it must not guess. A small model may still invent them, so the host also marks the answer, and the phone can say so (`withheld` on the message).
 
-The task that is running decides, not the conversation. A question asked on the laptop gets everything again, also right after one from a phone. So does **Retry** on the laptop, even for a message that a phone sent: the user there sees the message and chooses to run it.
+Who wrote the question decides, not the conversation. A question typed on the laptop gets everything again, also right after one from a phone.
+
+**Retry** on the laptop runs the same words again, so it keeps the phone's limits. Otherwise a phone could ask for a file, stop the task and wait for one ordinary click, which would also bring the folder that is shared at that moment. The host records the phone on the message (`Message.phone`) and on the task that it is `limited`. A new task is limited if a phone wrote its question or if it retries a limited task, and then the host drops the folder that the page sent. The page isn't believed about who wrote a message. A retry isn't the phone's operation: it has no `remote`, and the operation still leads to the first task. The laptop says under such a message who sent it and that retrying it doesn't use the user's files.
+
+An export forgets which phone wrote a message but keeps that one did, so the limits also hold where the history is restored.
 
 This doesn't hide what an earlier answer already said. If an answer quotes a file, a page or the system prompt, every phone with `view` can read that, and the model gets it too. Asking on the laptop after a phone's message can add such an answer.
 
@@ -553,6 +557,7 @@ Each is one PR. Tasks 1 to 7 are the thin slice: pair, list tasks, watch one, ca
 - [x] A reused operation ID with other text, a changed conversation, a deleted conversation and a busy laptop are each refused.
 - [x] The phone can't affect settings or earlier messages.
 - [x] A phone's task gets no tool results, calls, page text or custom system prompt, on either runtime. The next task from the laptop gets all of them.
+- [x] Retrying a phone's message on the laptop, or retrying that retry, keeps these limits and gets no folder, also after an export and import.
 - [ ] The phone shows `withheld` under an answer.
 - [ ] An app killed while sending never resends by itself.
 

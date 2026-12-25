@@ -33,6 +33,8 @@ export type Message = {
   unreadFile?: string;
   /** Assistant only: a phone asked, so earlier file and page contents were left out. */
   withheld?: boolean;
+  /** User only: the ID of the paired phone that wrote this; empty after an import. */
+  phone?: string;
 };
 export type Conversation = {
   id: string;

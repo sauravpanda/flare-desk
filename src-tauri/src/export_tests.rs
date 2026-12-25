@@ -64,6 +64,7 @@ fn task(c: &Conversation, state: Status) -> Task {
         direct: false,
         review: None,
         remote: None,
+        limited: false,
     }
 }
 fn approval(task: &Task, state: &str) -> Approval {

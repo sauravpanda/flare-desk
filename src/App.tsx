@@ -687,6 +687,7 @@ export default function App() {
               messages={messages}
               busy={busy || waiting}
               scroller={scroller}
+              phones={host.snapshot?.phones}
               onSaveNote={
                 grantId && !busy && !waiting && !activeTask?.needsReview
                   ? openSaveNote
