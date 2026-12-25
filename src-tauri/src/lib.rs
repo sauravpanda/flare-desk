@@ -30,6 +30,9 @@ mod phone_tools;
 // and no phone client yet.
 #[allow(dead_code)]
 mod remote;
+// The laptop's controls for paired phones, wherever the gateway is.
+#[cfg(all(desktop, debug_assertions))]
+mod phones;
 mod runtime;
 mod store;
 mod tools;
@@ -493,7 +496,25 @@ pub fn run() {
             desk_verify_model,
             desk_stop_verify,
             desk_repair_model,
-            desk_appearance
+            desk_appearance,
+            #[cfg(all(desktop, debug_assertions))]
+            phones::phones_status,
+            #[cfg(all(desktop, debug_assertions))]
+            phones::phones_setup,
+            #[cfg(all(desktop, debug_assertions))]
+            phones::phones_turn_on,
+            #[cfg(all(desktop, debug_assertions))]
+            phones::phones_retry,
+            #[cfg(all(desktop, debug_assertions))]
+            phones::phones_turn_off,
+            #[cfg(all(desktop, debug_assertions))]
+            phones::phones_rename,
+            #[cfg(all(desktop, debug_assertions))]
+            phones::phones_remove,
+            #[cfg(all(desktop, debug_assertions))]
+            phones::phones_pair,
+            #[cfg(all(desktop, debug_assertions))]
+            phones::phones_end_pairing,
         ])
         .run(tauri::generate_context!())
         .expect("failed to run Flare Desk");

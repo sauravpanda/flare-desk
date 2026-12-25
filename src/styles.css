@@ -2247,3 +2247,117 @@ dialog.save-note textarea {
   color: var(--code-text);
   white-space: pre;
 }
+.phones h3 {
+  margin: 18px 0 8px;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--text-secondary);
+}
+.phones p,
+.phones summary {
+  margin: 0 0 8px;
+  font-size: 12px;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+.phones p[role="status"] {
+  color: var(--text);
+}
+.phones .error-text {
+  color: var(--danger-text);
+}
+.phones ul,
+.phones-steps {
+  display: grid;
+  gap: 8px;
+  margin: 0 0 10px;
+  padding: 0;
+  list-style: none;
+}
+.phones-steps {
+  padding-left: 18px;
+  list-style: decimal;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.phones ul > li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-raised);
+}
+.phones strong,
+.phones small {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.phones strong {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+.phones small {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.phones button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-raised);
+  color: var(--text);
+  font-size: 12px;
+}
+.phones button:disabled {
+  opacity: 0.5;
+}
+.phones-actions,
+.phones-command,
+.phones-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.phones-command {
+  margin-bottom: 8px;
+}
+.phones-command code {
+  flex: 1 1 260px;
+  margin: 0;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+.phones-command span,
+.phones-pairing span {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.phones-row {
+  grid-column: 1 / -1;
+}
+.phones-row p {
+  flex-basis: 100%;
+}
+.phones-row input {
+  flex: 1 1 160px;
+  width: auto;
+  margin: 0;
+}
+.phones-pairing {
+  margin: 10px 0;
+}
+.phones-pairing svg[role="img"] {
+  display: block;
+  width: 260px;
+  max-width: 100%;
+  margin: 0 0 10px;
+  border-radius: 8px;
+}

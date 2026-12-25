@@ -420,12 +420,15 @@ async fn raw(port: u16, bytes: &[u8]) -> String {
 /// A port that no other test uses while the claim is held, also in another run
 /// of these tests. The gateway has to open the port itself, so the claim is
 /// the UDP port of the same number, which nothing else needs. The system picks
-/// ports for others from higher numbers, 32768 and up at the lowest.
+/// ports for others from higher numbers, 32768 and up at the lowest. The ports
+/// after it are free too, for setup, which tries the next ones.
 fn own_port() -> (u16, std::net::UdpSocket) {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let first = std::process::id() as usize * 101;
     loop {
-        let port = 20_000 + (first + NEXT.fetch_add(1, Ordering::SeqCst)) % 12_000;
+        const APART: usize = PORTS_TO_TRY as usize + 1;
+        let place = first + NEXT.fetch_add(1, Ordering::SeqCst);
+        let port = 20_000 + place % (12_000 / APART) * APART;
         let port = port as u16;
         let Ok(claim) = std::net::UdpSocket::bind(("127.0.0.1", port)) else {
             continue;
@@ -2073,4 +2076,97 @@ async fn turning_off_after_the_last_phone_survives_a_failure_and_a_restart() {
     assert!(!laptop.access.resume().await.unwrap());
     assert!(!laptop.store().gateway().unwrap().enabled);
     assert_eq!(laptop.access.port().await, None);
+}
+
+// ------------------------------------------------------ The laptop's screen
+
+#[tokio::test]
+async fn the_screen_follows_setup_pairing_and_removal() {
+    let laptop = Laptop::on().await;
+    let status = || async { laptop.access.status().await.unwrap() };
+    let on = status().await;
+    assert!(on.enabled && on.listening && on.problem.is_none());
+    assert_eq!(on.address.as_deref(), Some(ADDRESS));
+    assert!(on.pairing.is_none() && on.phones.is_empty());
+
+    let (code, mut asked) = code(&laptop).await;
+    let pairing = status().await.pairing.unwrap();
+    assert_eq!(
+        (&pairing.id, pairing.state),
+        (&code.id, PairingState::Waiting)
+    );
+    assert!(!pairing.asking && (290..=300).contains(&pairing.seconds_left));
+    let request = Phone::new().pairing(&code, "Phone");
+    let _: PairingAnswer = laptop.send(pair(&code, &request)).await.read();
+    asked.recv().await.unwrap();
+    let pairing = status().await.pairing.unwrap();
+    assert!(pairing.asking && (110..=120).contains(&pairing.seconds_left));
+    let answer = laptop.access.answer_pairing(&code.id, ALLOW);
+    answer.await.unwrap();
+    let paired = status().await;
+    let pairing = paired.pairing.unwrap();
+    assert!(!pairing.asking && pairing.state == PairingState::Allowed);
+    let phone = &paired.phones[0];
+    assert_eq!(
+        (phone.name.as_str(), phone.login.as_str()),
+        ("Phone", LOGIN_NAME)
+    );
+
+    let id = phone.id.clone();
+    laptop
+        .access
+        .rename_phone(&id, "  Alex's iPhone ")
+        .await
+        .unwrap();
+    assert_eq!(status().await.phones[0].name, "Alex's iPhone");
+    for bad in ["", "   ", "two\nlines", "\u{202e}enohP"] {
+        assert!(
+            laptop.access.rename_phone(&id, bad).await.is_err(),
+            "{bad:?}"
+        );
+    }
+    laptop.access.remove_phone(&id).await.unwrap();
+    let off = status().await;
+    assert!(!off.enabled && !off.listening);
+    assert!(off.phones[0].revoked_at.is_some());
+    assert_eq!(off.off_command, "tailscale serve --https=7443 off");
+    // Kept, so the screen can say what may still be published.
+    assert_eq!(off.address.as_deref(), Some(ADDRESS));
+    // Everything the page gets, which includes no key and no secret.
+    let text = serde_json::to_string(&off).unwrap();
+    assert!(!text.contains("Key") && !text.contains("secret"), "{text}");
+}
+#[tokio::test]
+async fn setup_finds_a_free_port_and_a_start_that_fails_says_why() {
+    let laptop = Laptop::off(Limits::default());
+    // Another program has the usual port.
+    let port = laptop.port;
+    let taken = TcpListener::bind(("127.0.0.1", port)).await.unwrap();
+    let mut gateway = laptop.store().gateway().unwrap();
+    gateway.port = port;
+    laptop.store().save_gateway(&gateway).unwrap();
+    let setup = laptop.access.setup().await.unwrap();
+    assert!(setup.moved && setup.port > port);
+    let command = format!(
+        "tailscale serve --bg --https=7443 http://127.0.0.1:{}",
+        setup.port
+    );
+    assert_eq!(setup.command, command);
+    // Finding a port leaves nothing listening on it.
+    assert!(laptop.access.port().await.is_none());
+    TcpListener::bind(("127.0.0.1", setup.port)).await.unwrap();
+
+    gateway.enabled = true;
+    gateway.address = Some(ADDRESS.into());
+    laptop.store().save_gateway(&gateway).unwrap();
+    laptop.access.resume().await.unwrap_err();
+    let status = laptop.access.status().await.unwrap();
+    assert!(status.enabled && !status.listening);
+    let problem = status.problem.unwrap();
+    assert!(problem.contains("used by another app"), "{problem}");
+    drop(taken);
+    assert!(laptop.access.resume().await.unwrap());
+    let status = laptop.access.status().await.unwrap();
+    assert!(status.listening && status.problem.is_none());
+    laptop.access.turn_off().await.unwrap();
 }

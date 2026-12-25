@@ -91,22 +91,22 @@ A `KeyStore` trait hides these behind three implementations: platform, software 
 
 Settings → **Phones** on the laptop has a short setup. Desk does not run Tailscale commands itself in this version.
 
-1. **Turn on phone access.** The gateway starts on `127.0.0.1:47615`. If the port is taken, the screen says so and offers another.
+1. **Set up phone access.** Desk looks for a free port, starting at 47615, and says so if it has to use another.
 2. **Run one command,** shown with a copy button: `tailscale serve --bg --https=7443 http://127.0.0.1:47615`. The target is an address and not `localhost`, which can also mean `[::1]`: the gateway doesn't listen there, so another account's program on the laptop could, and would then receive the phones' traffic. The mapping survives restarts until turned off with `tailscale serve --https=7443 off`. Tailscale's own prompt handles enabling HTTPS for the tailnet.
-3. **Paste the address** Tailscale prints, such as `https://studio.yak-bebop.ts.net:7443`. The host accepts only `https`, a name ending in `.ts.net`, and no user name, path or query.
+3. **Paste the address** Tailscale prints, such as `https://studio.yak-bebop.ts.net:7443`, and turn phone access on. The gateway starts only now, because it refuses every request that doesn't name this address. The host accepts only `https`, a name ending in `.ts.net`, and no user name, path or query.
 
 Port 7443 is deliberate. Funnel, Tailscale's public option, can listen only on 443, 8443 and 10000 ([Funnel](https://tailscale.com/docs/features/tailscale-funnel)), so this mapping can't be made public by a mistyped command. App Store and Standalone builds of Tailscale for Mac can both share a port this way ([Serve](https://tailscale.com/docs/features/tailscale-serve)).
 
 ### The steps
 
-| Step | Laptop                                                                                                                       | Phone                                                                                                       |
-| ---- | ---------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| 1    | The user presses **Pair a phone**. The host makes a pairing ID and secret, and shows a QR code with a five-minute countdown. |                                                                                                             |
-| 2    |                                                                                                                              | The user opens **My laptop → Pair** and scans it inside the app, or pastes the same code as text.           |
-| 3    |                                                                                                                              | The host checks the laptop's signed greeting against the key in the code, then creates its device key.      |
-| 4    | The host checks the proof and marks the code used.                                                                           | It sends its public key, its name, and an HMAC made with the pairing secret. The secret itself is not sent. |
-| 5    | A native dialog shows the phone's name, its Tailscale login and a six-digit code: "Does your phone show 482 913?"            | The same six digits, and "Confirm on your laptop".                                                          |
-| 6    | The user allows or refuses, and chooses whether this phone may approve notes.                                                | It polls until the answer, then shows the laptop's task list, or "Your laptop said no".                     |
+| Step | Laptop                                                                                                                                                       | Phone                                                                                                       |
+| ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------- |
+| 1    | The user presses **Pair a phone**. The host makes a pairing ID and secret, and shows a QR code with a five-minute countdown.                                 |                                                                                                             |
+| 2    |                                                                                                                                                              | The user opens **My laptop → Pair** and scans it inside the app, or pastes the same code as text.           |
+| 3    |                                                                                                                                                              | The host checks the laptop's signed greeting against the key in the code, then creates its device key.      |
+| 4    | The host checks the proof and marks the code used.                                                                                                           | It sends its public key, its name, and an HMAC made with the pairing secret. The secret itself is not sent. |
+| 5    | A native dialog shows the phone's name, its Tailscale login and a six-digit code: "Does your phone show 482 913?"                                            | The same six digits, and "Confirm on your laptop".                                                          |
+| 6    | The user allows or refuses, and only the "Allow" button allows. Return presses "Don't Allow". Esc, the close button and a dialog the system ends all refuse. | It polls until the answer, then shows the laptop's task list, or "Your laptop said no".                     |
 
 The code holds a format version, the address, the host's ID and public key, the pairing ID and the secret. It is plain JSON, the same in the QR code and as pasted text, and the phone refuses a format version it doesn't know. The six digits come from a hash of both public keys, the pairing ID and nonces from both sides. They reveal the case where someone else used the code first.
 
@@ -324,15 +324,17 @@ It has an effect only once the default allow-all rule is removed, which affects 
 
 Each paired phone has a set of capabilities, kept on its row and checked on the laptop.
 
-| Capability | Allows                                                           | Default                                     |
-| ---------- | ---------------------------------------------------------------- | ------------------------------------------- |
-| `view`     | List and watch tasks and their conversations                     | On                                          |
-| `submit`   | Start a task without folder tools                                | On                                          |
-| `cancel`   | Stop a task, or deny an approval                                 | On                                          |
-| `approve`  | Approve the kind of action below                                 | Off. Offered in the laptop's pairing dialog |
-| `folders`  | Start a task that can read a folder already shared on the laptop | Off. A switch on the laptop                 |
+| Capability | Allows                                                           | Default                                    |
+| ---------- | ---------------------------------------------------------------- | ------------------------------------------ |
+| `view`     | List and watch tasks and their conversations                     | On                                         |
+| `submit`   | Start a task without folder tools                                | On                                         |
+| `cancel`   | Stop a task, or deny an approval                                 | On                                         |
+| `approve`  | Approve the kind of action below                                 | Off. Asked on its own, once task 10 exists |
+| `folders`  | Start a task that can read a folder already shared on the laptop | Off. A switch on the laptop                |
 
 A capability is widened only on the laptop, through a native dialog.
+
+The pairing dialog doesn't offer `approve`. Nothing uses it before task 10. Also, a system dialog has at most three buttons, and `tauri-plugin-dialog` reports one that was closed without a press as its third button. That place must therefore always refuse, and so must the first, which Return presses. That leaves one button that can allow something. The dialog is attached to Desk's window. Without a window, macOS shows it from another process, and it stays on the screen after Desk has quit.
 
 ### Approving from the phone
 
@@ -385,9 +387,10 @@ There are two optional fields, so the contract version stays 1: `Task.remote { d
 | `src-tauri/src/keys.rs` (new)                     | The `KeyStore` trait and its implementations                                                                                                                                                   |
 | `src-tauri/src/devices.rs` (new)                  | Records of paired phones and laptops, and the rules for changing them                                                                                                                          |
 | `src-tauri/src/gateway.rs` (new)                  | Listener, checks, limits, pairing, endpoints, streams. Desktop and tests                                                                                                                       |
+| `src-tauri/src/phones.rs` (new)                   | The `phones_*` commands, the dialog that asks about a phone, and the drawing of the code. Desktop                                                                                              |
 | `src-tauri/src/companion.rs` (new)                | The phone's client: address rules, hello, signing, reconnecting, unanswered operations. Mobile and tests                                                                                       |
 | `src-tauri/src/host.rs`                           | `submit_remote` and `approve_remote`, and a shared inner submit. No change to the worker loop                                                                                                  |
-| `src-tauri/src/lib.rs`                            | `phones_*` commands on desktop, `companion_*` on mobile, gateway start-up, and resume and suspend for the companion                                                                            |
+| `src-tauri/src/lib.rs`                            | `companion_*` commands on mobile, gateway start-up, and resume and suspend for the companion                                                                                                   |
 | `src-tauri/src/export.rs`, `diagnostics.rs`       | Drop `remote` and `decidedBy` from exports. Add the two diagnostic facts                                                                                                                       |
 | `src-tauri/Cargo.toml`                            | `axum` (`default-features = false`, with `http1`, `json`, `tokio`) and `hyper` for desktop, `ring`, `qrcode`, `security-framework` for Apple, `keyring-core` with stores for Windows and Linux |
 | `src-tauri/gen/apple/project.yml`, `Info.plist`   | `NSCameraUsageDescription` and `NSFaceIDUsageDescription`                                                                                                                                      |
@@ -463,11 +466,11 @@ The setup guide holds this as a checklist, with the versions used and the date.
 
 ### Product choices made here
 
-| Choice                                   | Decision                                                                                   | Why, and the alternative                                                                                                                                                                            |
-| ---------------------------------------- | ------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| May a phone approve notes?               | Yes: new files only, Face ID or passcode each time, off until chosen in the pairing dialog | A new file destroys nothing, and the approval shows all of it. Keeping approvals on the laptop is safer still, but leaves a task stuck until the user is back. Dropping task 10 gives that version. |
-| How much history does a phone see?       | All laptop conversations, without the contents of files the model read                     | Watching work started on the laptop is the point of the companion. Showing only the phone's own conversations would protect more if it is lost unlocked. Revocation limits that loss.               |
-| Does the app run with its window closed? | Not in this version. The phone says the app must be open                                   | A menu bar mode changes how the app behaves for everyone and keeps a listener alive unseen. It should be a separate task.                                                                           |
+| Choice                                   | Decision                                                                                     | Why, and the alternative                                                                                                                                                                            |
+| ---------------------------------------- | -------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| May a phone approve notes?               | Yes: new files only, Face ID or passcode each time, off until allowed in a dialog of its own | A new file destroys nothing, and the approval shows all of it. Keeping approvals on the laptop is safer still, but leaves a task stuck until the user is back. Dropping task 10 gives that version. |
+| How much history does a phone see?       | All laptop conversations, without the contents of files the model read                       | Watching work started on the laptop is the point of the companion. Showing only the phone's own conversations would protect more if it is lost unlocked. Revocation limits that loss.               |
+| Does the app run with its window closed? | Not in this version. The phone says the app must be open                                     | A menu bar mode changes how the app behaves for everyone and keeps a listener alive unseen. It should be a separate task.                                                                           |
 
 ## What sync and routing can build on
 
@@ -488,7 +491,7 @@ Two rules carry over: only the owner changes a task, and a task with side effect
 
 ## Tasks
 
-Each is one PR. Tasks 1 to 7 are the thin slice: pair, list tasks, watch one, cancel it. Until task 9 lands, phone access sits behind a developer switch and is off in release builds: the gateway is compiled only into debug and test builds, and a debug build listens only when it is started with `FLARE_DESK_PHONE_ACCESS=1` and phone access is on. The controls that turn it on come with task 6, and the exception for plain HTTP over loopback with the first task that needs it.
+Each is one PR. Tasks 1 to 7 are the thin slice: pair, list tasks, watch one, cancel it. Until task 9 lands, phone access sits behind a developer switch and is off in release builds: the gateway is compiled only into debug and test builds, and a debug build listens only when it is started with `FLARE_DESK_PHONE_ACCESS=1` and phone access is on. The controls that turn it on (Settings → Phones) are under the same switch. The exception for plain HTTP over loopback comes with the first task that needs it.
 
 | #   | Task                       | Depends on | In parallel with |
 | --- | -------------------------- | ---------- | ---------------- |
@@ -538,10 +541,10 @@ Each is one PR. Tasks 1 to 7 are the thin slice: pair, list tasks, watch one, ca
 - [x] Reconnects after a cut and after suspension, and reports each state in the table above.
 - [x] Learning of a revocation deletes the keys and views.
 
-**6. Laptop interface.** Files: `src/PairedPhones.tsx`, `src/host/companion.ts` (laptop calls), `src/App.tsx`, `lib.rs`, `tests/phones.spec.ts`.
+**6. Laptop interface.** Files: `phones.rs`, `src/PairedPhones.tsx`, `src/host/companion.ts` (laptop calls), `src/App.tsx`, `lib.rs`, `tests/phones.spec.ts`.
 
-- [ ] Setup, QR code with countdown, native confirmation, list, rename and remove.
-- [ ] Removing the last phone stops the gateway and shows the command that turns Serve off.
+- [x] Setup, QR code with countdown, native confirmation, list, rename and remove.
+- [x] Removing the last phone stops the gateway and shows the command that turns Serve off.
 
 **7. Phone interface.** Files: `src/Companion.tsx`, `src/host/companion.ts` (phone calls), `src/App.tsx`, the capability and plist files, `tests/companion.spec.ts`. Tasks 6 and 7 share two files; whichever lands second rebases.
 
@@ -569,6 +572,7 @@ Each is one PR. Tasks 1 to 7 are the thin slice: pair, list tasks, watch one, ca
 
 **10. Approve from the phone.** Files: `host.rs`, `keys.rs`, `gateway.rs`, `companion.rs`, `contract.rs`, `export.rs`, `src/Companion.tsx`, `project.yml`, `Info.plist`.
 
+- [ ] The laptop asks whether a phone may approve notes in a native dialog of its own, after pairing, and the default is no.
 - [ ] Approve and deny both record the deciding device, and repeating either is safe.
 - [ ] What the user approves is bound to the text the phone shows. Otherwise a forged view could show one note and carry the real binding of another approval.
 - [ ] Every rule under "Approving from the phone" has a test that breaks only that rule.

@@ -82,6 +82,8 @@ class FakeHost {
       };
     if (command.startsWith("plugin:event|")) return 1;
     if (command === "desk_appearance") return;
+    // Asked when Settings opens; not a user action either.
+    if (command === "phones_status") return null;
     this.calls.push(command);
     if (command === "desk_settings") this.settings = args.settings;
     if (command === "desk_repair_model" && this.repairError)
