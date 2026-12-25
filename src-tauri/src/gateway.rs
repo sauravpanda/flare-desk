@@ -113,6 +113,8 @@ pub struct Limits {
     pub body_time: Duration,
     /// For a message, which is larger and may come over a slow network.
     pub submission_time: Duration,
+    /// A message may arrive for this long before another request can cut it.
+    pub submission_grace: Duration,
     /// Everything but a stream is over by then, however slowly it is read.
     pub request_time: Duration,
     pub per_second: f64,
@@ -131,6 +133,7 @@ impl Default for Limits {
             header_time: Duration::from_secs(5),
             body_time: Duration::from_millis(1500),
             submission_time: Duration::from_secs(10),
+            submission_grace: Duration::from_secs(2),
             request_time: Duration::from_secs(60),
             per_second: 10.0,
             burst: 30.0,
@@ -868,8 +871,10 @@ enum Stage {
 /// answered.
 struct Stranger {
     kind: Kind,
-    /// Whom the limit counts for: a login, or the phone ID that was named.
+    login: String,
+    /// Whom the limit counts for: the login, or the phone ID that was named.
     who: String,
+    since: Instant,
     /// Still sending. Told to stop when another request needs the place.
     sending: Option<Arc<Notify>>,
     connection: Arc<Connection>,
@@ -942,8 +947,13 @@ impl Server {
     }
     /// The connection has sent a request, which may wait for the store while
     /// it is checked. So a flood of them must not take every place.
+    ///
+    /// Whoever only stalls must not keep the others of a paired login out: a
+    /// removed phone can share it with good ones. So the oldest unfinished
+    /// request of that login makes room, and a message only as the last.
     fn asks(&self, connection: &Arc<Connection>, login: &str) -> Result<(), ErrorCode> {
         let paired = self.is_paired(login);
+        let mut strangers = self.strangers.lock().unwrap();
         let mut open = self.open.lock().unwrap();
         let (mut all, mut mine, mut others) = (0, 0, 0);
         for entry in open.iter() {
@@ -951,6 +961,19 @@ impl Server {
                 all += 1;
                 mine += usize::from(l == login);
                 others += usize::from(!paired);
+            }
+        }
+        if paired && mine >= PAIRED_ASKING {
+            let stalled = |message: bool| {
+                strangers.iter().position(|s| {
+                    s.login == login
+                        && (s.kind == Kind::Submission) == message
+                        && self.may_be_cut(s)
+                })
+            };
+            if let Some(stalled) = stalled(false).or_else(|| stalled(true)) {
+                Self::cut(strangers.remove(stalled), &mut open);
+                (all, mine) = (all - 1, mine - 1);
             }
         }
         let full = if paired {
@@ -969,6 +992,22 @@ impl Server {
             paired,
         };
         Ok(())
+    }
+    fn may_be_cut(&self, stranger: &Stranger) -> bool {
+        let grace = self.options.limits.submission_grace;
+        stranger.sending.is_some()
+            && (stranger.kind != Kind::Submission || stranger.since.elapsed() >= grace)
+    }
+    /// Ends an unfinished request. Its place is free at once, not when the
+    /// connection has closed.
+    fn cut(stalled: Stranger, open: &mut [Open]) {
+        if let Some(stop) = stalled.sending {
+            stop.notify_one();
+        }
+        let mut entries = open.iter_mut();
+        if let Some(entry) = entries.find(|o| Arc::ptr_eq(&o.connection, &stalled.connection)) {
+            entry.stage = Stage::Silent;
+        }
     }
     fn is_paired(&self, login: &str) -> bool {
         self.paired_logins.lock().unwrap().contains(login)
@@ -995,6 +1034,7 @@ impl Server {
     fn place(
         &self,
         kind: Kind,
+        login: &str,
         who: &str,
         connection: &Arc<Connection>,
     ) -> Result<Place<'_>, ErrorCode> {
@@ -1015,25 +1055,18 @@ impl Server {
             None
         };
         if let Some(only_mine) = full {
-            let stalled = strangers.iter().position(|s| {
-                s.sending.is_some() && s.kind == kind && (!only_mine || s.who == who)
-            });
+            let stalled = strangers
+                .iter()
+                .position(|s| self.may_be_cut(s) && s.kind == kind && (!only_mine || s.who == who));
             let stalled = stalled.ok_or(ErrorCode::TooManyRequests)?;
-            let stalled = strangers.remove(stalled);
-            if let Some(stop) = stalled.sending {
-                stop.notify_one();
-            }
-            // Its place is free at once, not when the connection has closed.
-            let mut open = self.open.lock().unwrap();
-            let mut entries = open.iter_mut();
-            if let Some(entry) = entries.find(|o| Arc::ptr_eq(&o.connection, &stalled.connection)) {
-                entry.stage = Stage::Silent;
-            }
+            Self::cut(strangers.remove(stalled), &mut self.open.lock().unwrap());
         }
         let (id, stop) = (NEXT.fetch_add(1, Ordering::SeqCst), Arc::new(Notify::new()));
         strangers.push(Stranger {
             kind,
+            login: login.into(),
             who: who.into(),
+            since: Instant::now(),
             sending: Some(stop.clone()),
             connection: connection.clone(),
             id,
@@ -1222,7 +1255,7 @@ impl Server {
         // the whole body too.
         let (body, place) = if route == Route::Submit {
             let (body, place) = self
-                .submission(&authorization.device, body, connection)
+                .submission(&authorization.device, &login, body, connection)
                 .await?;
             (body, Some(place))
         } else {
@@ -1261,20 +1294,23 @@ impl Server {
         self.verified(connection, &device)?;
         self.act(route, device, body, until, connection).await
     }
-    /// Receives a message for a phone ID that is known. Whether that phone sent
-    /// it is checked afterwards.
+    /// Receives a message for a phone that is paired and has this login. Whether
+    /// that phone sent it is checked afterwards, so until then every refusal is
+    /// the same and says nothing about the phone.
     async fn submission(
         self: &Arc<Self>,
         device: &str,
+        login: &str,
         body: Body,
         connection: &Arc<Connection>,
     ) -> Result<(Vec<u8>, Place<'_>), ErrorCode> {
         let (server, id) = (self.clone(), device.to_string());
         let known = blocking(move || server.host.store.lock().unwrap().device_record(&id));
         let known = known.await.map_err(unavailable)?.map_err(unavailable)?;
+        let known = known.filter(|d| d.revoked_at.is_none() && d.login == login);
         known.ok_or(ErrorCode::Unauthorized)?;
         let time = self.options.limits.submission_time;
-        let place = self.place(Kind::Submission, device, connection)?;
+        let place = self.place(Kind::Submission, login, device, connection)?;
         let body = self.receive(&place, body, MAX_SUBMISSION, time).await?;
         Ok((body, place))
     }
@@ -1317,7 +1353,7 @@ impl Server {
             _ => Kind::OtherGreeting,
         };
 
-        let place = self.place(kind, &login, connection)?;
+        let place = self.place(kind, &login, &login, connection)?;
         let time = self.options.limits.body_time;
         let body = self.receive(&place, body, MAX_BODY, time).await?;
         let server = self.clone();

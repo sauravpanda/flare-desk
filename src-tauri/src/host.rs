@@ -145,17 +145,18 @@ impl Host {
         let mut cancel = self.cancel.lock().unwrap();
         let mut store = self.store.lock().unwrap();
         allowed(&store)?;
-        let snapshot = store.snapshot().map_err(unavailable)?;
         let origin = RemoteOrigin {
             device: device.into(),
             request_hash: request.hash(),
         };
         let key = operation_key(&request.operation_id);
-        if let Some(existing) = snapshot.tasks.iter().find(|t| t.idempotency_key == key) {
+        // A phone may send many of these, so the whole history is never read,
+        // and nothing of it before the answers that need only a look.
+        if let Some(existing) = store.task_by_key(&key).map_err(unavailable)? {
             // Whichever phone it is now: the one that asked may have paired again.
             let asked = existing.remote.as_ref().map(|r| &r.request_hash);
             return if asked == Some(&origin.request_hash) {
-                Ok(existing.clone())
+                Ok(existing)
             } else {
                 Err(ErrorCode::OperationMismatch)
             };
@@ -167,6 +168,12 @@ impl Host {
         if store.is_deleted(&id).map_err(unavailable)? {
             return Err(ErrorCode::Deleted);
         }
+        self.healthy().map_err(unavailable)?;
+        if cancel.is_some() || store.has_active().map_err(unavailable)? {
+            return Err(ErrorCode::Busy);
+        }
+        // Enough for `start`: no task of another conversation is active.
+        let snapshot = store.snapshot_of(&id).map_err(unavailable)?;
         let stored = snapshot.conversations.iter().find(|c| c.id == id);
         let mut conversation = match (stored, &request.conversation_id) {
             (Some(stored), Some(_)) => stored.clone(),
@@ -1084,9 +1091,8 @@ impl Host {
                     Ok(approval) => Approval {
                         without_reading,
                         read_files: files_read(c),
-                        unrequested: !question(c).is_some_and(|i| {
-                            asks_for_note(&c.messages[i].content, &approval.target)
-                        }),
+                        unrequested: !typed_question(c)
+                            .is_some_and(|said| asks_for_note(said, &approval.target)),
                         ..approval
                     },
                     Err(message) => {
@@ -1380,6 +1386,13 @@ fn question(c: &Conversation) -> Option<usize> {
         .iter()
         .rposition(|m| m.role == "user" && !m.is_host_note())
 }
+/// The user's latest message, if it was typed on this device. What a phone sent
+/// is not the user's own word for writing a file here, also not after an
+/// import, when it is no longer known which phone it was.
+fn typed_question(c: &Conversation) -> Option<&str> {
+    let asked = &c.messages[question(c)?];
+    asked.phone.is_none().then_some(&asked.content)
+}
 /// Whether a note's whole content is one continuous piece of what the user
 /// typed in their latest message, whitespace and the content's trailing
 /// punctuation aside. An attached page, a tool result, a host note and
@@ -1393,10 +1406,10 @@ fn is_dictated(content: &str, c: &Conversation) -> bool {
     const OPENERS: [char; 8] = ['"', '\'', '\u{201c}', '\u{2018}', '(', '[', '`', '*'];
     const CLOSERS: [char; 8] = ['"', '\'', '\u{201d}', '\u{2019}', ')', ']', '`', '*'];
     let plain = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let Some(asked) = question(c) else {
+    let Some(said) = typed_question(c) else {
         return false;
     };
-    let said = plain(&c.messages[asked].content);
+    let said = plain(said);
     let content = plain(content);
     let content = content.trim_end_matches(|c: char| ENDS.contains(&c) || c == '\u{2026}');
     if content.split(' ').count() < MIN_WORDS

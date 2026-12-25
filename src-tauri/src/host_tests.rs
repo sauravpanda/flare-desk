@@ -3206,3 +3206,22 @@ async fn a_phones_message_keeps_its_limits_after_an_import() {
         assert!(retried.limited && retried.grant_id.is_none());
     }
 }
+/// The words that let a note through unread, or call it requested, have to be
+/// typed here. Not even an import turns a phone's words into the user's.
+#[test]
+fn a_phones_words_never_count_as_typed_here() {
+    let words = "Write a note that says: water the garden on Friday";
+    for (phone, typed) in [(None, true), (Some("phone-1"), false), (Some(""), false)] {
+        let mut c = input().conversation;
+        c.messages = vec![Message {
+            phone: phone.map(Into::into),
+            ..Message::new("user", words.into())
+        }];
+        assert_eq!(
+            is_dictated("water the garden on Friday", &c),
+            typed,
+            "{phone:?}"
+        );
+        assert_eq!(typed_question(&c).is_some(), typed, "{phone:?}");
+    }
+}

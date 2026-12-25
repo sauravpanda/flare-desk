@@ -2560,6 +2560,7 @@ async fn only_a_signed_message_of_the_right_size_counts() {
 async fn messages_that_never_finish_do_not_keep_the_phones_out() {
     let limits = Limits {
         submission_time: Duration::from_secs(60),
+        submission_grace: Duration::ZERO,
         ..Limits::default()
     };
     let laptop = Laptop::with(limits).await;
@@ -2604,4 +2605,125 @@ async fn messages_that_never_finish_do_not_keep_the_phones_out() {
     let request = submission("Hello", None);
     let started: RemoteTask = laptop.submits(&phone, &request).await.read();
     assert_eq!(laptop.tasks()[0].id, started.summary.id);
+}
+/// Requests that announce a body and never send it.
+struct Stalled {
+    port: u16,
+    held: Vec<TcpStream>,
+}
+impl Stalled {
+    async fn add(&mut self, head: Vec<u8>) {
+        let mut stream = TcpStream::connect(("127.0.0.1", self.port)).await.unwrap();
+        stream.write_all(&head).await.unwrap();
+        self.held.push(stream);
+    }
+}
+fn unfinished(laptop: &Laptop, phone: &Phone) -> Vec<u8> {
+    let call = laptop.submitting(phone, &submission("Hello", None));
+    let (_, header) = call.headers.last().unwrap();
+    let extra = format!("Authorization: {header}\r\nContent-Length: 500\r\n");
+    head("/v1/tasks", &extra)
+}
+/// A removed phone keeps its Tailscale login, which good phones may share.
+#[tokio::test]
+async fn a_login_that_only_stalls_leaves_room_for_its_good_phones() {
+    let limits = Limits {
+        submission_time: Duration::from_secs(60),
+        submission_grace: Duration::from_secs(60),
+        body_time: Duration::from_secs(60),
+        ..Limits::default()
+    };
+    let laptop = Laptop::with(limits).await;
+    let (phone, other, gone) = (laptop.phone(), laptop.phone(), laptop.phone());
+    laptop.store().revoke_device(&gone.id, 5).unwrap();
+    // The removed phone's own ID holds nothing, and it isn't told why before
+    // it has signed. Neither does the ID of a phone with another login.
+    let reply = raw(laptop.port, &unfinished(&laptop, &gone)).await;
+    assert!(reply.starts_with("HTTP/1.1 401"), "{reply}");
+    let elsewhere = String::from_utf8(unfinished(&laptop, &other)).unwrap();
+    let elsewhere = elsewhere.replace(LOGIN_NAME, "sam@example.com");
+    let reply = raw(laptop.port, elsewhere.as_bytes()).await;
+    assert!(reply.starts_with("HTTP/1.1 401"), "{reply}");
+
+    let server = laptop.server();
+    let count = |kind: Kind| {
+        let strangers = server.strangers.lock().unwrap();
+        strangers.iter().filter(|s| s.kind == kind).count()
+    };
+    let mut stalled = Stalled {
+        port: laptop.port,
+        held: Vec::new(),
+    };
+    for _ in 0..SUBMISSIONS {
+        stalled.add(unfinished(&laptop, &other)).await;
+    }
+    for _ in 0..PAIRED_PER_LOGIN {
+        stalled
+            .add(head("/v1/hello", "Content-Length: 50\r\n"))
+            .await;
+    }
+    eventually("the login's places are taken", || {
+        (count(Kind::Submission), count(Kind::PairedGreeting)) == (SUBMISSIONS, PAIRED_PER_LOGIN)
+    })
+    .await;
+    laptop.hello().await.read::<Hello>();
+    let list = laptop.ask(&phone, "GET", "/v1/tasks").await;
+    list.read::<RemoteTasks>();
+    let request = submission("Hello", None);
+    laptop.submits(&phone, &request).await.read::<RemoteTask>();
+    // Greetings made room, and no message that had only begun.
+    assert_eq!(count(Kind::Submission), SUBMISSIONS);
+    let third = laptop.submits(&other, &submission("Hello", None)).await;
+    assert_eq!(third.error(), ErrorCode::TooManyRequests);
+}
+/// It ran, so "not found", which means that it never arrived, would be wrong.
+#[tokio::test]
+async fn a_message_to_a_conversation_that_was_deleted_since_did_arrive() {
+    let laptop = Laptop::on().await;
+    let phone = laptop.phone();
+    let first = laptop.submit("numbers");
+    laptop.stop(&first.id).await;
+    let seen = format!("/v1/tasks/{}", first.id);
+    let shown: RemoteTask = laptop.ask(&phone, "GET", &seen).await.read();
+    let request = submission("And letters?", Some(&shown));
+    let started: RemoteTask = laptop.submits(&phone, &request).await.read();
+    laptop.stop(&started.summary.id).await;
+    let conversation = &started.summary.conversation_id;
+    laptop.store().delete(conversation).unwrap();
+    let arrived = format!("/v1/operations/{}", request.operation_id);
+    let arrived = laptop.ask(&phone, "GET", &arrived).await;
+    assert_eq!(arrived.error(), ErrorCode::Deleted);
+    let again = laptop.submits(&phone, &request).await;
+    assert_eq!(again.error(), ErrorCode::Deleted);
+    let never = laptop
+        .ask(&phone, "GET", &format!("/v1/operations/{}", id()))
+        .await;
+    assert_eq!(never.error(), ErrorCode::NotFound);
+}
+/// A phone may send ten messages a second, however long the history is.
+#[test]
+fn a_message_is_looked_up_without_reading_every_task() {
+    let path = std::env::temp_dir().join(format!("desk-plan-{}.sqlite", id()));
+    let store = Store::open(&path).unwrap();
+    for (query, index) in [
+        (
+            "json_extract(data,'$.conversationId')=?1",
+            "tasks_by_conversation",
+        ),
+        (
+            "json_extract(data,'$.state') IN (?1,'running')",
+            "tasks_by_state",
+        ),
+        ("idempotency_key=?1", "sqlite_autoindex_tasks"),
+    ] {
+        let sql = format!("EXPLAIN QUERY PLAN SELECT data FROM tasks WHERE {query}");
+        let mut plan = store.db.prepare(&sql).unwrap();
+        let plan: String = plan.query_row(["x"], |r| r.get(3)).unwrap();
+        assert!(plan.starts_with("SEARCH") && plan.contains(index), "{plan}");
+    }
+    drop(store);
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+    }
+    let _ = std::fs::remove_file(path.with_extension("host-lock"));
 }

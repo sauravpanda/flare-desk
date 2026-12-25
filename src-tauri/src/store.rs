@@ -1,4 +1,5 @@
 use crate::contract::*;
+use crate::remote::{conversation_of, REMOTE_KEY};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
 use std::path::Path;
@@ -70,6 +71,8 @@ impl Store {
             CREATE TABLE IF NOT EXISTS approvals(id TEXT PRIMARY KEY, task_id TEXT NOT NULL, state TEXT NOT NULL, data TEXT NOT NULL DEFAULT '{{}}');
             CREATE TABLE IF NOT EXISTS events(id TEXT PRIMARY KEY, task_id TEXT NOT NULL, sequence INTEGER NOT NULL, data TEXT NOT NULL, UNIQUE(task_id,sequence));
             CREATE TABLE IF NOT EXISTS tombstones(id TEXT PRIMARY KEY, deleted_at INTEGER NOT NULL);
+            CREATE INDEX IF NOT EXISTS tasks_by_conversation ON tasks(json_extract(data,'$.conversationId'));
+            CREATE INDEX IF NOT EXISTS tasks_by_state ON tasks(json_extract(data,'$.state'));
             CREATE TABLE IF NOT EXISTS grants(id TEXT PRIMARY KEY, data TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS devices(id TEXT PRIMARY KEY, data TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS laptops(id TEXT PRIMARY KEY, data TEXT NOT NULL);
@@ -169,6 +172,57 @@ impl Store {
             })
             .map_err(err)?;
         serde_json::from_str(&raw).map_err(err)
+    }
+    /// Whether any task here is still at work.
+    pub fn has_active(&self) -> Result<bool, String> {
+        let sql = "SELECT EXISTS(SELECT 1 FROM tasks
+             WHERE json_extract(data,'$.state') IN ('queued','running','cancelling'))";
+        self.db.query_row(sql, [], |r| r.get(0)).map_err(err)
+    }
+    pub fn task_by_key(&self, key: &str) -> Result<Option<Task>, String> {
+        let sql = "SELECT data FROM tasks WHERE idempotency_key=?1";
+        let raw: Option<String> = self
+            .db
+            .query_row(sql, [key], |r| r.get(0))
+            .optional()
+            .map_err(err)?;
+        raw.map(|raw| serde_json::from_str(&raw).map_err(err))
+            .transpose()
+    }
+    /// A snapshot of one conversation, if it exists, with its tasks and the
+    /// settings. Unlike the whole one, it doesn't grow with the history.
+    pub fn snapshot_of(&self, conversation: &str) -> Result<Snapshot, String> {
+        let rows = |sql| -> Result<Vec<String>, String> {
+            let mut stmt = self.db.prepare(sql).map_err(err)?;
+            let rows = stmt.query_map([conversation], |r| r.get(0)).map_err(err)?;
+            rows.collect::<Result<_, _>>().map_err(err)
+        };
+        let conversations = rows("SELECT data FROM conversations WHERE id=?1")?;
+        let tasks = rows(
+            "SELECT data FROM tasks WHERE json_extract(data,'$.conversationId')=?1 ORDER BY rowid",
+        )?;
+        let settings: String = self
+            .db
+            .query_row("SELECT value FROM meta WHERE key='settings'", [], |r| {
+                r.get(0)
+            })
+            .map_err(err)?;
+        Ok(Snapshot {
+            version: VERSION,
+            device_id: self.device.clone(),
+            conversations: conversations
+                .iter()
+                .map(|s| serde_json::from_str(s).map_err(err))
+                .collect::<Result<_, _>>()?,
+            tasks: tasks
+                .iter()
+                .map(|s| serde_json::from_str(s).map_err(err))
+                .collect::<Result<_, _>>()?,
+            settings: serde_json::from_str(&settings).map_err(err)?,
+            grants: Vec::new(),
+            approvals: Vec::new(),
+            phones: Default::default(),
+        })
     }
     pub fn is_deleted(&self, conversation: &str) -> Result<bool, String> {
         let sql = "SELECT EXISTS(SELECT 1 FROM tombstones WHERE id=?1)";
@@ -441,6 +495,22 @@ impl Store {
             return Err("Stop this task before deleting its conversation.".into());
         }
         let tx = self.db.transaction().map_err(err)?;
+        // A phone may still ask what became of a message to this conversation.
+        // It did run, so the answer has to be "deleted" and not "unknown".
+        let keys: Vec<String> = {
+            let sql = "SELECT idempotency_key FROM tasks
+                 WHERE json_extract(data,'$.conversationId')=?1";
+            let mut stmt = tx.prepare(sql).map_err(err)?;
+            let rows = stmt.query_map([id], |r| r.get(0)).map_err(err)?;
+            rows.collect::<Result<_, _>>().map_err(err)?
+        };
+        for key in keys.iter().filter(|key| key.starts_with(REMOTE_KEY)) {
+            tx.execute(
+                "INSERT OR REPLACE INTO tombstones VALUES(?1,?2)",
+                params![conversation_of(key), now()],
+            )
+            .map_err(err)?;
+        }
         for table in ["events", "steps", "approvals"] {
             tx.execute(&format!("DELETE FROM {table} WHERE task_id IN (SELECT id FROM tasks WHERE json_extract(data,'$.conversationId')=?1)"), [id]).map_err(err)?;
         }

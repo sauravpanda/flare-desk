@@ -580,7 +580,6 @@ test.describe("sharing a folder", () => {
   test("says that retrying a phone's message doesn't use the folder", async ({
     page,
   }) => {
-    const host = new FakeHost();
     const asked = (id: string, phone?: string) => ({
       id,
       role: "user",
@@ -612,6 +611,42 @@ test.describe("sharing a folder", () => {
       // Imported: a phone wrote it, but which is not known here.
       `Sent from a phone. ${rule}`,
     ]);
+    // Only what was typed here is the user's.
+    await expect(page.locator(".message.user .message-name")).toHaveText([
+      "Alex's iPhone",
+      "A phone",
+      "You",
+    ]);
+  });
+  test("a phone's message doesn't take the folder from the next question", async ({
+    page,
+  }) => {
+    host.answersPlainly = true;
+    await host.attach(page);
+    await shareFolder(page);
+    await ask(page, "What opens?");
+    await expect(page.getByText(answer).first()).toBeVisible();
+    // A phone goes on in this conversation, and that is retried here.
+    const [conversation] = host.snapshot.conversations;
+    const last = host.snapshot.tasks.at(-1);
+    for (const origin of [
+      { remote: { device: "phone-1", requestHash: "x" }, limited: true },
+      { limited: true },
+    ])
+      host.snapshot.tasks.push({
+        ...last,
+        ...origin,
+        id: `phone-${host.snapshot.tasks.length}`,
+        grantId: null,
+      });
+    // A reload forgets what was picked, so only the tasks can say.
+    await page.reload();
+    await page
+      .getByRole("button", { name: conversation.title, exact: true })
+      .click();
+    await ask(page, "And when?");
+    await expect.poll(() => host.sent("desk_submit").length).toBe(2);
+    expect(host.sent("desk_submit")[1].input.grantId).toBe(last.grantId);
   });
   test("still shows the folder as shared when stopping fails", async ({
     page,

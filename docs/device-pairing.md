@@ -169,7 +169,9 @@ In this order, so that the cheap checks run first:
 6. The time is within 60 seconds of the gateway's clock and not before this run of the gateway, and the nonce is new.
 7. The device has the capability this endpoint needs.
 
-Only submitting takes a signed body, and any other signed request that has one is refused without reading it. The signature covers the body, so it can be checked only once all of it is there. Anyone may know a phone's ID, so at most two bodies are read at once for one ID, only for an ID that is paired, and a third cuts off the one that has been arriving the longest.
+Only submitting takes a signed body, and any other signed request that has one is refused without reading it. The signature covers the body, so it can be checked only once all of it is there. Anyone may know a phone's ID, so a body is read only if the ID belongs to a phone that is paired now and has the request's Tailscale login. Anyone else gets `unauthorized`, which doesn't say whether the phone was removed. At most two bodies are read at once for one ID. A third cuts off the one that has been arriving the longest, but none before it has had two seconds.
+
+A removed phone can share its Tailscale login with good ones. When the requests of one paired login use up its places, a new one cuts off that login's oldest unfinished request: a greeting first, and a message only if there is no greeting and it has had its two seconds.
 
 The signature is checked without holding the store, which the laptop's window needs too. So each read or change asks again, under the same lock, whether phone access is on and the phone may still do this. A nonce is used up even when the rate limit then refuses the request, so a copy can't succeed after the phone was told that it failed.
 
@@ -260,6 +262,8 @@ Who wrote the question decides, not the conversation. A question typed on the la
 
 **Retry** on the laptop runs the same words again, so it keeps the phone's limits. Otherwise a phone could ask for a file, stop the task and wait for one ordinary click, which would also bring the folder that is shared at that moment. The host records the phone on the message (`Message.phone`) and on the task that it is `limited`. A new task is limited if a phone wrote its question or if it retries a limited task, and then the host drops the folder that the page sent. The page isn't believed about who wrote a message. A retry isn't the phone's operation: it has no `remote`, and the operation still leads to the first task. The laptop says under such a message who sent it and that retrying it doesn't use the user's files.
 
+The laptop shows the phone's name in place of "You" on what it sent. A phone's text stays in the conversation, so it can still try to steer the answer to a later question that is typed on the laptop, which gets everything. The label is there so that the user can see whose words those are. The host never counts them as the user's own when it decides whether a note was dictated or asked for.
+
 An export forgets which phone wrote a message but keeps that one did, so the limits also hold where the history is restored.
 
 This doesn't hide what an earlier answer already said. If an answer quotes a file, a page or the system prompt, every phone with `view` can read that, and the model gets it too. Asking on the laptop after a phone's message can add such an answer.
@@ -277,6 +281,8 @@ Task 11 decides whether the `folders` capability lifts this for the files of the
 The phone's own ID isn't part of the key. A phone that pairs again gets a new ID, and must still find what it sent before, or sending it again would start a second task. The laptop doesn't know that it is the same phone, since its key is new too, and doesn't have to. Asking about an operation takes the `view` and `submit` rights, and every phone with `view` can already read every task, whoever asked for it. An operation's ID is random and no answer contains it, so another phone has none to ask about. If two phones did send the same ID, the second would get the task it can already read if the contents are the same, and `409 operation-mismatch` if they aren't. If tasks are ever hidden from some phones, this lookup must hide them too.
 
 A message's time is checked again under the lock that its task is stored under. The same lock is held to answer `GET /v1/operations/{id}`, so once a message is over 60 seconds old by the gateway's clock, that answer is final. If something fails after the task was stored, the laptop answers `503 unavailable`. Every other error means that this request stored nothing, though after `replayed` its copy may have.
+
+Deleting a conversation on the laptop also records the deletion for every message a phone sent to it, in the same transaction. So asking about such a message answers `410 deleted`, and not `404`, which would mean that it never arrived.
 
 A new conversation's ID is made from the operation's key. So if the user deletes the conversation before the phone learns that its message arrived, sending it again meets the record of that deletion and gets `410 deleted`, not a second task.
 
@@ -615,6 +621,7 @@ Each is one PR. Tasks 1 to 7 are the thin slice: pair, list tasks, watch one, ca
 **12. Release gate.** Files: `docs/phone-companion-setup.md`, `docs/quality-gates.md`, `docs/task-foundations.md`, `README.md`, `diagnostics.rs`, `lib.rs` (removes the developer switch).
 
 - [ ] The real-device checklist is complete and dated.
+- [ ] Slow uploads through the real Tailscale Serve are checked: whether Serve passes a message on as it arrives or holds it until it is complete, and that the 10-second limit and cutting off stalled requests still work.
 - [ ] The pairing dialog is checked by hand: a real press of Return on macOS refuses, and on Windows and Linux only "Allow" allows. Esc, the close button and Return refuse there.
 - [ ] A separate security review of tasks 2 to 11 has no open serious finding.
 - [ ] Local-only use and the extension behave as before.
