@@ -117,7 +117,7 @@ Rules:
 - There is one pairing at a time, held in memory. Quitting, closing the screen, or five wrong proofs ends it. A proof counts only if it names the pairing's ID, which is in the QR code, so a stranger can't end a pairing by guessing.
 - The phone chooses its own ID and may repeat step 4 if the reply is lost. It gets the same reply, and the laptop asks once.
 - Once a phone has used the code, the user has two minutes to answer. Both times are measured so that setting the laptop's clock can't extend them.
-- If the last paired phone is removed while another is being paired, phone access stays on for that pairing and turns off if it ends without a phone.
+- If the last paired phone is removed while another is being paired, phone access stays on for that pairing and turns off if it ends without a phone. If the app ends during that pairing, phone access turns off at the next start.
 - The device row is written only after the laptop confirms.
 - Scanning uses Tauri's barcode scanner plugin, which needs `NSCameraUsageDescription`. Desk does not register a link scheme for pairing: iOS lets another app claim the same custom scheme, and the link would carry the secret.
 - A phone can pair with several laptops in the data model. The first interface shows one.
@@ -125,7 +125,7 @@ Rules:
 ### Rotation
 
 - **Phone key.** "Renew this phone's key" creates a second key and sends its public half, signed by both keys. The laptop swaps them in one transaction. The phone keeps both until it gets an answer, so a lost reply can't lock it out.
-- **Laptop key.** "Reset phone access" makes a new host key and revokes every phone. Each has to pair again. This is for a laptop that may have been copied.
+- **Laptop key.** "Reset phone access" makes a new host key and revokes every phone. Each has to pair again. This is for a laptop that may have been copied, and for one whose data was restored from a backup: the restored database again lists phones that were removed since the backup. The guide for users should say so.
 - **Address.** The user can edit the address on the phone when the laptop or tailnet is renamed. The phone accepts it only if the machine there proves it holds the pinned host key, so changing the address needs no new pairing.
 
 - **Approval key.** The laptop accepts the first one from a phone that was given `approve`. Replacing it needs a confirmation on the laptop, so a stolen device key can't add its own approver.
@@ -186,7 +186,7 @@ flare-desk-request-v1
 
 The laptop's greeting is signed the same way, over its own first line (`flare-desk-hello-v1`), the phone's nonce, the address, the host ID, the time, the app version and the lowest and highest protocol version, so neither signature can pass for the other and nothing in the greeting can be altered on the way. The host ID stops a request for one laptop working on another. Nonces are kept in memory for as long as their request's time is acceptable. The nonce is recorded only after the signature passes, so strangers can't fill the table. A replay is recognized by its nonce, never by comparing signatures: anyone can turn an ECDSA signature into a second valid one for the same text.
 
-**The gateway's clock.** The time in these requests is the gateway's own, which the phone learns from the signed greeting. It starts from the laptop's clock and then only moves forward, so setting the laptop's clock can't lock phones out or make an old request good again. The store holds a time up to ten minutes ahead that no run has reached, and the next run starts there or later. So it can differ from the time of day, and can fall behind while the laptop sleeps. The phone uses it only for signing, and asks for a new greeting when it gets `clock-skew`.
+**The gateway's clock.** The time in these requests is the gateway's own, which the phone learns from the signed greeting. It starts from the laptop's clock and then only moves forward, so setting the laptop's clock can't lock phones out or make an old request good again. The store holds a time up to ten minutes ahead that no run has reached, and the next run starts there or later. So it can differ from the time of day. It counts the time the laptop sleeps, because the phone's clock does too. The phone uses it only for signing, and asks for a new greeting when it gets `clock-skew`. A signed request that was refused as from the future is remembered, so it can't be used when its time comes. If time can't be reserved, the phone gets `unavailable`, because a new greeting wouldn't help.
 
 ### Endpoints, version 1
 
@@ -485,7 +485,7 @@ Each is one PR. Tasks 1 to 7 are the thin slice: pair, list tasks, watch one, ca
 - [ ] Run on a real tailnet, with versions and date recorded.
 - [ ] Events arrive one by one for ten minutes on a phone, or the fallback is chosen.
 - [ ] Identity headers behave as documented, including a forged one.
-- [ ] The guide covers turning Serve on and off, and the public log of machine names.
+- [x] The guide covers turning Serve on and off, and the public log of machine names.
 
 **2. Remote types and signing.** Files: `remote.rs`, `remote_tests.rs`, `lib.rs` (module line), `Cargo.toml`.
 
@@ -535,6 +535,7 @@ Each is one PR. Tasks 1 to 7 are the thin slice: pair, list tasks, watch one, ca
 
 - [ ] Checked on a real iPhone: Secure Enclave key, refused while locked, gone after a restore to another phone.
 - [ ] A lost reply during rotation leaves the phone working.
+- [ ] A request checked with the old key does nothing once the key is replaced: the key that verified it is passed to `still`, which compares it under the store lock.
 - [ ] Release builds for devices can't use the software key.
 
 **10. Approve from the phone.** Files: `host.rs`, `keys.rs`, `gateway.rs`, `companion.rs`, `contract.rs`, `export.rs`, `src/Companion.tsx`, `project.yml`, `Info.plist`.
