@@ -10,7 +10,7 @@
 //!
 //! Nothing here writes a log.
 use crate::{
-    contract::{id, Status},
+    contract::{id, Approval, Conversation, Grant, Task},
     devices::{valid_key, valid_name, Capability, Device, Gateway, MAX_DEVICES},
     host::Host,
     keys::{Consent, KeyError, KeyId, KeyRole, KeyStore},
@@ -22,7 +22,7 @@ use crate::{
     store::{err, Store},
 };
 use axum::{
-    body::Body,
+    body::{Body, HttpBody},
     http::{header, request::Parts, HeaderName, HeaderValue, Method, StatusCode, Uri},
     response::{
         sse::{Event, KeepAlive, Sse},
@@ -36,30 +36,36 @@ use std::{
     collections::HashMap,
     convert::Infallible,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex,
     },
     time::{Duration, Instant},
 };
 use tokio::{
     net::{TcpListener, TcpStream},
-    sync::{mpsc, watch, Notify, OwnedSemaphorePermit, Semaphore},
+    sync::{mpsc, watch, Notify},
     task::JoinHandle,
 };
 
 /// A signed request is good for this long on either side of its time.
 const WINDOW_MS: u64 = 60_000;
-/// Nonces are kept for twice that, in case the laptop's clock is set back.
-const NONCE_MS: u64 = 2 * WINDOW_MS;
+/// How far ahead the gateway reserves time in the store. See `Clock`.
+const RESERVE_MS: u64 = 10 * 60_000;
 /// Nonces remembered for one phone. Its request rate stays far below this.
 const MAX_NONCES: usize = 4096;
 const PAIRING_MS: u64 = 5 * 60_000;
 /// How long the user has to answer once a phone has used the code.
 const CONFIRM_MS: u64 = 2 * 60_000;
 const MAX_WRONG_PROOFS: u8 = 5;
-const MAX_BODY: usize = 64 * 1024;
-/// A greeting or a pairing request, the two bodies a stranger may send.
-const MAX_STRANGER_BODY: usize = 4 * 1024;
+/// A greeting or a pairing request, the only bodies any endpoint reads.
+const MAX_BODY: usize = 4 * 1024;
+/// Greetings being read or answered: for logins of paired phones, and for all
+/// others. The two don't share, so strangers can't use up what phones need.
+const PAIRED_GREETINGS: usize = 4;
+const OTHER_GREETINGS: usize = 4;
+const CLAIMS: usize = 4;
+/// The most of each kind for one login.
+const PER_LOGIN: usize = 2;
 const MAX_HEADERS: usize = 16 * 1024;
 const MAX_STREAMS: usize = 2;
 const PAGE: usize = 50;
@@ -71,8 +77,11 @@ const LOGIN: HeaderName = HeaderName::from_static("tailscale-user-login");
 #[derive(Clone, Debug)]
 pub struct Limits {
     pub connections: usize,
-    /// Requests being read or answered for someone without a paired key.
-    pub strangers: usize,
+    /// Connections that haven't carried a valid signature: idle ones, those
+    /// still sending, and all strangers.
+    pub unverified: usize,
+    /// Connections one phone may have, streams included.
+    pub per_phone: usize,
     pub header_time: Duration,
     pub body_time: Duration,
     /// Everything but a stream is over by then, however slowly it is read.
@@ -88,9 +97,10 @@ impl Default for Limits {
     fn default() -> Self {
         Self {
             connections: 32,
-            strangers: 8,
+            unverified: 16,
+            per_phone: 6,
             header_time: Duration::from_secs(5),
-            body_time: Duration::from_secs(10),
+            body_time: Duration::from_millis(1500),
             request_time: Duration::from_secs(60),
             per_second: 10.0,
             burst: 30.0,
@@ -103,15 +113,51 @@ impl Default for Limits {
 #[derive(Clone)]
 pub struct Options {
     pub limits: Limits,
-    /// The laptop's time in milliseconds.
-    pub clock: Arc<dyn Fn() -> u64 + Send + Sync>,
+    /// The laptop's date and time in milliseconds. The user or the system can
+    /// set it, so it is only written down and never decides anything alone.
+    pub wall: Arc<dyn Fn() -> u64 + Send + Sync>,
+    /// Milliseconds that only ever go forward.
+    pub steady: Arc<dyn Fn() -> u64 + Send + Sync>,
 }
 impl Default for Options {
     fn default() -> Self {
+        let began = Instant::now();
         Self {
             limits: Limits::default(),
-            clock: Arc::new(crate::contract::now),
+            wall: Arc::new(crate::contract::now),
+            steady: Arc::new(move || began.elapsed().as_millis() as u64),
         }
+    }
+}
+/// The time that requests are signed with. It starts from the laptop's clock,
+/// then goes its own steady way: setting the laptop's clock neither locks a
+/// phone out nor makes an old request good again. Phones learn it from the
+/// greeting, so it doesn't have to be right.
+///
+/// It never repeats across runs either. The store holds a time that no run has
+/// reached yet (`Gateway::reserved`), and the next run starts there or later.
+struct Clock {
+    steady: Arc<dyn Fn() -> u64 + Send + Sync>,
+    began: u64,
+    started: u64,
+    /// Requests from after this time wait until more is reserved.
+    reserved: AtomicU64,
+}
+impl Clock {
+    fn new(options: &Options, reserved: u64) -> Self {
+        let started = (options.wall)().max(reserved);
+        Self {
+            steady: options.steady.clone(),
+            began: (options.steady)(),
+            started,
+            reserved: AtomicU64::new(started + RESERVE_MS),
+        }
+    }
+    fn now(&self) -> u64 {
+        self.started + (self.steady)().saturating_sub(self.began)
+    }
+    fn reserved(&self) -> u64 {
+        self.reserved.load(Ordering::SeqCst)
     }
 }
 
@@ -192,10 +238,13 @@ impl PhoneAccess {
             }
         })?;
         let host = self.host.clone();
-        let host_id = blocking(move || {
+        let options = self.options.clone();
+        let (host_id, changes, clock) = blocking(move || {
             let mut store = host.store.lock().unwrap();
+            let clock = Clock::new(&options, store.gateway()?.reserved);
+            gateway.reserved = clock.reserved();
             store.save_gateway(&gateway)?;
-            Ok::<_, String>(store.device.clone())
+            Ok::<_, String>((store.device.clone(), store.changes(), clock))
         })
         .await??;
         let server = Arc::new(Server {
@@ -208,11 +257,14 @@ impl PhoneAccess {
                 .unwrap_or_default()
                 .to_string(),
             address,
-            started: (self.options.clock)(),
-            strangers: Semaphore::new(self.options.limits.strangers),
+            clock,
+            changes,
             options: self.options.clone(),
+            open: Mutex::default(),
+            strangers: Mutex::default(),
             phones: Mutex::default(),
             pairing: Mutex::default(),
+            last_left: AtomicBool::new(false),
         });
         let (stop, stopped) = watch::channel(false);
         let task = tokio::spawn(server.clone().listen(listener, stopped));
@@ -248,19 +300,33 @@ impl PhoneAccess {
     /// The user closed the pairing screen, which refuses a phone that waits.
     pub async fn end_pairing(&self) {
         if let Ok(server) = self.server().await {
-            if let Some(pairing) = server.pairing.lock().unwrap().as_mut() {
-                if pairing.state == PairingState::Waiting {
-                    pairing.state = PairingState::Refused;
+            let _ = blocking(move || {
+                if let Some(pairing) = server.pairing.lock().unwrap().as_mut() {
+                    if pairing.state == PairingState::Waiting {
+                        pairing.state = PairingState::Refused;
+                    }
                 }
-            }
+            })
+            .await;
         }
     }
     /// Removes a phone. Its streams close, and with the last phone gone
     /// nothing listens any more.
     pub async fn remove_phone(&self, id: &str) -> Result<(), String> {
-        let pairing = self.server().await.is_ok_and(|server| server.is_pairing());
-        let (host, id, now) = (self.host.clone(), id.to_string(), (self.options.clock)());
-        blocking(move || remove(&mut host.store.lock().unwrap(), &id, now, pairing)).await?
+        let id = id.to_string();
+        if let Ok(server) = self.server().await {
+            return blocking(move || server.remove(&id, |_| Ok(()))).await?;
+        }
+        let (host, now) = (self.host.clone(), (self.options.wall)());
+        blocking(move || {
+            let mut store = host.store.lock().unwrap();
+            store.revoke_device(&id, now)?;
+            if no_phones(&store)? {
+                turn_off(&mut store)?;
+            }
+            Ok(())
+        })
+        .await?
     }
 }
 async fn stop(running: &mut Option<Running>) {
@@ -268,6 +334,8 @@ async fn stop(running: &mut Option<Running>) {
         let _ = running.stop.send(true);
         // Once it has ended, the port is free.
         let _ = running.task.await;
+        // A dialog that is still open can't pair a phone any more.
+        let _ = blocking(move || *running.server.pairing.lock().unwrap() = None).await;
     }
 }
 fn turn_off(store: &mut Store) -> Result<(), String> {
@@ -275,14 +343,8 @@ fn turn_off(store: &mut Store) -> Result<(), String> {
     gateway.enabled = false;
     store.save_gateway(&gateway)
 }
-/// Turns phone access off with the last phone, unless another is being paired.
-/// The running server sees the change in the store and stops.
-fn remove(store: &mut Store, id: &str, now: u64, pairing: bool) -> Result<(), String> {
-    store.revoke_device(id, now)?;
-    if !pairing && store.devices()?.iter().all(|d| d.revoked_at.is_some()) {
-        turn_off(store)?;
-    }
-    Ok(())
+fn no_phones(store: &Store) -> Result<bool, String> {
+    Ok(store.devices()?.iter().all(|d| d.revoked_at.is_some()))
 }
 /// The laptop's public key, in hex. A key is made only if none was ever
 /// recorded. After that, one that is missing or different is an error: a new
@@ -334,7 +396,9 @@ pub enum Answer {
 struct Pairing {
     id: String,
     secret: [u8; 32],
-    expires: u64,
+    /// When it ends, by both clocks. The steady one can stand still while the
+    /// laptop sleeps, and the other one can be set back.
+    expires: (u64, u64),
     wrong_proofs: u8,
     ask: Option<Box<dyn FnOnce(PairingQuestion) + Send>>,
     claim: Option<Claim>,
@@ -347,20 +411,28 @@ struct Claim {
     answer: PairingAnswer,
 }
 impl Pairing {
-    fn state(&self, now: u64) -> PairingState {
-        if self.state == PairingState::Waiting && now > self.expires {
+    fn state(&self, options: &Options) -> PairingState {
+        let over = (options.steady)() > self.expires.0 || (options.wall)() > self.expires.1;
+        if self.state == PairingState::Waiting && over {
             PairingState::Expired
         } else {
             self.state
         }
     }
+    fn waits(&self, options: &Options) -> bool {
+        self.state(options) == PairingState::Waiting
+    }
+}
+fn from_now(options: &Options, ms: u64) -> (u64, u64) {
+    ((options.steady)() + ms, (options.wall)() + ms)
 }
 impl Server {
-    fn is_pairing(&self) -> bool {
+    /// Whether a phone could use this code now. Asked before its request is
+    /// read, so that only someone who saw a code can make the laptop wait.
+    fn takes_claims(&self, id: &str) -> bool {
         let pairing = self.pairing.lock().unwrap();
-        pairing
-            .as_ref()
-            .is_some_and(|p| p.state(self.now()) == PairingState::Waiting)
+        let pairing = pairing.as_ref().filter(|p| p.id == id);
+        pairing.is_some_and(|p| p.waits(&self.options))
     }
     fn begin_pairing(
         &self,
@@ -376,7 +448,7 @@ impl Server {
         let pairing = Pairing {
             id: id(),
             secret,
-            expires: self.now() + PAIRING_MS,
+            expires: from_now(&self.options, PAIRING_MS),
             wrong_proofs: 0,
             ask: Some(ask),
             claim: None,
@@ -403,7 +475,7 @@ impl Server {
         let mut open = self.pairing.lock().unwrap();
         let pairing = open
             .as_mut()
-            .filter(|p| p.id == id && p.state(self.now()) == PairingState::Waiting)
+            .filter(|p| p.id == id && p.waits(&self.options))
             .ok_or(ErrorCode::NotFound)?;
         if request
             .verify(&pairing.secret, &self.host_id, &pairing.id)
@@ -448,7 +520,7 @@ impl Server {
             login: login.clone(),
             digits,
         };
-        pairing.expires = self.now() + CONFIRM_MS;
+        pairing.expires = from_now(&self.options, CONFIRM_MS);
         pairing.claim = Some(Claim {
             request,
             login,
@@ -460,11 +532,10 @@ impl Server {
         Ok(answer)
     }
     fn answer_pairing(&self, id: &str, answer: Answer) -> Result<(), String> {
-        let now = self.now();
         let mut open = self.pairing.lock().unwrap();
         let waiting = open
             .as_mut()
-            .filter(|p| p.id == id && p.state(now) == PairingState::Waiting);
+            .filter(|p| p.id == id && p.waits(&self.options));
         let Some((pairing, claim)) = waiting.and_then(|p| Some((&mut p.state, p.claim.as_ref()?)))
         else {
             return Err("This pairing has ended. Start again.".into());
@@ -472,8 +543,13 @@ impl Server {
         // Whatever goes wrong below, the phone is not paired.
         *pairing = PairingState::Refused;
         if let Answer::Allow { may_approve } = answer {
+            let now = (self.options.wall)();
             let device = new_device(&claim.request, &claim.login, now, may_approve);
-            self.host.store.lock().unwrap().add_device(&device)?;
+            let mut store = self.host.store.lock().unwrap();
+            if !store.gateway()?.enabled {
+                return Err(OFF.into());
+            }
+            store.add_device(&device)?;
             *pairing = PairingState::Allowed;
         }
         Ok(())
@@ -498,7 +574,7 @@ impl Server {
         }
         self.admit(&signed.authorization)?;
         Ok(PairingStatus {
-            state: pairing.state(self.now()),
+            state: pairing.state(&self.options),
         })
     }
 }
@@ -539,12 +615,16 @@ struct Server {
     /// The address phones use, and the `Host` header that goes with it.
     address: String,
     authority: String,
-    /// Nonces live in memory, so a request older than this run is refused.
-    started: u64,
-    strangers: Semaphore,
+    clock: Clock,
+    changes: watch::Receiver<u64>,
+    open: Mutex<Vec<Open>>,
+    strangers: Mutex<Vec<Stranger>>,
     phones: Mutex<HashMap<String, Phone>>,
-    // Lock order: `pairing`, then the store.
+    // Lock order: `pairing`, then the store. The others are held only for a
+    // moment, with nothing else locked after them.
     pairing: Mutex<Option<Pairing>>,
+    /// The last phone was removed while another was being paired.
+    last_left: AtomicBool,
 }
 /// What is remembered about a phone while the server runs. An entry is made
 /// only after a valid signature, so strangers can't fill the table.
@@ -563,9 +643,137 @@ struct Connection {
     /// Ends the connection even if the other side has stopped reading.
     cut: Notify,
 }
+struct Open {
+    connection: Arc<Connection>,
+    stage: Stage,
+}
+#[derive(PartialEq)]
+enum Stage {
+    /// It hasn't sent a whole request head.
+    Silent,
+    /// Its request is being read or checked.
+    Asking,
+    /// This phone signed its request.
+    Phone(String),
+}
+/// Someone who may ask without a key, while their request is read or answered.
+struct Stranger {
+    kind: Kind,
+    login: String,
+    /// Still sending. Told to stop when another request needs the place.
+    sending: Option<Arc<Notify>>,
+    id: u64,
+}
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    PairedGreeting,
+    OtherGreeting,
+    Claim,
+}
+/// Gives the place back when the request is over, however it ends.
+struct Place<'a> {
+    server: &'a Server,
+    id: u64,
+    stop: Arc<Notify>,
+}
+impl Drop for Place<'_> {
+    fn drop(&mut self) {
+        let mut strangers = self.server.strangers.lock().unwrap();
+        strangers.retain(|s| s.id != self.id);
+    }
+}
+struct Closing<'a>(&'a Server, &'a Arc<Connection>);
+impl Drop for Closing<'_> {
+    fn drop(&mut self) {
+        let mut open = self.0.open.lock().unwrap();
+        open.retain(|o| !Arc::ptr_eq(&o.connection, self.1));
+    }
+}
 impl Server {
+    /// The time requests are signed with, not the time of day.
     fn now(&self) -> u64 {
-        (self.options.clock)()
+        self.clock.now()
+    }
+    /// Takes in a new connection if there is room. A full house makes room by
+    /// cutting the connection that has been silent the longest: a real request
+    /// arrives within moments, so whoever stalls loses.
+    fn welcome(&self, connection: &Arc<Connection>) -> bool {
+        let limits = &self.options.limits;
+        let mut open = self.open.lock().unwrap();
+        let unverified = open.iter().filter(|o| !matches!(o.stage, Stage::Phone(_)));
+        if open.len() >= limits.connections || unverified.count() >= limits.unverified {
+            let Some(silent) = open.iter().position(|o| o.stage == Stage::Silent) else {
+                return false;
+            };
+            open.remove(silent).connection.cut.notify_one();
+        }
+        open.push(Open {
+            connection: connection.clone(),
+            stage: Stage::Silent,
+        });
+        true
+    }
+    /// The connection has sent a request head.
+    fn asks(&self, connection: &Arc<Connection>) {
+        let mut open = self.open.lock().unwrap();
+        let mut entries = open.iter_mut();
+        if let Some(entry) = entries.find(|o| Arc::ptr_eq(&o.connection, connection)) {
+            entry.stage = Stage::Asking;
+        }
+    }
+    /// The connection now counts as this phone's, if it may have one more.
+    fn verified(&self, connection: &Arc<Connection>, phone: &str) -> Result<(), ErrorCode> {
+        let stage = Stage::Phone(phone.into());
+        let mut open = self.open.lock().unwrap();
+        if open.iter().filter(|o| o.stage == stage).count() >= self.options.limits.per_phone {
+            return Err(ErrorCode::TooManyRequests);
+        }
+        let mut entries = open.iter_mut();
+        if let Some(entry) = entries.find(|o| Arc::ptr_eq(&o.connection, connection)) {
+            entry.stage = stage;
+        }
+        Ok(())
+    }
+    /// A place for a request without a key. Each login has few, and paired
+    /// phones' logins don't share with others. Here too, the one that has been
+    /// sending the longest makes room.
+    fn place(&self, kind: Kind, login: &str) -> Result<Place<'_>, ErrorCode> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let most = match kind {
+            Kind::PairedGreeting => PAIRED_GREETINGS,
+            Kind::OtherGreeting => OTHER_GREETINGS,
+            Kind::Claim => CLAIMS,
+        };
+        let mut strangers = self.strangers.lock().unwrap();
+        let mine = |s: &Stranger| s.kind == kind && s.login == login;
+        let full = if strangers.iter().filter(|s| mine(s)).count() >= PER_LOGIN {
+            Some(true)
+        } else if strangers.iter().filter(|s| s.kind == kind).count() >= most {
+            Some(false)
+        } else {
+            None
+        };
+        if let Some(only_mine) = full {
+            let stalled = strangers.iter().position(|s| {
+                s.sending.is_some() && s.kind == kind && (!only_mine || s.login == login)
+            });
+            let stalled = stalled.ok_or(ErrorCode::TooManyRequests)?;
+            if let Some(stop) = strangers.remove(stalled).sending {
+                stop.notify_one();
+            }
+        }
+        let (id, stop) = (NEXT.fetch_add(1, Ordering::SeqCst), Arc::new(Notify::new()));
+        strangers.push(Stranger {
+            kind,
+            login: login.into(),
+            sending: Some(stop.clone()),
+            id,
+        });
+        Ok(Place {
+            server: self,
+            id,
+            stop,
+        })
     }
     fn sign(&self, text: &[u8]) -> Result<Vec<u8>, KeyError> {
         let id = KeyId::new(KeyRole::Host, HOST_KEY)?;
@@ -574,20 +782,20 @@ impl Server {
     /// Accepts connections until told to stop, or until phone access is off in
     /// the store. Dropping `open` ends every connection.
     async fn listen(self: Arc<Self>, listener: TcpListener, mut stop: watch::Receiver<bool>) {
-        let slots = Arc::new(Semaphore::new(self.options.limits.connections));
         let mut open = tokio::task::JoinSet::new();
-        let turned_off = self.turned_off();
-        tokio::pin!(turned_off);
+        let housekeeping = self.clone().housekeeping();
+        tokio::pin!(housekeeping);
         loop {
             tokio::select! {
                 _ = stop.changed() => return,
-                () = &mut turned_off => return,
+                () = &mut housekeeping => return,
                 Some(_) = open.join_next() => {}
                 accepted = listener.accept() => match accepted {
                     Ok((stream, _)) => {
-                        // With no slot free, the connection is simply closed.
-                        if let Ok(slot) = slots.clone().try_acquire_owned() {
-                            open.spawn(self.clone().serve(stream, slot));
+                        // With no room, the connection is simply closed.
+                        let connection = Arc::new(Connection::default());
+                        if self.welcome(&connection) {
+                            open.spawn(self.clone().serve(stream, connection));
                         }
                     }
                     // Out of file handles, most likely. Don't spin.
@@ -596,30 +804,81 @@ impl Server {
             }
         }
     }
-    async fn turned_off(&self) {
-        let mut changes = self.host.store.lock().unwrap().changes();
+    /// Ends when phone access is off in the store, whoever turned it off.
+    async fn housekeeping(self: Arc<Self>) {
+        let mut changes = self.changes.clone();
         loop {
             changes.mark_unchanged();
-            let host = self.host.clone();
-            let gateway = blocking(move || host.store.lock().unwrap().gateway()).await;
-            if matches!(gateway, Ok(Ok(gateway)) if !gateway.enabled) {
+            let server = self.clone();
+            if let Ok(Ok(true)) = blocking(move || server.is_over()).await {
                 // A phone that removed itself still gets its answer.
                 tokio::time::sleep(Duration::from_millis(500)).await;
                 return;
             }
-            if changes.changed().await.is_err() {
+            // Pairings end without a change in the store.
+            let pause = if self.last_left.load(Ordering::SeqCst) {
+                Duration::from_millis(500)
+            } else {
+                Duration::from_secs(30)
+            };
+            if let Ok(Err(_)) = tokio::time::timeout(pause, changes.changed()).await {
                 return;
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     }
-    async fn serve(self: Arc<Self>, stream: TcpStream, _slot: OwnedSemaphorePermit) {
+    /// Whether to stop listening. Turns phone access off if the last phone is
+    /// gone and the pairing that kept it on has ended, and reserves more time.
+    fn is_over(&self) -> Result<bool, String> {
+        let pairing = self.pairing.lock().unwrap();
+        let waits = pairing.as_ref().is_some_and(|p| p.waits(&self.options));
+        let mut store = self.host.store.lock().unwrap();
+        let mut gateway = store.gateway()?;
+        if !gateway.enabled {
+            return Ok(true);
+        }
+        if !waits && self.last_left.swap(false, Ordering::SeqCst) && no_phones(&store)? {
+            turn_off(&mut store)?;
+            return Ok(true);
+        }
+        let now = self.now();
+        if now + RESERVE_MS / 2 > gateway.reserved {
+            gateway.reserved = now + RESERVE_MS;
+            store.save_gateway(&gateway)?;
+            self.clock
+                .reserved
+                .store(gateway.reserved, Ordering::SeqCst);
+        }
+        Ok(false)
+    }
+    /// Removes a phone if `allowed` agrees, both under one lock. The last one
+    /// turns phone access off, unless another is being paired.
+    fn remove<E: From<String>>(
+        &self,
+        id: &str,
+        allowed: impl FnOnce(&Store) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let pairing = self.pairing.lock().unwrap();
+        let waits = pairing.as_ref().is_some_and(|p| p.waits(&self.options));
+        let mut store = self.host.store.lock().unwrap();
+        allowed(&store)?;
+        store.revoke_device(id, (self.options.wall)())?;
+        if no_phones(&store)? {
+            if waits {
+                self.last_left.store(true, Ordering::SeqCst);
+            } else {
+                turn_off(&mut store)?;
+            }
+        }
+        Ok(())
+    }
+    async fn serve(self: Arc<Self>, stream: TcpStream, connection: Arc<Connection>) {
+        let _closing = Closing(&self, &connection);
         let limits = self.options.limits.clone();
-        let connection = Arc::new(Connection::default());
         let service = {
-            let connection = connection.clone();
+            let (server, connection) = (self.clone(), connection.clone());
             hyper::service::service_fn(move |request: hyper::Request<hyper::body::Incoming>| {
-                let (server, connection) = (self.clone(), connection.clone());
+                let (server, connection) = (server.clone(), connection.clone());
                 async move {
                     let (parts, body) = request.into_parts();
                     let answer = server.answer(parts, Body::new(body), &connection).await;
@@ -663,42 +922,23 @@ impl Server {
         body: Body,
         connection: &Arc<Connection>,
     ) -> Result<Response, ErrorCode> {
+        self.asks(connection);
         let login = self.addressed(&parts)?;
         let Some(route) = Route::of(&parts.method, &parts.uri) else {
             return Ok(StatusCode::NOT_FOUND.into_response());
         };
         if let Route::Hello | Route::Claim(_) = route {
-            let _slot = self
-                .strangers
-                .try_acquire()
-                .map_err(|_| ErrorCode::TooManyRequests)?;
-            let body = self.read(&parts, body, MAX_STRANGER_BODY).await?;
-            let server = self.clone();
-            return blocking(move || match route {
-                Route::Claim(id) => {
-                    let answer = server.claim(&id, login, json(&body)?)?;
-                    Ok(Json(answer).into_response())
-                }
-                _ => Ok(Json(server.hello(json(&body)?)?).into_response()),
-            })
-            .await
-            .map_err(unavailable)?;
+            return self.stranger(route, login, body).await;
         }
 
-        let header = single(&parts, header::AUTHORIZATION).ok_or(ErrorCode::Unauthorized)?;
-        let authorization = Authorization::parse(header).map_err(|_| ErrorCode::Unauthorized)?;
-        // Nobody's body is read before the phone it names is a known one.
-        let server = self.clone();
-        let device = authorization.device.clone();
-        if !blocking(move || server.knows(&device))
-            .await
-            .map_err(unavailable)??
-        {
-            return Err(ErrorCode::Unauthorized);
+        // No signed endpoint takes a body yet. One that does must not let
+        // someone who only knows a phone's ID keep the laptop waiting for it.
+        if !body.is_end_stream() {
+            return Err(ErrorCode::Invalid);
         }
+        let header = single(&parts, header::AUTHORIZATION).ok_or(ErrorCode::Unauthorized)?;
         let signed = Signed {
-            body: self.read(&parts, body, MAX_BODY).await?,
-            authorization,
+            authorization: Authorization::parse(header).map_err(|_| ErrorCode::Unauthorized)?,
             method: parts.method.to_string(),
             target: parts
                 .uri
@@ -706,17 +946,77 @@ impl Server {
                 .map_or("/", |t| t.as_str())
                 .into(),
         };
-        if let Route::PairingState(id) = route {
-            let server = self.clone();
-            let state = blocking(move || server.pairing_state(&id, &signed, &login));
-            return Ok(Json(state.await.map_err(unavailable)??).into_response());
-        }
+        let device = signed.authorization.device.clone();
         let server = self.clone();
+        if let Route::PairingState(id) = route {
+            let connection = connection.clone();
+            return blocking(move || {
+                let state = server.pairing_state(&id, &signed, &login)?;
+                server.verified(&connection, &device)?;
+                Ok(Json(state).into_response())
+            })
+            .await
+            .map_err(unavailable)?;
+        }
         let needs = route.needs();
-        let device = blocking(move || server.authorize(&signed, &login, needs))
+        blocking(move || server.authorize(&signed, &login, needs))
             .await
             .map_err(unavailable)??;
+        self.verified(connection, &device)?;
         self.act(route, device, connection).await
+    }
+    /// The two endpoints that need no key.
+    async fn stranger(
+        self: &Arc<Self>,
+        route: Route,
+        login: String,
+        body: Body,
+    ) -> Result<Response, ErrorCode> {
+        let server = self.clone();
+        let (pairing, named) = match &route {
+            Route::Claim(id) => (Some(id.clone()), login.clone()),
+            _ => (None, login.clone()),
+        };
+        let kind = blocking(move || {
+            if let Some(id) = pairing {
+                return server.takes_claims(&id).then_some(Kind::Claim);
+            }
+            let devices = server.host.store.lock().unwrap().devices();
+            let live = |d: &Device| d.revoked_at.is_none() && d.login == named;
+            Some(if devices.is_ok_and(|devices| devices.iter().any(live)) {
+                Kind::PairedGreeting
+            } else {
+                Kind::OtherGreeting
+            })
+        })
+        .await
+        .map_err(unavailable)?
+        .ok_or(ErrorCode::NotFound)?;
+
+        let place = self.place(kind, &login)?;
+        let body = tokio::select! {
+            body = self.read(body) => body?,
+            () = place.stop.notified() => return Err(ErrorCode::TooManyRequests),
+        };
+        if let Some(mine) = self
+            .strangers
+            .lock()
+            .unwrap()
+            .iter_mut()
+            .find(|s| s.id == place.id)
+        {
+            mine.sending = None;
+        }
+        let server = self.clone();
+        blocking(move || match route {
+            Route::Claim(id) => {
+                let answer = server.claim(&id, login, json(&body)?)?;
+                Ok(Json(answer).into_response())
+            }
+            _ => Ok(Json(server.hello(json(&body)?)?).into_response()),
+        })
+        .await
+        .map_err(unavailable)?
     }
     /// Refuses a request that didn't come through the published address, or
     /// that a web page sent. Returns the Tailscale login.
@@ -737,9 +1037,9 @@ impl Server {
             .map(Into::into)
             .ok_or(ErrorCode::Forbidden)
     }
-    async fn read(&self, parts: &Parts, body: Body, limit: usize) -> Result<Vec<u8>, ErrorCode> {
-        let length = single(parts, header::CONTENT_LENGTH).and_then(|v| v.parse::<usize>().ok());
-        if length.is_some_and(|length| length > limit) {
+    async fn read(&self, body: Body) -> Result<Vec<u8>, ErrorCode> {
+        let limit = MAX_BODY;
+        if body.size_hint().lower() > limit as u64 {
             return Err(ErrorCode::TooLarge);
         }
         let read = async {
@@ -772,28 +1072,19 @@ impl Server {
         )
         .map_err(unavailable)
     }
-    /// A paired phone, a removed one, or the one being paired now.
-    fn knows(&self, device: &str) -> Result<bool, ErrorCode> {
-        let pairing = self.pairing.lock().unwrap();
-        let claim = pairing.as_ref().and_then(|p| p.claim.as_ref());
-        if claim.is_some_and(|claim| claim.request.device == device) {
-            return Ok(true);
-        }
-        drop(pairing);
-        let store = self.host.store.lock().unwrap();
-        Ok(store.device_record(device).map_err(unavailable)?.is_some())
-    }
     /// The checks that only a paired phone passes. Nothing is remembered about
-    /// a request until its signature is known to be good.
+    /// a request until its signature is known to be good. The signature is
+    /// checked without holding up the store, so whatever the request then does
+    /// asks `still` again.
     fn authorize(
         &self,
         signed: &Signed,
         login: &str,
         needs: &[Capability],
-    ) -> Result<Device, ErrorCode> {
+    ) -> Result<(), ErrorCode> {
         let id = &signed.authorization.device;
-        let mut store = self.host.store.lock().unwrap();
-        let device = store.device_record(id).map_err(unavailable)?;
+        let device = self.host.store.lock().unwrap().device_record(id);
+        let device = device.map_err(unavailable)?;
         let device = device.ok_or(ErrorCode::Unauthorized)?;
         signed.verify(&self.host_id, &device.public_key)?;
         if device.revoked_at.is_some() {
@@ -806,15 +1097,36 @@ impl Server {
         if !needs.iter().all(|capability| device.may(*capability)) {
             return Err(ErrorCode::Forbidden);
         }
-        store.touch_device(id, self.now()).map_err(unavailable)?;
-        Ok(device)
+        // Only for the laptop's list of phones, so a failure can wait for the
+        // request itself to meet it.
+        let mut store = self.host.store.lock().unwrap();
+        let _ = store.touch_device(id, (self.options.wall)());
+        Ok(())
+    }
+    /// Whether the phone may still do this. Asked under the same lock as the
+    /// read or the change it is for, so removing a phone or turning phone
+    /// access off can't come in between.
+    fn still(store: &Store, device: &str, needs: &[Capability]) -> Result<(), ErrorCode> {
+        if !store.gateway().map_err(unavailable)?.enabled {
+            return Err(ErrorCode::Unavailable);
+        }
+        let device = store.device_record(device).map_err(unavailable)?;
+        let device = device.ok_or(ErrorCode::Unauthorized)?;
+        if device.revoked_at.is_some() {
+            return Err(ErrorCode::Revoked);
+        }
+        if !needs.iter().all(|capability| device.may(*capability)) {
+            return Err(ErrorCode::Forbidden);
+        }
+        Ok(())
     }
     /// The time, the nonce and the request rate, for a signature that is good.
     fn admit(&self, authorization: &Authorization) -> Result<(), ErrorCode> {
         let (now, ts) = (self.now(), authorization.ts);
-        // `<=`: a request from the same moment may have been answered by the
-        // run before this one.
-        if ts.abs_diff(now) > WINDOW_MS || ts <= self.started {
+        // Nonces live in memory. A request from before this run may have been
+        // answered by the last one, and one from beyond the reserved time could
+        // be good again in the next.
+        if ts.abs_diff(now) > WINDOW_MS || ts <= self.clock.started || ts > self.clock.reserved() {
             return Err(ErrorCode::ClockSkew);
         }
         let limits = &self.options.limits;
@@ -836,7 +1148,7 @@ impl Server {
         }
         // Used up even if the rate limit refuses it now, or a copy of this
         // request could succeed after the phone was told it had failed.
-        phone.nonces.insert(authorization.nonce, ts + NONCE_MS);
+        phone.nonces.insert(authorization.nonce, ts + WINDOW_MS);
         let earned = phone.counted.elapsed().as_secs_f64() * limits.per_second;
         phone.allowance = (phone.allowance + earned).min(limits.burst);
         phone.counted = Instant::now();
@@ -852,29 +1164,38 @@ impl Server {
     async fn act(
         self: &Arc<Self>,
         route: Route,
-        device: Device,
+        device: String,
         connection: &Arc<Connection>,
     ) -> Result<Response, ErrorCode> {
         let server = self.clone();
+        let needs = route.needs();
         if let Route::Stream(id) = route {
-            let task = id.clone();
-            blocking(move || server.view(&task))
+            let (task, phone) = (id.clone(), device.clone());
+            blocking(move || server.view(&task, &phone))
                 .await
                 .map_err(unavailable)??;
-            return Ok(self.stream(id, device.id, connection.clone()));
+            return Ok(self.stream(id, device, connection.clone()));
         }
         blocking(move || match route {
-            Route::Tasks { before } => Ok(Json(server.tasks(before.as_deref())?).into_response()),
-            Route::Task(id) => Ok(Json(server.view(&id)?).into_response()),
+            Route::Tasks { before } => {
+                Ok(Json(server.tasks(before.as_deref(), &device)?).into_response())
+            }
+            Route::Task(id) => Ok(Json(server.view(&id, &device)?).into_response()),
             Route::Cancel(id) => {
-                server.view(&id)?;
-                server.host.cancel(&id).map_err(unavailable)?;
-                Ok(Json(server.view(&id)?).into_response())
+                server.view(&id, &device)?;
+                let mut refused = ErrorCode::Unavailable;
+                let cancelled = server.host.cancel_if(&id, |store| {
+                    Self::still(store, &device, needs).map_err(|code| {
+                        refused = code;
+                        String::new()
+                    })
+                });
+                cancelled.map_err(|_| refused)?;
+                Ok(Json(server.view(&id, &device)?).into_response())
             }
             Route::Leave => {
-                let (now, pairing) = (server.now(), server.is_pairing());
-                let mut store = server.host.store.lock().unwrap();
-                remove(&mut store, &device.id, now, pairing).map_err(unavailable)?;
+                let still = |store: &Store| Self::still(store, &device, needs);
+                server.remove(&device, |store| still(store).map_err(Refused))?;
                 Ok(Json(serde_json::json!({})).into_response())
             }
             // Handled before a phone is authorized, or just above.
@@ -885,39 +1206,91 @@ impl Server {
         .await
         .map_err(unavailable)?
     }
-    fn tasks(&self, before: Option<&str>) -> Result<RemoteTasks, ErrorCode> {
+    // The desktop window waits for the store too. So these copy text while they
+    // hold it, and read that text after letting go.
+
+    fn tasks(&self, before: Option<&str>, device: &str) -> Result<RemoteTasks, ErrorCode> {
         self.host.healthy().map_err(unavailable)?;
-        let store = self.host.store.lock().unwrap();
-        let page = page(&store, before).map_err(unavailable)?;
-        let (tasks, more, busy) = page.ok_or(ErrorCode::NotFound)?;
-        let tasks = tasks
-            .iter()
-            .map(|(task, title)| {
-                let grant = task.grant_id.as_ref().and_then(|id| store.grant(id).ok());
-                let context = ViewContext {
-                    grant: grant.as_ref(),
-                    ..ViewContext::default()
-                };
-                summary(task, title, context)
-            })
-            .collect();
-        Ok(RemoteTasks { tasks, more, busy })
+        let (rows, grants) = {
+            let store = self.host.store.lock().unwrap();
+            Self::still(&store, device, &[Capability::View])?;
+            let rows = page(&store, before).map_err(unavailable)?;
+            let grants = texts(&store, "SELECT data FROM grants", []);
+            (
+                rows.ok_or(ErrorCode::NotFound)?,
+                grants.map_err(unavailable)?,
+            )
+        };
+        let grants = grants.iter().map(|text| parse::<Grant>(text));
+        let grants = grants.collect::<Result<Vec<_>, _>>()?;
+        let mut titles: HashMap<String, Option<String>> = HashMap::new();
+        let mut tasks = Vec::new();
+        for text in rows.iter().take(PAGE) {
+            let task: Task = parse(text)?;
+            let conversation = &task.conversation_id;
+            if !titles.contains_key(conversation) {
+                let title = self.title(conversation, device)?;
+                titles.insert(conversation.clone(), title);
+            }
+            // None if it was deleted a moment ago, and its tasks with it.
+            let Some(Some(title)) = titles.get(conversation) else {
+                continue;
+            };
+            let context = ViewContext {
+                grant: grants
+                    .iter()
+                    .find(|g| Some(&g.id) == task.grant_id.as_ref()),
+                ..ViewContext::default()
+            };
+            tasks.push(summary(&task, title, context));
+        }
+        Ok(RemoteTasks {
+            tasks,
+            more: rows.len() > PAGE,
+            busy: self.host.busy(),
+        })
     }
-    fn view(&self, id: &str) -> Result<RemoteTask, ErrorCode> {
+    /// A conversation can hold megabytes, so each is copied on its own.
+    fn title(&self, conversation: &str, device: &str) -> Result<Option<String>, ErrorCode> {
+        #[derive(serde::Deserialize)]
+        struct Title {
+            title: String,
+        }
+        let text = {
+            let store = self.host.store.lock().unwrap();
+            Self::still(&store, device, &[Capability::View])?;
+            let sql = "SELECT data FROM conversations WHERE id=?1";
+            texts(&store, sql, [conversation]).map_err(unavailable)?
+        };
+        let title = text.first().map(|text| parse::<Title>(text)).transpose()?;
+        Ok(title.map(|t| t.title))
+    }
+    /// The task as this phone may see it now.
+    fn view(&self, id: &str, device: &str) -> Result<RemoteTask, ErrorCode> {
         self.host.healthy().map_err(unavailable)?;
-        let store = self.host.store.lock().unwrap();
-        let sql = "SELECT 1 FROM tasks WHERE id=?1";
-        let known: Option<i64> = store
-            .db
-            .query_row(sql, [id], |r| r.get(0))
-            .optional()
-            .map_err(|_| ErrorCode::Unavailable)?;
-        known.ok_or(ErrorCode::NotFound)?;
-        let task = store.task(id).map_err(unavailable)?;
-        let conversation = store.conversation(&task.conversation_id);
-        let conversation = conversation.map_err(unavailable)?;
-        let approvals = store.approvals_for(id).map_err(unavailable)?;
-        let grant = task.grant_id.as_ref().and_then(|id| store.grant(id).ok());
+        let [task, conversation, approvals, grant] = {
+            let store = self.host.store.lock().unwrap();
+            Self::still(&store, device, &[Capability::View])?;
+            let read = |sql| texts(&store, sql, [id]).map_err(unavailable);
+            [
+                read("SELECT data FROM tasks WHERE id=?1")?,
+                read(
+                    "SELECT data FROM conversations WHERE id=
+                     (SELECT json_extract(data,'$.conversationId') FROM tasks WHERE id=?1)",
+                )?,
+                read("SELECT data FROM approvals WHERE task_id=?1 AND data<>'{}' ORDER BY rowid")?,
+                read(
+                    "SELECT data FROM grants WHERE id=
+                     (SELECT json_extract(data,'$.grantId') FROM tasks WHERE id=?1)",
+                )?,
+            ]
+        };
+        let task: Task = parse(task.first().ok_or(ErrorCode::NotFound)?)?;
+        let conversation = conversation.first().ok_or(ErrorCode::NotFound)?;
+        let conversation: Conversation = parse(conversation)?;
+        let approvals = approvals.iter().map(|text| parse::<Approval>(text));
+        let approvals = approvals.collect::<Result<Vec<_>, _>>()?;
+        let grant = grant.first().map(|text| parse::<Grant>(text)).transpose()?;
         let context = ViewContext {
             grant: grant.as_ref(),
             requested_by: None,
@@ -975,13 +1348,13 @@ impl Server {
     /// there is nothing left to see. It waits for the store to change and never
     /// touches the task, so losing a stream has no effect on the work.
     async fn feed(self: &Arc<Self>, task: &str, device: &str, updates: &mpsc::Sender<Event>) {
-        let mut changes = self.host.store.lock().unwrap().changes();
+        let mut changes = self.changes.clone();
         let mut shown: Option<RemoteTask> = None;
         loop {
             changes.mark_unchanged();
             let (server, task, device) = (self.clone(), task.to_string(), device.to_string());
-            let next = blocking(move || server.watch(&task, &device)).await;
-            let Ok(Some(next)) = next else { return };
+            let next = blocking(move || server.view(&task, &device)).await;
+            let Ok(Ok(next)) = next else { return };
             let update = match &shown {
                 None => Some(RemoteUpdate::Task(next.clone())),
                 Some(shown) => shown.update_to(&next),
@@ -1013,25 +1386,32 @@ impl Server {
             tokio::time::sleep(self.options.limits.update_gap).await;
         }
     }
-    /// The task as this phone may see it now, or nothing.
-    fn watch(&self, task: &str, device: &str) -> Option<RemoteTask> {
-        let device = {
-            let store = self.host.store.lock().unwrap();
-            store.device_record(device).ok()??
-        };
-        if !device.may(Capability::View) {
-            return None;
-        }
-        self.view(task).ok()
+}
+/// Lets `Server::remove` fail with a reason for the phone or with the store's
+/// own error, which the phone doesn't get.
+struct Refused(ErrorCode);
+impl From<String> for Refused {
+    fn from(_: String) -> Self {
+        Self(ErrorCode::Unavailable)
     }
 }
-/// A page of tasks with their conversations' titles, whether there are older
-/// ones, and whether the laptop is working. None if `before` isn't a task.
-#[allow(clippy::type_complexity)]
-fn page(
-    store: &Store,
-    before: Option<&str>,
-) -> Result<Option<(Vec<(crate::contract::Task, String)>, bool, bool)>, String> {
+impl From<Refused> for ErrorCode {
+    fn from(refused: Refused) -> Self {
+        refused.0
+    }
+}
+/// The first column of every row, as text.
+fn texts(store: &Store, sql: &str, params: impl rusqlite::Params) -> Result<Vec<String>, String> {
+    let mut rows = store.db.prepare(sql).map_err(err)?;
+    let rows = rows.query_map(params, |r| r.get(0)).map_err(err)?;
+    rows.collect::<Result<_, _>>().map_err(err)
+}
+fn parse<T: serde::de::DeserializeOwned>(text: &str) -> Result<T, ErrorCode> {
+    serde_json::from_str(text).map_err(unavailable)
+}
+/// A page of tasks, newest first, and one more if there are older ones. None
+/// if `before` isn't a task.
+fn page(store: &Store, before: Option<&str>) -> Result<Option<Vec<String>>, String> {
     let from: i64 = match before {
         None => i64::MAX,
         Some(id) => {
@@ -1043,41 +1423,8 @@ fn page(
             }
         }
     };
-    // Titles only: a conversation can hold megabytes.
-    let mut rows = store
-        .db
-        .prepare(
-            "SELECT t.data, json_extract(c.data,'$.title') FROM tasks t
-             JOIN conversations c ON c.id=json_extract(t.data,'$.conversationId')
-             WHERE t.rowid<?1 ORDER BY t.rowid DESC LIMIT ?2",
-        )
-        .map_err(err)?;
-    let mut tasks = rows
-        .query_map(params![from, PAGE as i64 + 1], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-        })
-        .map_err(err)?
-        .map(|row| {
-            let (task, title) = row.map_err(err)?;
-            Ok((serde_json::from_str(&task).map_err(err)?, title))
-        })
-        .collect::<Result<Vec<_>, String>>()?;
-    let more = tasks.len() > PAGE;
-    tasks.truncate(PAGE);
-    let mut states = store
-        .db
-        .prepare("SELECT DISTINCT json_extract(data,'$.state') FROM tasks")
-        .map_err(err)?;
-    let states = states
-        .query_map([], |r| r.get::<_, String>(0))
-        .map_err(err)?;
-    let mut busy = false;
-    for state in states {
-        let state = serde_json::Value::String(state.map_err(err)?);
-        let state: Status = serde_json::from_value(state).map_err(err)?;
-        busy |= state.active();
-    }
-    Ok(Some((tasks, more, busy)))
+    let sql = "SELECT data FROM tasks WHERE rowid<?1 ORDER BY rowid DESC LIMIT ?2";
+    texts(store, sql, params![from, PAGE as i64 + 1]).map(Some)
 }
 
 // ----------------------------------------------------------------- Requests
@@ -1140,7 +1487,6 @@ struct Signed {
     authorization: Authorization,
     method: String,
     target: String,
-    body: Vec<u8>,
 }
 impl Signed {
     fn verify(&self, host: &str, public_key: &str) -> Result<(), ErrorCode> {
@@ -1148,7 +1494,8 @@ impl Signed {
             host,
             method: &self.method,
             target: &self.target,
-            body: &self.body,
+            // Requests with a body were refused before this.
+            body: b"",
         };
         let key = unhex(public_key).ok_or(ErrorCode::Unauthorized)?;
         self.authorization

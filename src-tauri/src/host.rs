@@ -244,9 +244,24 @@ impl Host {
             *host.cancel.lock().unwrap() = None;
         });
     }
+    /// Whether a worker is carrying out a task, so another would be refused.
+    #[cfg_attr(not(debug_assertions), allow(dead_code))] // For the gateway.
+    pub fn busy(&self) -> bool {
+        self.cancel.lock().unwrap().is_some()
+    }
     pub fn cancel(&self, task_id: &str) -> Result<(), String> {
+        self.cancel_if(task_id, |_| Ok(()))
+    }
+    /// Cancels if `allowed` agrees. It is asked under the lock that the change
+    /// is made under, so its answer can't be out of date.
+    pub fn cancel_if(
+        &self,
+        task_id: &str,
+        allowed: impl FnOnce(&Store) -> Result<(), String>,
+    ) -> Result<(), String> {
         let cancel = self.cancel.lock().unwrap();
         let mut store = self.store.lock().unwrap();
+        allowed(&store)?;
         let mut task = store.task(task_id)?;
         if task.state == Status::WaitingForApproval && !task.needs_review {
             // Stopping a paused task expires what it was waiting for.

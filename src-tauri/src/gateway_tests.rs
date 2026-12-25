@@ -7,7 +7,7 @@ use crate::{
 };
 use std::{
     path::PathBuf,
-    sync::atomic::{AtomicU64, AtomicUsize},
+    sync::atomic::{AtomicI64, AtomicUsize},
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -63,7 +63,9 @@ struct Laptop {
     host: Arc<Host>,
     keys: Arc<InMemory>,
     port: u16,
-    ahead: Arc<AtomicU64>,
+    /// How far the laptop's two clocks are ahead of the real one.
+    wall: Arc<AtomicI64>,
+    steady: Arc<AtomicU64>,
     /// What the model says next. Dropping it ends the reply.
     say: Option<mpsc::UnboundedSender<&'static str>>,
     // Last, so that the database is closed before its files go.
@@ -75,11 +77,15 @@ impl Laptop {
         let (say, words) = mpsc::unbounded_channel();
         let runtime = Arc::new(Dictated(Arc::new(AsyncMutex::new(words))));
         let host = Host::new(Store::open(&files.0).unwrap(), runtime).unwrap();
-        let ahead = Arc::new(AtomicU64::new(0));
-        let clock = ahead.clone();
+        let (wall, steady) = (Arc::new(AtomicI64::new(0)), Arc::new(AtomicU64::new(0)));
+        let (wall_ahead, steady_ahead) = (wall.clone(), steady.clone());
+        let began = Instant::now();
         let options = Options {
             limits,
-            clock: Arc::new(move || now() + clock.load(Ordering::SeqCst)),
+            wall: Arc::new(move || now().saturating_add_signed(wall_ahead.load(Ordering::SeqCst))),
+            steady: Arc::new(move || {
+                began.elapsed().as_millis() as u64 + steady_ahead.load(Ordering::SeqCst)
+            }),
         };
         let keys = Arc::new(InMemory::default());
         // Free a moment ago, which is as good as a test can know.
@@ -90,7 +96,8 @@ impl Laptop {
             host,
             keys,
             port,
-            ahead,
+            wall,
+            steady,
             say: Some(say),
             _files: files,
         }
@@ -108,12 +115,22 @@ impl Laptop {
         // A request from the very moment of the start counts as an old one.
         self.pass(1000);
     }
-    /// Moves the laptop's clock, and with it every phone's.
+    /// Lets time pass, on both of the laptop's clocks.
     fn pass(&self, ms: u64) {
-        self.ahead.fetch_add(ms, Ordering::SeqCst);
+        self.steady.fetch_add(ms, Ordering::SeqCst);
+        self.set_clock(ms as i64);
     }
+    /// Someone sets the laptop's clock. No time passes.
+    fn set_clock(&self, by: i64) {
+        self.wall.fetch_add(by, Ordering::SeqCst);
+    }
+    fn server(&self) -> Arc<Server> {
+        let running = self.access.running.try_lock().unwrap();
+        running.as_ref().unwrap().server.clone()
+    }
+    /// The gateway's time, as a phone knows it from a greeting.
     fn now(&self) -> u64 {
-        now() + self.ahead.load(Ordering::SeqCst)
+        self.server().now()
     }
     fn host_id(&self) -> String {
         self.store().device.clone()
@@ -722,8 +739,7 @@ async fn every_forged_or_changed_request_is_refused_and_changes_nothing() {
         good().with("authorization", &header.replacen(from, to, 1))
     };
     let other_host = phone.sign("another-host", "POST", &cancel, b"", laptop.now());
-    let mut body = good();
-    body.body = b"{}".to_vec();
+    let body = phone.call_with(&laptop, "POST", &cancel, b"{}".to_vec());
     let mut path = good();
     path.target = format!("/v1/tasks/{}/cancel", id());
     let mut method = phone.call(&laptop, "GET", "/v1/device");
@@ -755,7 +771,7 @@ async fn every_forged_or_changed_request_is_refused_and_changes_nothing() {
         ),
         ("another method", method, Unauthorized),
         ("another path", path, Unauthorized),
-        ("another body", body, Unauthorized),
+        ("a body", body, Invalid),
         (
             "another laptop",
             good().with("authorization", &other_host),
@@ -806,6 +822,7 @@ async fn every_forged_or_changed_request_is_refused_and_changes_nothing() {
             good().with("tailscale-user-login", ""),
             Forbidden,
         ),
+        ("two hosts", doubled("host", AUTHORITY), Forbidden),
         ("a wrong host", good().with("host", "127.0.0.1"), Forbidden),
         (
             "a web page",
@@ -836,20 +853,77 @@ async fn a_copy_of_a_request_is_refused_before_and_after_a_restart() {
     let call = phone.call(&laptop, "GET", "/v1/tasks");
     let _: RemoteTasks = laptop.send(call.clone()).await.read();
     assert_eq!(laptop.send(call.clone()).await.error(), ErrorCode::Replayed);
-    // Nonces are forgotten when the server stops; its start time covers that.
-    laptop.access.turn_off().await.unwrap();
-    laptop.turn_on().await;
-    assert_eq!(
-        laptop.send(call.clone()).await.error(),
-        ErrorCode::ClockSkew
-    );
-    // Setting the clock back doesn't bring an old request to life.
-    let call = phone.call(&laptop, "GET", "/v1/tasks");
-    let _: RemoteTasks = laptop.send(call.clone()).await.read();
+    // The next run knows no nonces. It starts later than any request the last
+    // one could accept, even if the laptop's clock was set back meanwhile.
+    for change in [0, -3_600_000, 7_200_000] {
+        let from_later = laptop.now() + WINDOW_MS - 5000;
+        let header = phone.sign(&laptop.host_id(), "GET", "/v1/tasks", b"", from_later);
+        let early = phone
+            .call(&laptop, "GET", "/v1/tasks")
+            .with("authorization", &header);
+        let _: RemoteTasks = laptop.send(early.clone()).await.read();
+        laptop.access.turn_off().await.unwrap();
+        laptop.set_clock(change);
+        laptop.turn_on().await;
+        for old in [&call, &early] {
+            assert_eq!(laptop.send(old.clone()).await.error(), ErrorCode::ClockSkew);
+        }
+        let _: RemoteTasks = laptop.ask(&phone, "GET", "/v1/tasks").await.read();
+    }
+}
+#[tokio::test]
+async fn setting_the_clock_locks_nobody_out_and_revives_nothing() {
+    let laptop = Laptop::on().await;
+    let phone = laptop.phone();
+    let old = phone.call(&laptop, "GET", "/v1/tasks");
+    let _: RemoteTasks = laptop.send(old.clone()).await.read();
+    for by in [-7_200_000, 7_200_000, 3_600_000, -3_600_000] {
+        laptop.set_clock(by);
+        // A phone knows the time from the greeting, not from its own clock.
+        let hello: Hello = laptop.hello().await.read();
+        let header = phone.sign(&laptop.host_id(), "GET", "/v1/tasks", b"", hello.time);
+        let call = phone
+            .call(&laptop, "GET", "/v1/tasks")
+            .with("authorization", &header);
+        let _: RemoteTasks = laptop.send(call).await.read();
+        assert_eq!(laptop.send(old.clone()).await.error(), ErrorCode::Replayed);
+    }
     laptop.pass(WINDOW_MS + 1000);
-    let _: RemoteTasks = laptop.ask(&phone, "GET", "/v1/tasks").await.read();
-    laptop.ahead.fetch_sub(WINDOW_MS + 1000, Ordering::SeqCst);
-    assert_eq!(laptop.send(call).await.error(), ErrorCode::Replayed);
+    laptop.set_clock(-(WINDOW_MS as i64) - 1000);
+    assert_eq!(laptop.send(old).await.error(), ErrorCode::ClockSkew);
+}
+/// The store always holds a time that hasn't come yet, and nothing signed for
+/// after it is accepted.
+#[tokio::test]
+async fn the_gateway_reserves_its_time_ahead() {
+    let laptop = Laptop::on().await;
+    let phone = laptop.phone();
+    let reserved = || laptop.store().gateway().unwrap().reserved;
+    let first = reserved();
+    laptop.pass(RESERVE_MS - WINDOW_MS / 2);
+    // Any change wakes the housekeeping.
+    laptop.store().changed();
+    let beyond = phone.sign(&laptop.host_id(), "GET", "/v1/tasks", b"", first + 1000);
+    eventually("more time is reserved", || reserved() > first).await;
+    assert!(reserved() >= laptop.now() + RESERVE_MS / 2);
+    let server = laptop.server();
+    eventually("the server uses it", || server.clock.reserved() > first).await;
+    let call = phone
+        .call(&laptop, "GET", "/v1/tasks")
+        .with("authorization", &beyond);
+    let _: RemoteTasks = laptop.send(call).await.read();
+    server.clock.reserved.store(laptop.now(), Ordering::SeqCst);
+    let header = phone.sign(
+        &laptop.host_id(),
+        "GET",
+        "/v1/tasks",
+        b"",
+        laptop.now() + 30_000,
+    );
+    let call = phone
+        .call(&laptop, "GET", "/v1/tasks")
+        .with("authorization", &header);
+    assert_eq!(laptop.send(call).await.error(), ErrorCode::ClockSkew);
 }
 #[tokio::test]
 async fn anything_that_is_not_an_endpoint_is_an_empty_404() {
@@ -903,17 +977,12 @@ async fn oversized_and_slow_requests_are_refused() {
         ..Limits::default()
     };
     let laptop = Laptop::with(limits).await;
-    let phone = laptop.phone();
-    let large = phone.call_with(&laptop, "GET", "/v1/tasks", vec![b'x'; MAX_BODY + 1]);
-    assert_eq!(laptop.send(large).await.error(), ErrorCode::TooLarge);
-    let largest = phone.call_with(&laptop, "GET", "/v1/tasks", vec![b'x'; MAX_BODY]);
-    laptop.send(largest).await.read::<RemoteTasks>();
-    let large = Call::new("POST", "/v1/hello", vec![b'x'; MAX_STRANGER_BODY + 1]);
+    let large = Call::new("POST", "/v1/hello", vec![b'x'; MAX_BODY + 1]);
     assert_eq!(laptop.send(large).await.error(), ErrorCode::TooLarge);
     // A body that doesn't say how long it is.
     let mut chunked = head("/v1/hello", "Transfer-Encoding: chunked\r\n");
-    chunked.extend(format!("{:x}\r\n", MAX_STRANGER_BODY + 1).bytes());
-    chunked.extend(vec![b'x'; MAX_STRANGER_BODY + 1]);
+    chunked.extend(format!("{:x}\r\n", MAX_BODY + 1).bytes());
+    chunked.extend(vec![b'x'; MAX_BODY + 1]);
     let reply = raw(laptop.port, &chunked).await;
     assert!(reply.starts_with("HTTP/1.1 413"), "{reply}");
 
@@ -932,73 +1001,144 @@ async fn oversized_and_slow_requests_are_refused() {
 }
 #[tokio::test]
 async fn strangers_can_not_lock_out_a_paired_phone() {
-    let laptop = Laptop::on().await;
-    let phone = laptop.phone();
-    let mut slow = Vec::new();
-    for _ in 0..laptop.access.options.limits.strangers {
+    // Slow enough that nothing below ends by running out of time.
+    let limits = Limits {
+        body_time: Duration::from_secs(60),
+        header_time: Duration::from_secs(60),
+        ..Limits::default()
+    };
+    let laptop = Laptop::with(limits).await;
+    let (phone, gone) = (laptop.phone(), laptop.phone());
+    laptop.store().revoke_device(&gone.id, 5).unwrap();
+    // What a phone does when its user comes back.
+    let returns = || async {
+        laptop.hello().await.read::<Hello>();
+        let tasks = laptop.ask(&phone, "GET", "/v1/tasks").await;
+        tasks.read::<RemoteTasks>();
+    };
+    let open = |bytes: Vec<u8>| async move {
         let mut stream = TcpStream::connect(("127.0.0.1", laptop.port))
             .await
             .unwrap();
+        stream.write_all(&bytes).await.unwrap();
         stream
-            .write_all(&head("/v1/hello", "Content-Length: 50\r\n"))
-            .await
-            .unwrap();
-        slow.push(stream);
+    };
+    let stalled = |target: &str, login: &str, more: &str| {
+        let head = head(target, &format!("Content-Length: 50\r\n{more}"));
+        let head = String::from_utf8(head).unwrap();
+        head.replace(LOGIN_NAME, login).into_bytes()
+    };
+    let server = laptop.server();
+    let greeting = || server.strangers.lock().unwrap().len();
+    let mut held = Vec::new();
+    // Greetings whose body never comes, from many logins and from the phone's.
+    for n in 0..20 {
+        let login = format!("stranger-{n}@example.com");
+        held.push(open(stalled("/v1/hello", &login, "")).await);
+        held.push(open(stalled("/v1/hello", LOGIN_NAME, "")).await);
     }
-    let server = laptop.access.server().await.unwrap();
-    eventually("strangers use up their share", || {
-        server.strangers.available_permits() == 0
+    eventually("the greetings use up their share", || {
+        greeting() == OTHER_GREETINGS + PER_LOGIN
     })
     .await;
-    assert_eq!(laptop.hello().await.error(), ErrorCode::TooManyRequests);
-    laptop
-        .ask(&phone, "GET", "/v1/tasks")
-        .await
-        .read::<RemoteTasks>();
-    // Requests in the phone's name that it didn't sign use up nothing either.
+    returns().await;
+    // Claims for a code that is showing have places of their own.
+    let (code, _asked) = code(&laptop).await;
+    let target = format!("/v1/pairings/{}", code.id);
+    for n in 0..20 {
+        let login = format!("stranger-{n}@example.com");
+        held.push(open(stalled(&target, &login, "")).await);
+    }
+    returns().await;
+    let request = Phone::new().pairing(&code, "Phone");
+    let _: PairingAnswer = laptop.send(pair(&code, &request)).await.read();
+    // Connections that never say anything.
+    for _ in 0..60 {
+        held.push(open(b"POST /v1/hello HTTP/1.1\r\n".to_vec()).await);
+    }
+    returns().await;
+    // A removed phone, and someone who only knows the phone's ID, announce a
+    // body and don't send it. Nobody waits for it.
     let forged = Phone {
         id: phone.id.clone(),
         ..Phone::new()
     };
-    for _ in 0..40 {
-        let reply = laptop.ask(&forged, "GET", "/v1/tasks").await;
-        assert_eq!(reply.error(), ErrorCode::Unauthorized);
+    for sender in [&gone, &forged] {
+        for _ in 0..40 {
+            let call = sender.call(&laptop, "GET", "/v1/tasks");
+            let (_, header) = call.headers.last().unwrap();
+            let body = "Content-Length: 50\r\n";
+            let request = head("/v1/tasks", &format!("Authorization: {header}\r\n{body}"));
+            let request = String::from_utf8(request).unwrap().replace("POST", "GET");
+            let reply = raw(laptop.port, request.as_bytes()).await;
+            assert!(reply.starts_with("HTTP/1.1 400"), "{reply}");
+        }
     }
-    laptop
-        .ask(&phone, "GET", "/v1/tasks")
-        .await
-        .read::<RemoteTasks>();
-    drop(slow);
-    eventually("the slots are free again", || {
-        server.strangers.available_permits() == 8
+    returns().await;
+    let open = server.open.lock().unwrap().len();
+    assert!(open <= server.options.limits.unverified, "{open}");
+    drop(held);
+    eventually("every place is free again", || {
+        greeting() == 0 && server.open.lock().unwrap().is_empty()
     })
     .await;
 }
 #[tokio::test]
-async fn connections_are_limited() {
+async fn one_phone_has_few_connections() {
     let limits = Limits {
-        connections: 2,
+        per_phone: 1,
         ..Limits::default()
     };
     let laptop = Laptop::with(limits).await;
-    let hold = || TcpStream::connect(("127.0.0.1", laptop.port));
-    let held = [hold().await.unwrap(), hold().await.unwrap()];
+    let (phone, other) = (laptop.phone(), laptop.phone());
+    let task = laptop.submit("numbers").id;
+    let mut stream = laptop.watch(&phone, &task).await;
+    stream.first().await;
+    let more = laptop.ask(&phone, "GET", "/v1/tasks").await;
+    assert_eq!(more.error(), ErrorCode::TooManyRequests);
+    let _: RemoteTasks = laptop.ask(&other, "GET", "/v1/tasks").await.read();
+    drop(stream);
+    let server = laptop.server();
+    eventually("the connection is gone", || {
+        server.open.lock().unwrap().is_empty()
+    })
+    .await;
+    let _: RemoteTasks = laptop.ask(&phone, "GET", "/v1/tasks").await.read();
+}
+#[tokio::test]
+async fn silent_connections_make_room_and_busy_ones_do_not() {
+    let limits = Limits {
+        connections: 2,
+        per_phone: 2,
+        ..Limits::default()
+    };
+    let laptop = Laptop::with(limits).await;
+    let phone = laptop.phone();
+    let server = laptop.server();
+    let mut oldest = TcpStream::connect(("127.0.0.1", laptop.port))
+        .await
+        .unwrap();
+    eventually("it is let in", || server.open.lock().unwrap().len() == 1).await;
+    let _second = TcpStream::connect(("127.0.0.1", laptop.port))
+        .await
+        .unwrap();
+    eventually("it is let in", || server.open.lock().unwrap().len() == 2).await;
+    laptop.hello().await.read::<Hello>();
+    // The oldest was closed for it.
+    let mut end = Vec::new();
+    let read = oldest.read_to_end(&mut end);
+    let read = tokio::time::timeout(Duration::from_secs(20), read).await;
+    let _ = read.expect("the connection stayed open");
+
+    let task = laptop.submit("numbers").id;
+    let mut first = laptop.watch(&phone, &task).await;
+    let mut second = laptop.watch(&phone, &task).await;
+    let _ = (first.first().await, second.first().await);
     // Accepted by the system, then closed without an answer.
-    assert_eq!(
-        raw(laptop.port, &head("/v1/hello", "Content-Length: 0\r\n")).await,
-        ""
-    );
-    drop(held);
-    let mut answered = false;
-    for _ in 0..200 {
-        let reply = raw(laptop.port, &head("/v1/hello", "Content-Length: 0\r\n")).await;
-        answered = reply.starts_with("HTTP/1.1 400");
-        if answered {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    assert!(answered, "the slots were not given back");
+    let hello = head("/v1/hello", "Content-Length: 0\r\n");
+    assert_eq!(raw(laptop.port, &hello).await, "");
+    laptop.say.as_ref().unwrap().send("Hi").unwrap();
+    assert!(first.next().await.is_some() && second.next().await.is_some());
 }
 #[tokio::test]
 async fn a_phone_that_asks_too_often_waits_alone() {
@@ -1071,6 +1211,7 @@ async fn a_phone_lists_reads_and_stops_a_task() {
         .await
         .read::<RemoteTask>();
     assert_eq!(laptop.store().task(&task).unwrap().sequence, before);
+    eventually("the worker ends", || !laptop.host.busy()).await;
     let page: RemoteTasks = laptop.ask(&phone, "GET", "/v1/tasks").await.read();
     assert!(!page.busy);
 }
@@ -1240,7 +1381,7 @@ async fn removing_a_phone_cuts_a_stream_that_nobody_reads() {
         .unwrap();
     // The first bytes arrive, and the rest waits for a reader.
     stream.read_exact(&mut [0; 15]).await.unwrap();
-    let server = laptop.access.server().await.unwrap();
+    let server = laptop.server();
     laptop.access.remove_phone(&phone.id).await.unwrap();
     eventually("the stream ends", || {
         server.phones.lock().unwrap()[&phone.id].streams.is_empty()
@@ -1349,4 +1490,299 @@ async fn removing_the_last_phone_keeps_a_pairing_in_progress() {
     let (_code, _asked) = code(&laptop).await;
     laptop.access.remove_phone(&phone.id).await.unwrap();
     assert!(laptop.store().gateway().unwrap().enabled);
+}
+#[tokio::test]
+async fn access_ends_with_the_last_phone_once_a_pairing_ends_without_one() {
+    for ending in ["closed", "refused", "expired", "allowed"] {
+        let laptop = Laptop::on().await;
+        let phone = laptop.phone();
+        let (code, mut asked) = code(&laptop).await;
+        laptop.access.remove_phone(&phone.id).await.unwrap();
+        assert!(laptop.store().gateway().unwrap().enabled, "{ending}");
+        if ending != "closed" {
+            let request = Phone::new().pairing(&code, "Phone");
+            let _: PairingAnswer = laptop.send(pair(&code, &request)).await.read();
+            asked.recv().await.unwrap();
+        }
+        match ending {
+            "closed" => laptop.access.end_pairing().await,
+            "refused" => {
+                let answer = laptop.access.answer_pairing(&code.id, Answer::Refuse);
+                answer.await.unwrap();
+            }
+            "expired" => laptop.pass(CONFIRM_MS + 1),
+            _ => {
+                let answer = laptop.access.answer_pairing(&code.id, ALLOW);
+                answer.await.unwrap();
+            }
+        }
+        if ending == "allowed" {
+            let server = laptop.server();
+            eventually("the pairing is noticed", || {
+                !server.last_left.load(Ordering::SeqCst)
+            })
+            .await;
+            assert!(laptop.store().gateway().unwrap().enabled);
+        } else {
+            eventually("phone access turns off", || {
+                !laptop.store().gateway().unwrap().enabled
+            })
+            .await;
+        }
+    }
+}
+/// Setting up the first phone can be broken off and tried again.
+#[tokio::test]
+async fn a_first_pairing_that_fails_leaves_phone_access_on() {
+    let laptop = Laptop::on().await;
+    let _ = code(&laptop).await;
+    laptop.access.end_pairing().await;
+    assert!(!laptop.server().is_over().unwrap());
+    assert!(laptop.store().gateway().unwrap().enabled);
+}
+
+// -------------------------------------------------- Between check and change
+
+/// Stands where a request is after its signature was checked and before it
+/// does anything, while the laptop's user acts.
+#[tokio::test]
+async fn a_request_that_was_let_in_still_does_nothing_after_a_removal() {
+    for ending in ["removed", "may not", "off"] {
+        let laptop = Laptop::on().await;
+        let (phone, _other) = (laptop.phone(), laptop.phone());
+        let task = laptop.submit("numbers").id;
+        eventually("it runs", || laptop.state(&task) == Status::Running).await;
+        let server = laptop.server();
+        let expected = match ending {
+            "removed" => {
+                laptop.access.remove_phone(&phone.id).await.unwrap();
+                ErrorCode::Revoked
+            }
+            "may not" => {
+                let change = |d: &mut Device| d.capabilities = vec![Capability::View];
+                laptop.store().change_device(&phone.id, change).unwrap();
+                ErrorCode::Forbidden
+            }
+            _ => {
+                turn_off(&mut laptop.store()).unwrap();
+                ErrorCode::Unavailable
+            }
+        };
+        let before = laptop.store().task(&task).unwrap().sequence;
+        let mut routes = vec![Route::Cancel(task.clone())];
+        if ending != "may not" {
+            routes.push(Route::Tasks { before: None });
+            routes.push(Route::Task(task.clone()));
+            routes.push(Route::Stream(task.clone()));
+            routes.push(Route::Leave);
+        }
+        for route in routes {
+            let what = format!("{ending}: {route:?}");
+            let connection = Arc::new(Connection::default());
+            let acted = server.act(route, phone.id.clone(), &connection).await;
+            assert_eq!(acted.err(), Some(expected), "{what}");
+        }
+        assert_eq!(laptop.state(&task), Status::Running, "{ending}");
+        assert_eq!(laptop.store().task(&task).unwrap().sequence, before);
+        let device = laptop.store().device_record(&phone.id).unwrap().unwrap();
+        assert_eq!(device.revoked_at.is_some(), ending == "removed");
+    }
+}
+/// The change itself asks too, not only the reads around it.
+#[tokio::test]
+async fn cancelling_asks_under_its_own_lock() {
+    let laptop = Laptop::on().await;
+    let task = laptop.submit("numbers").id;
+    let refused = laptop.host.cancel_if(&task, |_| Err("no".into()));
+    assert_eq!(refused, Err("no".into()));
+    assert_eq!(laptop.store().task(&task).unwrap().cancellation, "none");
+}
+#[tokio::test]
+async fn no_phone_is_added_after_access_is_turned_off() {
+    let laptop = Laptop::on().await;
+    let (code, mut asked) = code(&laptop).await;
+    let request = Phone::new().pairing(&code, "Phone");
+    let _: PairingAnswer = laptop.send(pair(&code, &request)).await.read();
+    asked.recv().await.unwrap();
+    // The answer is on its way to this server when access goes off.
+    let server = laptop.server();
+    turn_off(&mut laptop.store()).unwrap();
+    assert!(server.answer_pairing(&code.id, ALLOW).is_err());
+    // Turning it on again doesn't bring the old dialog back to life either.
+    laptop.turn_on().await;
+    assert!(server.answer_pairing(&code.id, ALLOW).is_err());
+    assert!(laptop.access.answer_pairing(&code.id, ALLOW).await.is_err());
+    assert_eq!(laptop.store().devices().unwrap(), []);
+}
+
+// ------------------------------------------------------- More about pairing
+
+#[tokio::test]
+async fn of_two_claims_at_the_same_moment_one_wins() {
+    let laptop = Laptop::on().await;
+    for _ in 0..5 {
+        let (code, mut asked) = code(&laptop).await;
+        let requests = ["One", "Two"].map(|name| Phone::new().pairing(&code, name));
+        let calls = requests.each_ref().map(|request| pair(&code, request));
+        let [one, two] = calls.each_ref().map(|call| call.send(laptop.port));
+        let (one, two) = tokio::join!(one, two);
+        let (winner, loser) = if one.status == 200 {
+            ("One", two)
+        } else {
+            two.read::<PairingAnswer>();
+            ("Two", one)
+        };
+        assert_eq!(loser.error(), ErrorCode::PairingUsed);
+        assert_eq!(asked.recv().await.unwrap().name, winner);
+        assert!(asked.recv().await.is_none());
+    }
+}
+#[tokio::test]
+async fn an_old_code_and_its_dialog_end_when_a_new_pairing_starts() {
+    let laptop = Laptop::on().await;
+    let (old, mut asked) = code(&laptop).await;
+    let phone = Phone::new();
+    let request = phone.pairing(&old, "Phone");
+    let _: PairingAnswer = laptop.send(pair(&old, &request)).await.read();
+    asked.recv().await.unwrap();
+    let (new, _asked) = code(&laptop).await;
+    // Someone presses Allow in the old dialog.
+    assert!(laptop.access.answer_pairing(&old.id, ALLOW).await.is_err());
+    let again = laptop.send(pair(&old, &request)).await;
+    assert_eq!(again.error(), ErrorCode::NotFound);
+    let poll = format!("/v1/pairings/{}", old.id);
+    let poll = laptop.ask(&phone, "GET", &poll).await;
+    assert_eq!(poll.error(), ErrorCode::Unauthorized);
+    assert_eq!(laptop.store().devices().unwrap(), []);
+    // The old secret is no good for the new code.
+    let mut mixed = new.clone();
+    mixed.secret = old.secret.clone();
+    let reply = laptop
+        .send(pair(&new, &phone.pairing(&mixed, "Phone")))
+        .await;
+    assert_eq!(reply.error(), ErrorCode::Unauthorized);
+}
+#[tokio::test]
+async fn setting_the_clock_back_does_not_keep_a_code_alive() {
+    let laptop = Laptop::on().await;
+    let (code, _asked) = code(&laptop).await;
+    laptop.pass(PAIRING_MS + 1);
+    laptop.set_clock(-2 * PAIRING_MS as i64);
+    let request = Phone::new().pairing(&code, "Phone");
+    let reply = laptop.send(pair(&code, &request)).await;
+    assert_eq!(reply.error(), ErrorCode::NotFound);
+}
+#[tokio::test]
+async fn a_copied_poll_of_a_pairing_is_refused() {
+    let laptop = Laptop::on().await;
+    let (code, _asked) = code(&laptop).await;
+    let phone = Phone::new();
+    let request = phone.pairing(&code, "Phone");
+    let _: PairingAnswer = laptop.send(pair(&code, &request)).await.read();
+    let poll = phone.call(&laptop, "GET", &format!("/v1/pairings/{}", code.id));
+    assert_eq!(
+        laptop.send(poll.clone()).await.state(),
+        PairingState::Waiting
+    );
+    assert_eq!(laptop.send(poll).await.error(), ErrorCode::Replayed);
+}
+
+// ------------------------------------------------------------ What is sent
+
+#[tokio::test]
+async fn a_target_that_names_a_host_is_refused() {
+    let laptop = Laptop::on().await;
+    let phone = laptop.phone();
+    for host in [AUTHORITY, "example.org"] {
+        let call = phone.call(&laptop, "GET", "/v1/tasks");
+        let mut request = format!("GET http://{host}/v1/tasks HTTP/1.1\r\n");
+        for (name, value) in &call.headers {
+            request += &format!("{name}: {value}\r\n");
+        }
+        let reply = raw(laptop.port, format!("{request}\r\n").as_bytes()).await;
+        assert!(reply.starts_with("HTTP/1.1 403"), "{reply}");
+        // The very same request with a plain target is fine.
+        laptop.send(call).await.read::<RemoteTasks>();
+    }
+}
+#[tokio::test]
+async fn nothing_private_leaves_through_any_endpoint() {
+    let laptop = Laptop::on().await;
+    let phone = laptop.phone();
+    let task = laptop.submit("numbers").id;
+    laptop.host.cancel(&task).unwrap();
+    eventually("the worker ends", || !laptop.host.busy()).await;
+    {
+        let mut store = laptop.store();
+        let grant = Grant {
+            id: "grant-PRIVATE".into(),
+            device: store.device.clone(),
+            root: "/PRIVATE/folder".into(),
+            label: "Project".into(),
+            created_at: 1,
+            revoked_at: None,
+        };
+        store.save_grant(&grant).unwrap();
+        let mut waiting = store.task(&task).unwrap();
+        waiting.state = Status::WaitingForApproval;
+        waiting.error = Some("Can't open /PRIVATE/folder/x.md".into());
+        waiting.grant_id = Some(grant.id.clone());
+        waiting.settings.endpoint = "http://127.0.0.1:8080/PRIVATE".into();
+        waiting.settings.model = "/PRIVATE/models/tiny.gguf".into();
+        waiting.settings.model_path = Some("/PRIVATE/model.gguf".into());
+        let mut conversation = store.conversation(&waiting.conversation_id).unwrap();
+        let call = ToolCall {
+            id: "call-PRIVATE".into(),
+            name: "read_file".into(),
+            arguments: serde_json::json!({"path": "PRIVATE"}),
+        };
+        let mut result = Message::tool_result(&call, "PRIVATE file text".into(), false);
+        result.sources = vec!["team.md".into()];
+        conversation.messages.push(result);
+        conversation.messages[0].context = Some(serde_json::json!({
+            "kind": "page", "title": "Team", "url": "https://example.org/team",
+            "text": "PRIVATE page text"
+        }));
+        let approval = Approval {
+            id: "approval-1".into(),
+            task_id: task.clone(),
+            tool_call_id: "call-PRIVATE".into(),
+            device: store.device.clone(),
+            tool: "write_note".into(),
+            arguments: serde_json::json!({"path": "lead.md", "content": "The whole note."}),
+            target: "lead.md".into(),
+            expected_version: None,
+            binding: "binding-1".into(),
+            state: "pending".into(),
+            created_at: 5,
+            decided_at: None,
+            without_reading: false,
+        };
+        store
+            .save_with_approval(&mut waiting, Some(&conversation), "test", None, &approval)
+            .unwrap();
+    }
+    let list = laptop.ask(&phone, "GET", "/v1/tasks").await;
+    let read = laptop
+        .ask(&phone, "GET", &format!("/v1/tasks/{task}"))
+        .await;
+    let streamed = laptop.watch(&phone, &task).await.first().await;
+    let shown: RemoteTask = read.read();
+    assert_eq!(streamed, shown);
+    // What the phone should have is there, so the search below means something.
+    assert_eq!(shown.summary.folder.as_deref(), Some("Project"));
+    assert_eq!(shown.approvals[0].content, "The whole note.");
+    assert!(shown.approvals[0].laptop_only.is_some());
+    assert!(shown.messages.iter().any(|m| m.sources == ["team.md"]));
+    let cancel = format!("/v1/tasks/{task}/cancel");
+    let cancelled = laptop.ask(&phone, "POST", &cancel).await;
+    cancelled.read::<RemoteTask>();
+    let missing = laptop.ask(&phone, "GET", "/v1/tasks/PRIVATE-1").await;
+    let host_key = laptop.store().gateway().unwrap().public_key.unwrap();
+    for reply in [list, read, cancelled, missing] {
+        let text = reply.body;
+        for private in ["PRIVATE", "127.0.0.1", &host_key, &phone.public_key()] {
+            assert!(!text.contains(private), "{private} in {text}");
+        }
+    }
 }

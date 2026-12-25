@@ -101,6 +101,9 @@ pub struct Gateway {
     /// The public half of this laptop's key. Once it is set, a missing private
     /// key is an error to show, not a first run.
     pub public_key: Option<String>,
+    /// A time, in milliseconds, that the gateway's own clock hasn't reached in
+    /// any run. The next run starts from it, so no old request is new again.
+    pub reserved: u64,
 }
 impl Default for Gateway {
     fn default() -> Self {
@@ -109,6 +112,7 @@ impl Default for Gateway {
             port: DEFAULT_PORT,
             address: None,
             public_key: None,
+            reserved: 0,
         }
     }
 }
