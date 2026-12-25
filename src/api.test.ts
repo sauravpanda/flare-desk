@@ -1,5 +1,11 @@
 import { describe, expect, it, vi, afterEach } from "vitest";
-import { chat, consumeStream, getModels, normalizeEndpoint } from "./api";
+import {
+  chat,
+  checkModelLoaded,
+  consumeStream,
+  getModels,
+  normalizeEndpoint,
+} from "./api";
 import { defaults } from "./types";
 import { restore } from "./storage";
 const encoder = new TextEncoder();
@@ -31,8 +37,13 @@ describe("local endpoint boundary", () => {
     "http://localhost/private",
     "http://localhost?token=x",
     "file:///tmp/model",
+    "http://192.168.1.20:8080",
+    "not an address",
+    "",
   ])("rejects %s", (url) => {
-    expect(() => normalizeEndpoint(url)).toThrow();
+    expect(() => normalizeEndpoint(url)).toThrow(
+      "Use a local HTTP address, such as http://127.0.0.1:8080.",
+    );
   });
 });
 describe("SSE decoding", () => {
@@ -130,4 +141,57 @@ it("recovers safely from corrupt storage", () => {
       JSON.stringify({ settings: { endpoint: "https://remote.example" } }),
     ).settings,
   ).toEqual(defaults);
+});
+describe("a server that can't be used", () => {
+  const answer = (body: string | null, init: ResponseInit) =>
+    vi.stubGlobal("fetch", async () => new Response(body, init));
+  const json = { headers: { "Content-Type": "application/json" } };
+  const ask = () => chat(defaults, [], new AbortController().signal, () => {});
+
+  it.each([
+    ["a web page", "<html>", { headers: { "Content-Type": "text/html" } }],
+    ["other JSON", '{"hello":"world"}', json],
+    ["null", "null", json],
+    ["nothing", null, { status: 404 }],
+    ["a refusal", null, { status: 403 }],
+  ])("is named when it answers with %s", async (_, body, init) => {
+    answer(body, init);
+    await expect(getModels(defaults.endpoint)).rejects.toThrow(
+      "Something other than a Flare server",
+    );
+    await expect(ask()).rejects.toThrow("Something other than a Flare server");
+  });
+  it("is not blamed for its own errors", async () => {
+    answer(null, { status: 500 });
+    await expect(ask()).rejects.toThrow("Flare returned HTTP 500.");
+  });
+  it("is explained when it has no model", async () => {
+    answer('{"data":[]}', json);
+    await expect(getModels(defaults.endpoint)).rejects.toThrow("--model");
+    answer('{"status":"ok","model":null}', json);
+    await expect(checkModelLoaded(defaults.endpoint)).rejects.toThrow(
+      "no model loaded",
+    );
+  });
+  it("is given the benefit of the doubt without a health report", async () => {
+    for (const [body, init] of [
+      ['{"status":"ok","model":"flare-local"}', json],
+      ['{"status":"ok"}', json],
+      ["<html>", {}],
+      [null, { status: 404 }],
+    ] as const) {
+      answer(body, init);
+      await checkModelLoaded(defaults.endpoint);
+    }
+  });
+  it("is explained when it can't be reached or is too slow", async () => {
+    vi.stubGlobal("fetch", () => Promise.reject(new TypeError("fetch failed")));
+    await expect(ask()).rejects.toThrow("Could not reach Flare.");
+    vi.stubGlobal("fetch", () =>
+      Promise.reject(new DOMException("timed out", "TimeoutError")),
+    );
+    await expect(getModels(defaults.endpoint)).rejects.toThrow(
+      "did not answer in time",
+    );
+  });
 });
