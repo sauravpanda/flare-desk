@@ -96,31 +96,25 @@ fn draw(text: &str) -> Result<(usize, String), String> {
     Ok((size, path))
 }
 
-// The first button is the one that Return presses, so it is the safe one.
 const REFUSE: &str = "Don’t Allow";
 const ALLOW: &str = "Allow";
-const ALLOW_APPROVING: &str = "Allow, and Let It Approve Notes";
+const CANCEL: &str = "Cancel";
+/// Return presses the first button. The third also stands for a dialog that
+/// ended without a press, such as with Escape or the window's close button:
+/// the plugin reports that as this button's label. So both must refuse.
+fn buttons() -> MessageDialogButtons {
+    MessageDialogButtons::YesNoCancelCustom(REFUSE.into(), ALLOW.into(), CANCEL.into())
+}
 
 /// Asks the user about a phone that used the code. Runs on its own thread.
 fn ask(app: &AppHandle, access: &PhoneAccess, question: &PairingQuestion) {
-    let buttons = MessageDialogButtons::YesNoCancelCustom(
-        REFUSE.into(),
-        ALLOW.into(),
-        ALLOW_APPROVING.into(),
-    );
-    let pressed = app
-        .dialog()
-        .message(message(question))
-        .title("Pair this phone with Flare Desk?")
-        .kind(MessageDialogKind::Warning)
-        .buttons(buttons)
-        .blocking_show_with_result();
-    let answered = access.answer_pairing(&question.pairing, answer(&pressed));
+    let answer = put(app, question);
+    let answered = access.answer_pairing(&question.pairing, answer);
     // It fails when the time ran out or the pairing was closed meanwhile. A
     // refusal needs no more words then, but someone who allowed it must know.
     if let (Err(error), true) = (
         tauri::async_runtime::block_on(answered),
-        answer(&pressed) != Answer::Refuse,
+        answer != Answer::Refuse,
     ) {
         app.dialog()
             .message(error)
@@ -128,6 +122,16 @@ fn ask(app: &AppHandle, access: &PhoneAccess, question: &PairingQuestion) {
             .kind(MessageDialogKind::Error)
             .blocking_show();
     }
+}
+fn put(app: &AppHandle, question: &PairingQuestion) -> Answer {
+    let pressed = app
+        .dialog()
+        .message(message(question))
+        .title("Pair this phone with Flare Desk?")
+        .kind(MessageDialogKind::Warning)
+        .buttons(buttons())
+        .blocking_show_with_result();
+    answer(&pressed)
 }
 fn message(question: &PairingQuestion) -> String {
     let (first, last) = question.digits.split_at(question.digits.len() / 2);
@@ -139,14 +143,13 @@ fn message(question: &PairingQuestion) -> String {
         question.name, question.login
     )
 }
-/// Anything but a press of an Allow button refuses.
+/// Anything but a press of the Allow button refuses. Approving notes from a
+/// phone is a question of its own, which comes with that feature.
 fn answer(pressed: &MessageDialogResult) -> Answer {
-    let MessageDialogResult::Custom(label) = pressed else {
-        return Answer::Refuse;
-    };
-    match label.as_str() {
-        ALLOW => Answer::Allow { may_approve: false },
-        ALLOW_APPROVING => Answer::Allow { may_approve: true },
+    match pressed {
+        MessageDialogResult::Custom(label) if label == ALLOW => {
+            Answer::Allow { may_approve: false }
+        }
         _ => Answer::Refuse,
     }
 }
@@ -155,22 +158,67 @@ fn answer(pressed: &MessageDialogResult) -> Answer {
 mod tests {
     use super::*;
 
+    /// What `tauri-plugin-dialog` reports for a dialog with these buttons.
+    /// Systems that don't give labels say yes, no or cancel, and cancel is also
+    /// what a dialog that ended without a press gives. The plugin turns each
+    /// into the label in that place.
+    fn reported(result: MessageDialogResult) -> MessageDialogResult {
+        let MessageDialogButtons::YesNoCancelCustom(yes, no, cancel) = buttons() else {
+            panic!("the plugin reports other buttons differently");
+        };
+        MessageDialogResult::Custom(match result {
+            MessageDialogResult::Yes => yes,
+            MessageDialogResult::No => no,
+            MessageDialogResult::Cancel => cancel,
+            other => return other,
+        })
+    }
     #[test]
-    fn only_an_allow_button_lets_a_phone_in() {
-        let press = |label: &str| answer(&MessageDialogResult::Custom(label.into()));
-        assert_eq!(press(ALLOW), Answer::Allow { may_approve: false });
-        assert_eq!(press(ALLOW_APPROVING), Answer::Allow { may_approve: true });
-        assert_eq!(press(REFUSE), Answer::Refuse);
-        assert_eq!(press("allow"), Answer::Refuse);
-        // What a system gives that can't show our labels, or a closed dialog.
+    fn only_the_allow_button_lets_a_phone_in() {
+        let allowed = Answer::Allow { may_approve: false };
+        assert_eq!(answer(&reported(MessageDialogResult::No)), allowed);
+        // The first button, which Return presses.
+        assert_eq!(answer(&reported(MessageDialogResult::Yes)), Answer::Refuse);
+        // The third button, and a dialog that ended without a press.
+        let dismissed = reported(MessageDialogResult::Cancel);
+        assert_eq!(answer(&dismissed), Answer::Refuse);
         for other in [
             MessageDialogResult::Yes,
-            MessageDialogResult::Ok,
             MessageDialogResult::No,
+            MessageDialogResult::Ok,
             MessageDialogResult::Cancel,
+            MessageDialogResult::Custom("allow".into()),
         ] {
             assert_eq!(answer(&other), Answer::Refuse);
         }
+    }
+    /// The page can call every command in this list. None may answer a
+    /// pairing, so a new one is added here only after checking that.
+    #[test]
+    fn the_page_has_no_command_that_answers_a_pairing() {
+        let lib = include_str!("lib.rs");
+        let commands = lib.split("phones::phones_").skip(1);
+        let commands: Vec<_> = commands
+            .map(|rest| rest.split(',').next().unwrap().trim())
+            .collect();
+        let known = [
+            "status",
+            "setup",
+            "turn_on",
+            "retry",
+            "turn_off",
+            "rename",
+            "remove",
+            "pair",
+            "end_pairing",
+        ];
+        assert_eq!(commands, known);
+        // Only the dialog's own function answers.
+        let here = include_str!("phones.rs").split("mod tests").next().unwrap();
+        let (before, after) = here.split_once(".answer_pairing(").unwrap();
+        assert!(!after.contains(".answer_pairing("));
+        let inside = before.rsplit("\nfn ").next().unwrap();
+        assert!(inside.starts_with("ask("), "{inside}");
     }
     #[test]
     fn the_question_names_the_phone_its_login_and_the_digits() {

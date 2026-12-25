@@ -99,14 +99,14 @@ Port 7443 is deliberate. Funnel, Tailscale's public option, can listen only on 4
 
 ### The steps
 
-| Step | Laptop                                                                                                                                      | Phone                                                                                                       |
-| ---- | ------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| 1    | The user presses **Pair a phone**. The host makes a pairing ID and secret, and shows a QR code with a five-minute countdown.                |                                                                                                             |
-| 2    |                                                                                                                                             | The user opens **My laptop → Pair** and scans it inside the app, or pastes the same code as text.           |
-| 3    |                                                                                                                                             | The host checks the laptop's signed greeting against the key in the code, then creates its device key.      |
-| 4    | The host checks the proof and marks the code used.                                                                                          | It sends its public key, its name, and an HMAC made with the pairing secret. The secret itself is not sent. |
-| 5    | A native dialog shows the phone's name, its Tailscale login and a six-digit code: "Does your phone show 482 913?"                           | The same six digits, and "Confirm on your laptop".                                                          |
-| 6    | The user allows or refuses, and chooses whether this phone may approve notes. Return presses "Don't Allow", and closing the dialog refuses. | It polls until the answer, then shows the laptop's task list, or "Your laptop said no".                     |
+| Step | Laptop                                                                                                                                                       | Phone                                                                                                       |
+| ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------- |
+| 1    | The user presses **Pair a phone**. The host makes a pairing ID and secret, and shows a QR code with a five-minute countdown.                                 |                                                                                                             |
+| 2    |                                                                                                                                                              | The user opens **My laptop → Pair** and scans it inside the app, or pastes the same code as text.           |
+| 3    |                                                                                                                                                              | The host checks the laptop's signed greeting against the key in the code, then creates its device key.      |
+| 4    | The host checks the proof and marks the code used.                                                                                                           | It sends its public key, its name, and an HMAC made with the pairing secret. The secret itself is not sent. |
+| 5    | A native dialog shows the phone's name, its Tailscale login and a six-digit code: "Does your phone show 482 913?"                                            | The same six digits, and "Confirm on your laptop".                                                          |
+| 6    | The user allows or refuses, and only the "Allow" button allows. Return presses "Don't Allow". Esc, the close button and a dialog the system ends all refuse. | It polls until the answer, then shows the laptop's task list, or "Your laptop said no".                     |
 
 The code holds a format version, the address, the host's ID and public key, the pairing ID and the secret. The six digits come from a hash of both public keys, the pairing ID and nonces from both sides. They reveal the case where someone else used the code first.
 
@@ -299,15 +299,17 @@ It has an effect only once the default allow-all rule is removed, which affects 
 
 Each paired phone has a set of capabilities, kept on its row and checked on the laptop.
 
-| Capability | Allows                                                           | Default                                     |
-| ---------- | ---------------------------------------------------------------- | ------------------------------------------- |
-| `view`     | List and watch tasks and their conversations                     | On                                          |
-| `submit`   | Start a task without folder tools                                | On                                          |
-| `cancel`   | Stop a task, or deny an approval                                 | On                                          |
-| `approve`  | Approve the kind of action below                                 | Off. Offered in the laptop's pairing dialog |
-| `folders`  | Start a task that can read a folder already shared on the laptop | Off. A switch on the laptop                 |
+| Capability | Allows                                                           | Default                                    |
+| ---------- | ---------------------------------------------------------------- | ------------------------------------------ |
+| `view`     | List and watch tasks and their conversations                     | On                                         |
+| `submit`   | Start a task without folder tools                                | On                                         |
+| `cancel`   | Stop a task, or deny an approval                                 | On                                         |
+| `approve`  | Approve the kind of action below                                 | Off. Asked on its own, once task 10 exists |
+| `folders`  | Start a task that can read a folder already shared on the laptop | Off. A switch on the laptop                |
 
 A capability is widened only on the laptop, through a native dialog.
+
+The pairing dialog doesn't offer `approve`. Nothing uses it before task 10. Also, a system dialog has at most three buttons, and `tauri-plugin-dialog` reports one that was closed without a press as its third button. That place must therefore always refuse, and so must the first, which Return presses. That leaves one button that can allow something.
 
 ### Approving from the phone
 
@@ -439,11 +441,11 @@ The setup guide holds this as a checklist, with the versions used and the date.
 
 ### Product choices made here
 
-| Choice                                   | Decision                                                                                   | Why, and the alternative                                                                                                                                                                            |
-| ---------------------------------------- | ------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| May a phone approve notes?               | Yes: new files only, Face ID or passcode each time, off until chosen in the pairing dialog | A new file destroys nothing, and the approval shows all of it. Keeping approvals on the laptop is safer still, but leaves a task stuck until the user is back. Dropping task 10 gives that version. |
-| How much history does a phone see?       | All laptop conversations, without the contents of files the model read                     | Watching work started on the laptop is the point of the companion. Showing only the phone's own conversations would protect more if it is lost unlocked. Revocation limits that loss.               |
-| Does the app run with its window closed? | Not in this version. The phone says the app must be open                                   | A menu bar mode changes how the app behaves for everyone and keeps a listener alive unseen. It should be a separate task.                                                                           |
+| Choice                                   | Decision                                                                                     | Why, and the alternative                                                                                                                                                                            |
+| ---------------------------------------- | -------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| May a phone approve notes?               | Yes: new files only, Face ID or passcode each time, off until allowed in a dialog of its own | A new file destroys nothing, and the approval shows all of it. Keeping approvals on the laptop is safer still, but leaves a task stuck until the user is back. Dropping task 10 gives that version. |
+| How much history does a phone see?       | All laptop conversations, without the contents of files the model read                       | Watching work started on the laptop is the point of the companion. Showing only the phone's own conversations would protect more if it is lost unlocked. Revocation limits that loss.               |
+| Does the app run with its window closed? | Not in this version. The phone says the app must be open                                     | A menu bar mode changes how the app behaves for everyone and keeps a listener alive unseen. It should be a separate task.                                                                           |
 
 ## What sync and routing can build on
 
@@ -541,6 +543,7 @@ Each is one PR. Tasks 1 to 7 are the thin slice: pair, list tasks, watch one, ca
 
 **10. Approve from the phone.** Files: `host.rs`, `keys.rs`, `gateway.rs`, `companion.rs`, `contract.rs`, `export.rs`, `src/Companion.tsx`, `project.yml`, `Info.plist`.
 
+- [ ] The laptop asks whether a phone may approve notes in a native dialog of its own, after pairing, and the default is no.
 - [ ] Approve and deny both record the deciding device, and repeating either is safe.
 - [ ] Every rule under "Approving from the phone" has a test that breaks only that rule.
 - [ ] Deciding on both devices at once gives one decision and at most one write.

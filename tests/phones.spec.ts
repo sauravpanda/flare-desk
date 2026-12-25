@@ -25,6 +25,8 @@ class Laptop {
   /** Commands that fail, and what they say. */
   refuse: Record<string, string> = {};
   moved = false;
+  /** The status doesn't mention a new code yet. */
+  slow = false;
   status: any = {
     enabled: false,
     listening: false,
@@ -100,12 +102,13 @@ class Laptop {
         return;
       case "phones_pair": {
         const id = `pairing-${++this.codes}`;
-        this.status.pairing = {
+        const pairing = {
           id,
           state: "waiting",
           asking: false,
           secondsLeft: 300,
         };
+        this.status.pairing = this.slow ? null : pairing;
         return { id, text: `{"id":"${id}"}`, size: 21, path: "M0 0h1v1h-1z" };
       }
       case "phones_end_pairing":
@@ -235,6 +238,30 @@ test("an expired code can be replaced, and closing Settings ends a pairing", asy
   expect(laptop.count("phones_end_pairing")).toBe(0);
   await page.getByRole("button", { name: "Close settings" }).click();
   await expect.poll(() => laptop.count("phones_end_pairing")).toBe(1);
+});
+
+test("a new code isn't called over before the host mentions it", async ({
+  page,
+}) => {
+  const laptop = new Laptop(page).on();
+  laptop.slow = true;
+  await laptop.open();
+  await button(page, "Pair a phone").click();
+  await expect.poll(() => laptop.count("phones_pair")).toBe(1);
+  // Long enough for the page to ask for the status again.
+  await page.waitForTimeout(1500);
+  await expect(section(page).getByText("The pairing has ended")).toHaveCount(0);
+  await expect(button(page, "Make a new code")).toHaveCount(0);
+  laptop.status.pairing = {
+    id: "pairing-1",
+    state: "waiting",
+    asking: false,
+    secondsLeft: 300,
+  };
+  await expect(section(page).getByText("Time left: 5:00")).toBeVisible();
+  // Once it was mentioned, a code the host forgot is over.
+  laptop.status.pairing = null;
+  await expect(section(page).getByText("The pairing has ended")).toBeVisible();
 });
 
 test("renames and removes phones, and the last one turns access off", async ({

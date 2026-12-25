@@ -308,10 +308,21 @@ export default function PairedPhones() {
   const [code, setCode] = useState<PairingCode | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState("");
+  /** The latest pairing the host told of. Until then, a new code isn't over. */
+  const [known, setKnown] = useState<string | null>(null);
   const pairing = useRef(false);
+  const asked = useRef(0);
+  const shown = useRef(0);
 
   const refresh = useCallback(async () => {
-    setStatus(await pairedPhones!.status());
+    const turn = ++asked.current;
+    const next = await pairedPhones!.status();
+    // An answer that was overtaken by a newer one is out of date.
+    if (turn < shown.current) return next;
+    shown.current = turn;
+    setStatus(next);
+    if (next?.pairing) setKnown(next.pairing.id);
+    return next;
   }, []);
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -319,10 +330,8 @@ export default function PairedPhones() {
     // Release builds don't have the command, or anything to show.
     const poll = async () => {
       try {
-        const next = await pairedPhones!.status();
-        if (over) return;
-        setStatus(next);
-        if (next) timer = setTimeout(() => void poll(), POLL_MS);
+        const next = await refresh();
+        if (next && !over) timer = setTimeout(() => void poll(), POLL_MS);
       } catch {
         if (!over) setStatus(null);
       }
@@ -335,7 +344,7 @@ export default function PairedPhones() {
       if (pairing.current) void pairedPhones!.endPairing().catch(() => {});
       pairing.current = false;
     };
-  }, []);
+  }, [refresh]);
 
   const run: Run = async (name, action) => {
     setBusy(name);
@@ -412,7 +421,7 @@ export default function PairedPhones() {
           ))}
         </ul>
       )}
-      {status.enabled && code && (
+      {status.enabled && code && known === code.id && (
         <Pairing
           code={code}
           progress={progress}
