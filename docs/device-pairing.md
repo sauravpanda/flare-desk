@@ -1,6 +1,6 @@
 # Device pairing and the private gateway
 
-Status: in progress. The remote types, key storage, device records and gateway exist (tasks 2 to 4 below), but no released app can turn phone access on. This design covers the first deliverable of M2 in [roadmap #3](https://github.com/sauravpanda/flare-desk/issues/3): a paired phone that can safely submit, watch, approve and cancel tasks on its laptop. It answers [#9](https://github.com/sauravpanda/flare-desk/issues/9) and the paired-laptop part of [#10](https://github.com/sauravpanda/flare-desk/issues/10). Offline queues, history sync and automatic routing ([#11](https://github.com/sauravpanda/flare-desk/issues/11)) come later and are only kept possible here.
+Status: in progress. The remote types, key storage, device records, gateway and phone client exist (tasks 2 to 5 below), but no released app contains the last two. This design covers the first deliverable of M2 in [roadmap #3](https://github.com/sauravpanda/flare-desk/issues/3): a paired phone that can safely submit, watch, approve and cancel tasks on its laptop. It answers [#9](https://github.com/sauravpanda/flare-desk/issues/9) and the paired-laptop part of [#10](https://github.com/sauravpanda/flare-desk/issues/10). Offline queues, history sync and automatic routing ([#11](https://github.com/sauravpanda/flare-desk/issues/11)) come later and are only kept possible here.
 
 ## Question for the user
 
@@ -108,7 +108,7 @@ Port 7443 is deliberate. Funnel, Tailscale's public option, can listen only on 4
 | 5    | A native dialog shows the phone's name, its Tailscale login and a six-digit code: "Does your phone show 482 913?"                                            | The same six digits, and "Confirm on your laptop".                                                          |
 | 6    | The user allows or refuses, and only the "Allow" button allows. Return presses "Don't Allow". Esc, the close button and a dialog the system ends all refuse. | It polls until the answer, then shows the laptop's task list, or "Your laptop said no".                     |
 
-The code holds a format version, the address, the host's ID and public key, the pairing ID and the secret. The six digits come from a hash of both public keys, the pairing ID and nonces from both sides. They reveal the case where someone else used the code first.
+The code holds a format version, the address, the host's ID and public key, the pairing ID and the secret. It is plain JSON, the same in the QR code and as pasted text, and the phone refuses a format version it doesn't know. The six digits come from a hash of both public keys, the pairing ID and nonces from both sides. They reveal the case where someone else used the code first.
 
 The laptop signs its reply in step 4 over the phone's key and both nonces, and the phone checks it before showing any digits. Without that, someone who had photographed the code and controlled the connection could pair a key of their own, then try nonces until the phone showed the laptop's digits.
 
@@ -118,9 +118,16 @@ Rules:
 - The phone chooses its own ID and may repeat step 4 if the reply is lost. It gets the same reply, and the laptop asks once.
 - Once a phone has used the code, the user has two minutes to answer. Both times are measured so that setting the laptop's clock can't extend them.
 - If the last paired phone is removed while another is being paired, phone access stays on for that pairing and turns off if it ends without a phone. If the app ends during that pairing, phone access turns off at the next start.
+- Nothing in the ceremony names the laptop. The phone calls it by the first part of its address, such as "studio", which is only a label on the phone.
 - The device row is written only after the laptop confirms.
 - Scanning uses Tauri's barcode scanner plugin, which needs `NSCameraUsageDescription`. Desk does not register a link scheme for pairing: iOS lets another app claim the same custom scheme, and the link would carry the secret.
 - A phone can pair with several laptops in the data model. The first interface shows one.
+
+### Pairing again
+
+A phone that pairs again gets a new key and a new entry. Once that is saved, it asks the laptop with the old key to remove the old entry, and then deletes the old key. If the laptop can't be told, the phone says that the old entry has to be removed there. A request that is still unanswered moves to the new pairing.
+
+If the laptop no longer knows the pairing when the phone asks for the result, it may have been restarted after the user allowed it. The phone then asks for the task list with its new key. If the laptop accepts that, the pairing is complete.
 
 ### Rotation
 
@@ -140,7 +147,7 @@ On the laptop, **Remove** sets `revokedAt` on the device row. The row is kept, a
 - an approval it already sent, and the laptop already committed, finishes;
 - its running tasks continue, because the laptop owns them. The dialog offers "Also stop the task this phone started".
 
-When the phone learns it was revoked, it deletes its keys and the views it holds, and offers to pair again. "Forget this laptop" on the phone does the same and also asks the laptop to revoke it. If the laptop can't be reached, the phone says that the laptop still lists it.
+When the phone learns it was revoked, it deletes its keys and the views it holds, and offers to pair again. "Forget this laptop" on the phone does the same and also asks the laptop to revoke it. The phone tries once and briefly, and deletes its own part in any case. It then says whether the laptop was told, was not, or may have been: a lost answer doesn't prove that the laptop still lists the phone.
 
 ## The gateway
 
@@ -187,6 +194,18 @@ flare-desk-request-v1
 The laptop's greeting is signed the same way, over its own first line (`flare-desk-hello-v1`), the phone's nonce, the address, the host ID, the time, the app version and the lowest and highest protocol version, so neither signature can pass for the other and nothing in the greeting can be altered on the way. The host ID stops a request for one laptop working on another. Nonces are kept in memory for as long as their request's time is acceptable. The nonce is recorded only after the signature passes, so strangers can't fill the table. A replay is recognized by its nonce, never by comparing signatures: anyone can turn an ECDSA signature into a second valid one for the same text.
 
 **The gateway's clock.** The time in these requests is the gateway's own, which the phone learns from the signed greeting. It starts from the laptop's clock and then only moves forward, so setting the laptop's clock can't lock phones out or make an old request good again. The store holds a time up to ten minutes ahead that no run has reached, and the next run starts there or later. So it can differ from the time of day. It counts the time the laptop sleeps, because the phone's clock does too. The phone uses it only for signing, and asks for a new greeting when it gets `clock-skew`. A signed request that was refused as from the future is remembered, so it can't be used when its time comes. If time can't be reserved, the phone gets `unavailable`, because a new greeting wouldn't help.
+
+The phone asks for a new greeting before every request, one greeting at a time and not once per session. This notices soon when the name starts to lead to another machine, but it is no guarantee for the request that follows: that is a separate connection, which could lead elsewhere. The request's signature protects it there. An error in place of a greeting comes from nobody in particular and means only that the laptop wasn't reached. If the laptop is too busy to greet, or closes the connection without an answer, the phone asks up to three times, with short pauses of random length.
+
+A phone that sleeps between the greeting and its request gets `clock-skew`. It then gets a new greeting and repeats the request once if it only reads. It never repeats one that changes something: the laptop has said no, and the user decides. When signing, the phone adds at most 10 seconds to the time in the greeting, so a signed request is useless soon after, however long it was held up.
+
+**Everything the laptop answers after the greeting is protected only by HTTPS.** Whoever can end HTTPS at the laptop's name (see "Trust in Tailscale") can read those answers and forge them. Such a party could:
+
+- tell the phone that it was removed, so that it deletes its key and views. Pairing again then leaves the old entry on the laptop, and five of those fill its list until the user removes some;
+- show a false text or state for a task;
+- refuse a request in the laptop's name, so that the phone clears its record of an unanswered one.
+
+It could not make the laptop do anything. Tasks 9 and 10 add what is needed before more depends on these answers.
 
 ### Endpoints, version 1
 
@@ -237,7 +256,11 @@ A busy laptop answers `409 busy`. The gateway doesn't queue, and a refused reque
 | Cancel          | Cancelling a finished or cancelling task changes nothing                                                                                                                                         |
 | Approve or deny | The approval stores the deciding device and operation in the same commit as the decision. A repeat returns the current task; a different decision gets `409 already-decided`                     |
 
-The phone saves an unanswered operation before sending it. If the app dies, on reopening it asks `GET /v1/operations/{id}` and shows either the task or "Not sent. Send again?" It never resends on its own, so an old request can't start by surprise. Losing the connection never cancels a laptop task.
+The phone saves an unanswered operation before sending it. If the app dies, on reopening it asks `GET /v1/operations/{id}` and shows either the task or "Not sent. Send again?" It never resends on its own, so an old request can't start by surprise.
+
+A cancel is kept the same way, and the phone asks for the task to learn what became of it. One request can be unanswered at a time; another waits until it is settled. Only a clear refusal, or the task's own state, settles one. If the task is too long for the phone, its entry in the list is enough. A lost or unreadable answer, a server error and `replayed` do not: the last means that a copy of the request may have been carried out. While a request that got no answer could still arrive, for 75 seconds by the laptop's clock, the phone says that it is checking. Only then does it ask once more and say "Not sent". The one exception to resending is step 4 of pairing, which the laptop answers the same way each time.
+
+Losing the connection never cancels a laptop task.
 
 ### Streaming and reconnecting
 
@@ -270,6 +293,8 @@ When iOS suspends the app, the stream drops. On return the phone sends hello, re
 | Pairing code           | One use, 5 minutes, 5 wrong proofs                                                                                                                                                                  |
 
 Failures from strangers never lock out a paired phone. When a limit on silent or slow senders is reached, the one that has been stalling the longest is cut off to make room, because a real request arrives within moments. If all of them are newer than a few milliseconds, a new connection waits until one isn't. The gateway never drops a connection it hasn't read because it is busy. Telling paired logins from others doesn't wait for the store.
+
+The phone has limits of its own: 4 KiB for a greeting, an error or a pairing answer, 1 MiB for a page of tasks, and 16 MiB for a task or for what one stream sends. It waits 10 seconds for a greeting, because other requests wait behind it, 30 seconds for an answer and 11 minutes for a stream to end. After a lost connection it tries again after 1 second, then more slowly, up to every 30 seconds.
 
 Errors are `{ code, message }` with a fixed list of codes. The gateway writes no logs today. If it ever does, they may hold the endpoint, code, device ID and duration, and never bodies, headers, keys, pairing codes or titles. The diagnostic report adds only whether phone access is on and how many phones are paired.
 
@@ -512,9 +537,9 @@ Each is one PR. Tasks 1 to 7 are the thin slice: pair, list tasks, watch one, ca
 
 **5. Phone client.** Files: `companion.rs`, `companion_tests.rs`, `lib.rs`. Developed against fixed responses from task 2, then run against the gateway by whichever of 4 and 5 lands second.
 
-- [ ] Refuses plain HTTP, redirects, bad certificates, addresses outside `.ts.net`, and a wrong host key.
-- [ ] Reconnects after a cut and after suspension, and reports each state in the table above.
-- [ ] Learning of a revocation deletes the keys and views.
+- [x] Refuses plain HTTP, redirects, bad certificates, addresses outside `.ts.net`, and a wrong host key.
+- [x] Reconnects after a cut and after suspension, and reports each state in the table above.
+- [x] Learning of a revocation deletes the keys and views.
 
 **6. Laptop interface.** Files: `phones.rs`, `src/PairedPhones.tsx`, `src/host/companion.ts` (laptop calls), `src/App.tsx`, `lib.rs`, `tests/phones.spec.ts`.
 
@@ -523,6 +548,8 @@ Each is one PR. Tasks 1 to 7 are the thin slice: pair, list tasks, watch one, ca
 
 **7. Phone interface.** Files: `src/Companion.tsx`, `src/host/companion.ts` (phone calls), `src/App.tsx`, the capability and plist files, `tests/companion.spec.ts`. Tasks 6 and 7 share two files; whichever lands second rebases.
 
+- [ ] The app keeps one `Companion` for each laptop, and opens a new one after pairing again.
+- [ ] After pairing again, or after forgetting a laptop, the screen says when the laptop may still list the old entry.
 - [ ] Scan or paste, list, watch and stop, usable with VoiceOver and the keyboard.
 - [ ] The device that runs the work is always named.
 - [ ] The slice works between the Simulator and the desktop app on one Mac.
@@ -539,12 +566,15 @@ Each is one PR. Tasks 1 to 7 are the thin slice: pair, list tasks, watch one, ca
 - [ ] Checked on a real iPhone: Secure Enclave key, refused while locked, gone after a restore to another phone.
 - [ ] A lost reply during rotation leaves the phone working.
 - [ ] A request checked with the old key does nothing once the key is replaced: the key that verified it is passed to `still`, which compares it under the store lock.
+- [ ] The laptop signs its `revoked` answer over the request's nonce, and the phone deletes nothing without that signature.
+- [ ] A key left by an app that was killed in the middle of pairing is found and deleted. Today it stays in key storage unused, because `KeyStore` can't list keys.
 - [ ] Release builds for devices can't use the software key.
 
 **10. Approve from the phone.** Files: `host.rs`, `keys.rs`, `gateway.rs`, `companion.rs`, `contract.rs`, `export.rs`, `src/Companion.tsx`, `project.yml`, `Info.plist`.
 
 - [ ] The laptop asks whether a phone may approve notes in a native dialog of its own, after pairing, and the default is no.
 - [ ] Approve and deny both record the deciding device, and repeating either is safe.
+- [ ] What the user approves is bound to the text the phone shows. Otherwise a forged view could show one note and carry the real binding of another approval.
 - [ ] Every rule under "Approving from the phone" has a test that breaks only that rule.
 - [ ] Deciding on both devices at once gives one decision and at most one write.
 - [ ] Checked on a real iPhone: Face ID each time, with the file, folder and laptop named.
