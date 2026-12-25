@@ -391,7 +391,10 @@ async fn checksum_mismatch_deletes_the_file_and_installs_nothing() {
         !f.downloads.model_dir("tiny").join("tiny.gguf").exists(),
         "never under its real name"
     );
-    assert!(partials(&f).is_empty(), "the bad file is deleted");
+    assert!(
+        !f.downloads.partial(&f.model, &f.model.model).exists(),
+        "the bad file is deleted"
+    );
 }
 
 #[tokio::test]
@@ -442,7 +445,7 @@ async fn resume_after_pause_continues_from_the_partial_file() {
         tokio::spawn(async move { downloads.run(model, control).await })
     };
     // Pause once some of the model has arrived.
-    let part = f.downloads.partial(&f.model.model);
+    let part = f.downloads.partial(&f.model, &f.model.model);
     while Downloads::file_len(&part) < 20_000 {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
@@ -505,7 +508,7 @@ async fn cancel_stops_the_download_and_removes_partial_files() {
     .await;
     let f = fixture(entry(&server.base, &model, &tokenizer));
     f.downloads.start("tiny").unwrap();
-    let part = f.downloads.partial(&f.model.model);
+    let part = f.downloads.partial(&f.model, &f.model.model);
     while Downloads::file_len(&part) < 10_000 {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
@@ -530,6 +533,254 @@ async fn cancel_stops_the_download_and_removes_partial_files() {
     assert!(!part.exists());
 }
 
+fn both(model: &[u8], tokenizer: &[u8]) -> Vec<(&'static str, Vec<u8>)> {
+    vec![
+        ("model.gguf", model.to_vec()),
+        ("tokenizer.json", tokenizer.to_vec()),
+    ]
+}
+
+/// Whenever partial files are about to be deleted, gives another thread 200 ms
+/// to look, as the UI could. Collects what it saw left behind with no job.
+fn watch_cleanup(f: &Fixture) -> Arc<Mutex<Vec<String>>> {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (downloads, found) = (Arc::downgrade(&f.downloads), seen.clone());
+    let part = f.downloads.partial(&f.model, &f.model.tokenizer);
+    *f.downloads.before_discard.lock().unwrap() = Some(Box::new(move || {
+        let (downloads, found, part) = (downloads.clone(), found.clone(), part.clone());
+        let (done, looked) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let Some(downloads) = downloads.upgrade() else {
+                return;
+            };
+            let jobs = downloads.jobs.lock().unwrap();
+            if jobs.is_empty() && part.exists() {
+                found.lock().unwrap().push(part.display().to_string());
+            }
+            let _ = done.send(());
+        });
+        let _ = looked.recv_timeout(Duration::from_millis(200));
+    }));
+    seen
+}
+
+#[tokio::test]
+async fn a_cancelled_job_is_not_gone_until_its_files_are() {
+    let (model, tokenizer) = (body(10_000, 9), body(2_000, 10));
+    let server = serve(both(&model, &tokenizer), Behavior::default()).await;
+    let f = fixture(entry(&server.base, &model, &tokenizer));
+    let left = watch_cleanup(&f);
+    let part = f.downloads.partial(&f.model, &f.model.tokenizer);
+    std::fs::create_dir_all(part.parent().unwrap()).unwrap();
+    std::fs::write(&part, &tokenizer[..100]).unwrap();
+    let control = f.downloads.register("tiny");
+    f.downloads.cancel("tiny").unwrap();
+    let state = f.downloads.run(f.model.clone(), control).await;
+    assert_eq!(state, DownloadState::Cancelled);
+    assert!(!part.exists());
+    assert!(left.lock().unwrap().is_empty(), "{left:?}");
+}
+
+#[tokio::test]
+async fn cancelling_a_paused_download_keeps_new_ones_out_until_it_is_clean() {
+    let f = fixture(entry("http://127.0.0.1:9", b"model", b"tokenizer"));
+    let left = watch_cleanup(&f);
+    let part = f.downloads.partial(&f.model, &f.model.tokenizer);
+    std::fs::create_dir_all(part.parent().unwrap()).unwrap();
+    std::fs::write(&part, b"paused").unwrap();
+    f.downloads.cancel("tiny").unwrap();
+    assert!(!part.exists());
+    assert!(left.lock().unwrap().is_empty(), "{left:?}");
+}
+
+#[tokio::test]
+async fn a_cancel_outlasts_a_pause_and_a_failure() {
+    let (model, tokenizer) = (body(10_000, 9), body(2_000, 10));
+    let server = serve(
+        both(&model, &tokenizer),
+        Behavior {
+            slow: true,
+            ..Default::default()
+        },
+    )
+    .await;
+    let missing = serve(vec![], Behavior::default()).await;
+    for (base, pause) in [(&server.base, true), (&missing.base, false)] {
+        let f = fixture(entry(base, &model, &tokenizer));
+        let part = f.downloads.partial(&f.model, &f.model.tokenizer);
+        std::fs::create_dir_all(part.parent().unwrap()).unwrap();
+        std::fs::write(&part, &tokenizer[..100]).unwrap();
+        let control = f.downloads.register("tiny");
+        f.downloads.cancel("tiny").unwrap();
+        if pause {
+            f.downloads.pause("tiny");
+        }
+        let state = f.downloads.run(f.model.clone(), control).await;
+        assert_eq!(state, DownloadState::Cancelled, "pause: {pause}");
+        assert!(!part.exists());
+    }
+}
+
+#[tokio::test]
+async fn resuming_at_once_is_not_reported_as_still_paused() {
+    let (model, tokenizer) = (body(4_000_000, 9), body(2_000, 10));
+    let server = serve(
+        both(&model, &tokenizer),
+        Behavior {
+            slow: true,
+            ..Default::default()
+        },
+    )
+    .await;
+    let mut f = fixture(entry(&server.base, &model, &tokenizer));
+    // Resume from another thread the moment the pause is announced.
+    let target = Arc::new(Mutex::new(std::sync::Weak::<Downloads>::new()));
+    let resume = target.clone();
+    let (resumed, wait) = std::sync::mpsc::channel();
+    let runtime = tokio::runtime::Handle::current();
+    let downloads = Arc::new(
+        Downloads::new(
+            f.downloads.root.clone(),
+            vec![f.model.clone()],
+            reqwest::Client::new(),
+            Arc::new(move |p: &Progress| {
+                if p.state != DownloadState::Paused {
+                    return;
+                }
+                let downloads = resume.lock().unwrap().upgrade().unwrap();
+                let (resumed, runtime) = (resumed.clone(), runtime.clone());
+                let (done, started) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    let _runtime = runtime.enter();
+                    downloads.start("tiny").unwrap();
+                    let _ = done.send(());
+                    let _ = resumed.send(());
+                });
+                let _ = started.recv_timeout(Duration::from_millis(200));
+            }),
+        )
+        .with_free_space(|_| Ok(u64::MAX)),
+    );
+    *target.lock().unwrap() = Arc::downgrade(&downloads);
+    f.downloads = downloads.clone();
+    let control = downloads.register("tiny");
+    downloads.pause("tiny");
+    let state = downloads.run(f.model.clone(), control).await;
+    assert_eq!(
+        state,
+        DownloadState::Paused,
+        "{:?}",
+        downloads.list().models[0].download
+    );
+    tokio::task::spawn_blocking(move || wait.recv_timeout(Duration::from_secs(10)))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(downloads.control("tiny").is_some());
+    let shown = downloads.list().models[0].download.clone().unwrap();
+    assert_eq!(shown.state, DownloadState::Downloading);
+    downloads.cancel("tiny").unwrap();
+}
+
+/// Cancels from the event that announces verification, so the cancel always
+/// lands after every byte arrived: during the first file's check, then the last.
+#[tokio::test]
+async fn a_cancel_during_verification_never_installs() {
+    let (model, tokenizer) = (body(10_000, 9), body(2_000, 10));
+    let server = serve(both(&model, &tokenizer), Behavior::default()).await;
+    for checks in [1, 2] {
+        let dir = TempDir::new();
+        let model = entry(&server.base, &model, &tokenizer);
+        let control = Arc::new(AtomicU8::new(RUN));
+        let (signal, seen) = (control.clone(), AtomicUsize::new(0));
+        let downloads = Downloads::new(
+            dir.0.join("models"),
+            vec![model.clone()],
+            reqwest::Client::new(),
+            Arc::new(move |p: &Progress| {
+                if p.state == DownloadState::Verifying
+                    && seen.fetch_add(1, Ordering::SeqCst) + 1 == checks
+                {
+                    signal.store(CANCEL, Ordering::SeqCst);
+                }
+            }),
+        );
+        let state = downloads.run(model.clone(), control).await;
+        assert_eq!(state, DownloadState::Cancelled, "check {checks}");
+        let shown = downloads.list().models[0].download.clone().unwrap();
+        assert_eq!((shown.state, shown.received), (state, 0), "check {checks}");
+        assert!(downloads.installed("tiny").is_none());
+        for file in model.files() {
+            assert!(!downloads.partial(&model, file).exists());
+            assert!(!downloads.final_path(&model, file).exists());
+        }
+    }
+}
+
+/// The last moment a cancel can arrive: every file verified, none in place.
+#[tokio::test]
+async fn a_cancel_after_verification_still_installs_nothing() {
+    let (model, tokenizer) = (body(10_000, 9), body(2_000, 10));
+    let server = serve(both(&model, &tokenizer), Behavior::default()).await;
+    let f = fixture(entry(&server.base, &model, &tokenizer));
+    let control = f.downloads.register("tiny");
+    let result = f.downloads.download(&f.model, &control).await;
+    assert!(result.is_ok());
+    assert_eq!(partials(&f).len(), 2);
+    f.downloads.cancel("tiny").unwrap();
+    let state = f.downloads.finish(&f.model, &control, result);
+    assert_eq!(state, DownloadState::Cancelled);
+    assert!(partials(&f).is_empty());
+    assert!(!f.downloads.model_dir("tiny").exists());
+}
+
+#[tokio::test]
+async fn models_sharing_a_tokenizer_finish_on_their_own() {
+    let (model, tokenizer) = (body(10_000, 9), body(2_000, 10));
+    let server = serve(both(&model, &tokenizer), Behavior::default()).await;
+    let first = entry(&server.base, &model, &tokenizer);
+    let mut second = first.clone();
+    second.id = "other".into();
+    let f = fixture(first.clone());
+    let downloads = Downloads::new(
+        f.downloads.root.clone(),
+        vec![first.clone(), second.clone()],
+        reqwest::Client::new(),
+        Arc::new(|_: &Progress| {}),
+    );
+    let (one, two) = (downloads.register("tiny"), downloads.register("other"));
+    let tokenizers = [&first, &second].map(|m| downloads.partial(m, &m.tokenizer));
+    let results = (
+        downloads.download(&first, &one).await,
+        downloads.download(&second, &two).await,
+    );
+    assert!(tokenizers.iter().all(|part| part.exists()));
+    downloads.cancel("tiny").unwrap();
+    assert_eq!(
+        downloads.finish(&first, &one, results.0),
+        DownloadState::Cancelled
+    );
+    assert!(!tokenizers[0].exists() && tokenizers[1].exists());
+    // These two also share the model file, which real entries never do.
+    std::fs::write(downloads.partial(&second, &second.model), &model).unwrap();
+    assert_eq!(
+        downloads.finish(&second, &two, results.1),
+        DownloadState::Installed
+    );
+}
+
+#[tokio::test]
+async fn a_cancel_after_the_install_reports_it_installed() {
+    let (model, tokenizer) = (body(10_000, 9), body(2_000, 10));
+    let server = serve(both(&model, &tokenizer), Behavior::default()).await;
+    let f = fixture(entry(&server.base, &model, &tokenizer));
+    assert_eq!(run(&f).await, DownloadState::Installed);
+    f.downloads.cancel("tiny").unwrap();
+    assert!(f.downloads.installed("tiny").is_some());
+    let last = f.events.lock().unwrap().last().cloned().unwrap();
+    assert_eq!(last.state, DownloadState::Installed);
+}
+
 #[tokio::test]
 async fn suspend_pauses_and_returning_resumes() {
     let (model, tokenizer) = (body(300_000, 11), body(2_000, 12));
@@ -547,7 +798,7 @@ async fn suspend_pauses_and_returning_resumes() {
     .await;
     let f = fixture(entry(&server.base, &model, &tokenizer));
     f.downloads.start("tiny").unwrap();
-    let part = f.downloads.partial(&f.model.model);
+    let part = f.downloads.partial(&f.model, &f.model.model);
     while Downloads::file_len(&part) < 10_000 {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }

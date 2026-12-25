@@ -328,6 +328,9 @@ pub struct Downloads {
     status: Mutex<HashMap<String, Progress>>,
     #[cfg_attr(desktop, allow(dead_code))]
     suspended: Mutex<Vec<String>>,
+    /// Runs just before partial files are deleted, so tests can force the order.
+    #[cfg(test)]
+    before_discard: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
 }
 
 /// HTTPS only, and redirects only to allowed hosts.
@@ -377,6 +380,8 @@ impl Downloads {
             intact: Mutex::new(HashSet::new()),
             status: Mutex::new(HashMap::new()),
             suspended: Mutex::new(Vec::new()),
+            #[cfg(test)]
+            before_discard: Mutex::new(None),
         }
     }
     #[cfg(test)]
@@ -399,10 +404,15 @@ impl Downloads {
     pub fn model_dir(&self, id: &str) -> PathBuf {
         self.root.join(id)
     }
-    fn partial(&self, file: &CatalogFile) -> PathBuf {
-        self.root
-            .join(PARTIAL_DIR)
-            .join(format!("{}.part", file.sha256))
+    fn partial(&self, model: &CatalogModel, file: &CatalogFile) -> PathBuf {
+        // Models share a tokenizer. Each fetches its own copy, so that one
+        // finishing or being cancelled never takes it from another.
+        let name = if file.sha256 == model.tokenizer.sha256 {
+            format!("{}-{}.part", model.id, file.sha256)
+        } else {
+            format!("{}.part", file.sha256)
+        };
+        self.root.join(PARTIAL_DIR).join(name)
     }
     fn final_path(&self, model: &CatalogModel, file: &CatalogFile) -> PathBuf {
         self.model_dir(&model.id).join(&file.file)
@@ -422,7 +432,7 @@ impl Downloads {
                 if self.file_done(model, f) {
                     f.bytes
                 } else {
-                    Self::file_len(&self.partial(f)).min(f.bytes)
+                    Self::file_len(&self.partial(model, f)).min(f.bytes)
                 }
             })
             .sum()
@@ -751,13 +761,32 @@ impl Downloads {
     /// Runs one job to its end and records the outcome.
     pub async fn run(&self, model: CatalogModel, control: Arc<AtomicU8>) -> DownloadState {
         let result = self.download(&model, &control).await;
-        self.jobs.lock().unwrap().remove(&model.id);
+        self.finish(&model, &control, result)
+    }
+    /// Installs, keeps or deletes what `download` fetched, and says which.
+    fn finish(
+        &self,
+        model: &CatalogModel,
+        control: &AtomicU8,
+        result: Result<(), Stop>,
+    ) -> DownloadState {
+        // Held until the cleanup and the final state are done: once the job is
+        // gone, a new download may start on the same partial files.
+        let mut jobs = self.jobs.lock().unwrap();
+        jobs.remove(&model.id);
+        // A cancel wins however far the download got, and nothing can cancel it
+        // after this point.
+        let cancelled = control.load(Ordering::SeqCst) == CANCEL;
+        let result = match result {
+            Ok(()) if !cancelled => self.install(model),
+            other => other,
+        };
         let (state, message) = match result {
-            Ok(()) => (DownloadState::Installed, None),
-            Err(Stop::Paused(CANCEL)) => {
-                self.discard_partials(&model);
+            _ if cancelled => {
+                self.discard_partials(model);
                 (DownloadState::Cancelled, None)
             }
+            Ok(()) => (DownloadState::Installed, None),
             Err(Stop::Paused(SUSPEND)) => (
                 DownloadState::Paused,
                 Some(
@@ -768,11 +797,13 @@ impl Downloads {
             Err(Stop::Paused(_)) => (DownloadState::Paused, None),
             Err(Stop::Failed(message)) => (DownloadState::Failed, Some(message)),
         };
-        self.publish(self.progress(&model, state, 0.0, message));
+        self.publish(self.progress(model, state, 0.0, message));
         state
     }
 
-    async fn download(&self, model: &CatalogModel, control: &AtomicU8) -> Result<(), Stop> {
+    /// Fetches and verifies every missing file, leaving each as a partial file
+    /// for `install`.
+    async fn download(&self, model: &CatalogModel, control: &Arc<AtomicU8>) -> Result<(), Stop> {
         let partials = self.root.join(PARTIAL_DIR);
         std::fs::create_dir_all(&partials)
             .map_err(|_| Stop::Failed("Flare can't create its models folder.".into()))?;
@@ -782,29 +813,43 @@ impl Downloads {
             if self.file_done(model, file) {
                 continue;
             }
-            let part = self.partial(file);
+            let part = self.partial(model, file);
             self.fetch(model, file, &part, control, &mut meter).await?;
             self.publish(self.progress(model, DownloadState::Verifying, 0.0, None));
-            let (path, expected) = (part.clone(), file.sha256.clone());
-            let digest = tokio::task::spawn_blocking(move || sha256_file(&path))
-                .await
-                .map_err(|_| Stop::Failed("Checking the download failed.".into()))?
-                .map_err(|_| Stop::Failed("Flare can't read the downloaded file.".into()))?;
-            if digest != expected {
+            let (path, signal) = (part.clone(), control.clone());
+            let digest = tokio::task::spawn_blocking(move || {
+                hash_file(&path, |_| signal.load(Ordering::SeqCst) == RUN)
+            })
+            .await
+            .map_err(|_| Stop::Failed("Checking the download failed.".into()))?
+            .map_err(|_| Stop::Failed("Flare can't read the downloaded file.".into()))?;
+            let Some(digest) = digest else {
+                return Err(Stop::Paused(control.load(Ordering::SeqCst)));
+            };
+            if digest != file.sha256 {
                 let _ = std::fs::remove_file(&part);
                 return Err(Stop::Failed(format!(
                     "The downloaded {} didn't match its checksum, so Flare deleted it. Try the download again.",
                     file.file
                 )));
             }
-            let dir = self.model_dir(&model.id);
+        }
+        Ok(())
+    }
+    /// Moves the verified files into place. Call with `jobs` locked.
+    fn install(&self, model: &CatalogModel) -> Result<(), Stop> {
+        let dir = self.model_dir(&model.id);
+        for file in model.files() {
+            if self.file_done(model, file) {
+                continue;
+            }
             std::fs::create_dir_all(&dir)
-                .and_then(|()| std::fs::rename(&part, dir.join(&file.file)))
+                .and_then(|()| std::fs::rename(self.partial(model, file), dir.join(&file.file)))
                 .map_err(|_| {
                     Stop::Failed("Flare couldn't save the model. Check your free storage.".into())
                 })?;
-            exclude_from_backup(&dir);
         }
+        exclude_from_backup(&dir);
         Ok(())
     }
 
@@ -975,41 +1020,50 @@ impl Downloads {
     }
 
     pub fn pause(&self, id: &str) {
-        self.signal(id, PAUSE);
+        if let Some(control) = self.jobs.lock().unwrap().get(id) {
+            // A cancel that is still stopping the download wins.
+            let _ = control.compare_exchange(RUN, PAUSE, Ordering::SeqCst, Ordering::SeqCst);
+        }
     }
     /// Stops the download and deletes what it fetched.
     pub fn cancel(&self, id: &str) -> Result<(), String> {
         let model = self.model(id)?.clone();
-        if !self.signal(id, CANCEL) {
+        let jobs = self.jobs.lock().unwrap();
+        if let Some(control) = jobs.get(id) {
+            control.store(CANCEL, Ordering::SeqCst);
+        } else {
             // Not running: drop leftovers from a paused or earlier download.
+            // `jobs` stays locked, so no download starts on them meanwhile.
             self.discard_partials(&model);
-            self.publish(self.progress(&model, DownloadState::Cancelled, 0.0, None));
+            // The download may have finished just before the tap.
+            let state = match self.installed(id) {
+                Some(_) => DownloadState::Installed,
+                None => DownloadState::Cancelled,
+            };
+            self.publish(self.progress(&model, state, 0.0, None));
         }
         Ok(())
     }
-    fn signal(&self, id: &str, signal: u8) -> bool {
-        match self.jobs.lock().unwrap().get(id) {
-            Some(control) => {
-                control.store(signal, Ordering::SeqCst);
-                true
-            }
-            None => false,
-        }
-    }
+    /// Call with `jobs` locked.
     fn discard_partials(&self, model: &CatalogModel) {
+        #[cfg(test)]
+        if let Some(hook) = &*self.before_discard.lock().unwrap() {
+            hook();
+        }
         for f in model.files() {
-            let _ = std::fs::remove_file(self.partial(f));
+            let _ = std::fs::remove_file(self.partial(model, f));
         }
     }
 
     /// Deletes an installed model and anything partial for it.
     pub fn delete(&self, id: &str) -> Result<(), String> {
         let model = self.model(id)?.clone();
-        if self.signal(id, CANCEL) {
+        // Held to the end, so no download or check starts on vanishing files.
+        let jobs = self.jobs.lock().unwrap();
+        if let Some(control) = jobs.get(id) {
+            control.store(CANCEL, Ordering::SeqCst);
             return Err("Wait for the download to stop, then delete the model.".into());
         }
-        // Held to the end, so no download or check starts on vanishing files.
-        let _jobs = self.jobs.lock().unwrap();
         self.not_checking(id)?;
         self.discard_partials(&model);
         match std::fs::remove_dir_all(self.model_dir(id)) {
@@ -1135,9 +1189,6 @@ fn parse_content_range(value: &str) -> Option<(u64, u64)> {
     (end + 1 == total && start <= end).then_some((start, total))
 }
 
-pub fn sha256_file(path: &Path) -> std::io::Result<String> {
-    Ok(hash_file(path, |_| true)?.expect("never stopped"))
-}
 /// SHA-256 of a file. `step` gets the size of each chunk read and returns
 /// whether to go on; `None` means it stopped.
 fn hash_file(path: &Path, mut step: impl FnMut(u64) -> bool) -> std::io::Result<Option<String>> {
