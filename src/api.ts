@@ -79,23 +79,37 @@ export async function getModels(
   const models = body.data.flatMap((m: { id?: unknown } | null) =>
     typeof m?.id === "string" ? [m.id] : [],
   );
-  if (!models.length) throw new Error(noModel);
+  if (!models.length) throw new NoModelError();
   return models;
 }
 
+/** The server is there but was started without a model. */
+export class NoModelError extends Error {
+  constructor() {
+    super(noModel);
+  }
+}
+
 /**
- * Fails when the server says it has no model. Flare lists a model name even
- * then, and only /health tells; a server without /health is not judged by it.
+ * Whether the server can be used, and the models it lists. The status line and
+ * Test connection both ask this, so they agree. Flare lists a model name even
+ * without a model, and only /health tells; a server without /health is not
+ * judged by it.
  */
-export async function checkModelLoaded(endpoint: string): Promise<void> {
+export async function checkServer(
+  endpoint: string,
+  signal: AbortSignal = AbortSignal.timeout(5000),
+): Promise<string[]> {
+  const models = await getModels(endpoint, signal);
   const health = await fetch(`${normalizeEndpoint(endpoint)}/health`, {
     redirect: "manual",
-    signal: AbortSignal.timeout(5000),
+    signal,
   })
     .then((response) => (response.ok ? response.json() : null))
     .catch(() => null);
   if (health?.status === "ok" && health.model === null)
-    throw new Error(noModel);
+    throw new NoModelError();
+  return models;
 }
 
 // SSE events may split anywhere, including inside a UTF-8 character or CRLF pair.

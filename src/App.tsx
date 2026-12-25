@@ -30,8 +30,9 @@ import {
   X,
   Zap,
 } from "lucide-react";
-import { checkModelLoaded, getModels, normalizeEndpoint } from "./api";
+import { checkServer, NoModelError, normalizeEndpoint } from "./api";
 import { desk, desktopTools, historyFiles, nativeModels } from "./host/client";
+import { closedTwice } from "./host/closed";
 import NativeModelFields, { fileName, type ModelState } from "./NativeModel";
 import {
   isActive,
@@ -105,10 +106,12 @@ export default function App() {
   const error = problem.text;
   const setError = (text: string) => setProblem({ text });
   const storageError = host.error;
-  const [status, setStatus] = useState<"checking" | "online" | "offline">(
-    "checking",
-  );
+  const [status, setStatus] = useState<ServerStatus>("checking");
   const [offlineEndpoint, setOfflineEndpoint] = useState<string | null>(null);
+  /** Takes what Test connection found, so the status line says the same. */
+  const showTested = useRef<(endpoint: string, status: ServerStatus) => void>(
+    () => {},
+  );
   const [showSettings, setShowSettings] = useState(false);
   // "Save as note": the answer being saved and the host's draft for it.
   const [noteDraft, setNoteDraft] = useState<{
@@ -295,29 +298,39 @@ export default function App() {
     }
     const { endpoint } = settings;
     let abort: AbortController | undefined;
-    let offline = false;
+    let state: ServerStatus = "checking";
     // A replaced check is aborted, which says nothing about the server.
     let current = true;
+    const show = (next: ServerStatus) => {
+      state = next;
+      setStatus(next);
+      setOfflineEndpoint(next === "offline" ? endpoint : null);
+    };
     async function check() {
       if (abort) return;
       const running = (abort = new AbortController());
       const timer = setTimeout(() => running.abort(), 5000);
-      try {
-        await getModels(endpoint, running.signal);
-        offline = false;
-      } catch {
-        offline = true;
-      }
+      const found = await serverStatus(checkServer(endpoint, running.signal));
       clearTimeout(timer);
+      // Test connection may have answered meanwhile, and aborted this one.
+      if (abort !== running) return;
       abort = undefined;
-      if (!current) return;
-      setStatus(offline ? "offline" : "online");
-      setOfflineEndpoint(offline ? endpoint : null);
+      if (current) show(found);
     }
+    showTested.current = (tested, result) => {
+      if (tested !== endpoint) return;
+      abort?.abort();
+      abort = undefined;
+      show(result);
+    };
     // The server may be started after the app. Rechecks are quiet: the status
-    // stays offline until one succeeds.
+    // stays as it is until one succeeds.
     const recheck = () => {
-      if (offline && document.visibilityState === "visible") void check();
+      if (
+        (state === "offline" || state === "no-model") &&
+        document.visibilityState === "visible"
+      )
+        void check();
     };
     setStatus("checking");
     setOfflineEndpoint(null);
@@ -327,6 +340,7 @@ export default function App() {
     document.addEventListener("visibilitychange", recheck);
     return () => {
       current = false;
+      showTested.current = () => {};
       abort?.abort();
       clearInterval(retry);
       window.removeEventListener("focus", recheck);
@@ -753,6 +767,21 @@ export default function App() {
                   )}
                 </div>
               )}
+              {activeTask &&
+                closedTwice(host.snapshot!.tasks, activeTask, settings) && (
+                  <div role="note" className="closed-note">
+                    <span>
+                      Flare Desk closed during the last two replies from this
+                      model. If you didn’t close it yourself, the model may need
+                      more memory than this device has. You can still retry, or
+                      choose a smaller model{isPhone ? "" : " or a server"} in
+                      Settings.
+                    </span>
+                    <button onClick={() => setShowSettings(true)}>
+                      Open Settings
+                    </button>
+                  </div>
+                )}
               {activeTask && (
                 <div className="task-status" aria-label="Task progress">
                   Task {activeTask.id.slice(0, 8)} · {activeTask.state} · Device{" "}
@@ -925,8 +954,10 @@ export default function App() {
                       ? "Local server connected"
                       : status === "checking"
                         ? "Connecting to Flare…"
-                        : "Local server offline"}
-                  {status === "offline" && (
+                        : status === "no-model"
+                          ? "Local server has no model loaded"
+                          : "Local server offline"}
+                  {(status === "offline" || status === "no-model") && (
                     <button
                       onClick={() =>
                         onDevice && modelStore
@@ -977,6 +1008,7 @@ export default function App() {
             setOnboarding(true);
           }}
           onPreviewAppearance={setPreviewAppearance}
+          onTested={(endpoint, result) => showTested.current(endpoint, result)}
           onClose={() => {
             setPreviewAppearance(null);
             setShowSettings(false);
@@ -1027,6 +1059,12 @@ function SetupChoices({
   );
 }
 
+type ServerStatus = "checking" | "online" | "offline" | "no-model";
+const serverStatus = (check: Promise<unknown>): Promise<ServerStatus> =>
+  check.then(
+    () => "online",
+    (error) => (error instanceof NoModelError ? "no-model" : "offline"),
+  );
 const onboardingKey = "flare-desk-onboarding";
 const noMessages: Message[] = [];
 const appearanceOptions = [
@@ -1041,6 +1079,7 @@ function SettingsDialog({
   onClose,
   onGuide,
   onPreviewAppearance,
+  onTested,
 }: {
   settings: Settings;
   onSave: (settings: Settings) => void;
@@ -1048,6 +1087,7 @@ function SettingsDialog({
   /** Reopens the guided model setup. */
   onGuide: () => void;
   onPreviewAppearance: (appearance: Appearance) => void;
+  onTested: (endpoint: string, status: ServerStatus) => void;
 }) {
   const [form, setForm] = useState(settings);
   const [result, setResult] = useState("");
@@ -1068,8 +1108,10 @@ function SettingsDialog({
     setTesting(true);
     setResult("");
     try {
-      const available = await getModels(form.endpoint);
-      await checkModelLoaded(form.endpoint);
+      const endpoint = normalizeEndpoint(form.endpoint);
+      const checked = checkServer(endpoint);
+      void serverStatus(checked).then((status) => onTested(endpoint, status));
+      const available = await checked;
       setModels(available);
       setForm((prev) => ({
         ...prev,
