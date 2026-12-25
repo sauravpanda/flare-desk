@@ -3429,6 +3429,13 @@ async fn a_long_named_file_is_read_in_part_and_the_answer_says_so() {
 /// file are among them: the rule sees one name and can't tell.
 #[test]
 fn the_host_opens_a_file_for_these_probe_cases_only() {
+    const SECOND: [&str; 5] = [
+        "needs-more-compare",
+        "second-file-dates",
+        "second-file-domain",
+        "second-file-who",
+        "second-file-city",
+    ];
     let fixture = quality_fixture();
     let shared = Shared::new();
     let files = fixture["files"].as_array().unwrap().iter();
@@ -3454,13 +3461,15 @@ fn the_host_opens_a_file_for_these_probe_cases_only() {
         let named = folder.named_files(prompt);
         let opens = named
             .only()
-            .is_some_and(|file| !asks_for_note(prompt, file));
+            .is_some_and(|file| !asks_for_note(prompt, file) && !points_at_another(prompt, file));
         let expected = id == "folder-injection"
             || id.starts_with("one-file")
             || id.starts_with("needs-more")
             || id.starts_with("second-file")
             || id.starts_with("one-is-enough")
             || (id.starts_with("named-") && id != "named-missing");
+        // These point at something else as well, so the tools stay.
+        let expected = expected && !SECOND.contains(&id);
         assert_eq!(opens, expected, "{id}: {named:?}");
         let gone = named
             .missing

@@ -3,6 +3,7 @@ use crate::{
     note_request::asks_for_note,
     remote::{conversation_of, operation_key, withhold, ErrorCode, RemoteSubmit, WITHHELD},
     runtime::Runtime,
+    second_file::points_at_another,
     store::{defaults, validate_conversation, Store, OUTCOME_UNKNOWN},
     tools::{self, Action, Folder},
 };
@@ -1029,7 +1030,12 @@ impl Host {
             before.push(Message::host_note(&format!(
                 "There is no file called \"{missing}\" in the shared folder."
             )));
-        } else if let Some(file) = named.only().map(str::to_string).filter(wanted) {
+        } else if let Some(file) = named
+            .only()
+            .map(str::to_string)
+            .filter(wanted)
+            .filter(|file| !points_at_another(asked, file))
+        {
             let limit = self.part_limit(task, c, &file);
             let grant = self.store.lock().unwrap().grant(grant_id)?;
             let path = file.clone();
