@@ -100,6 +100,7 @@ npx playwright install chromium
 npm run test:e2e         # Browser flows with a simulated server and native bridge
 npm run test:extension   # Builds and tests the Chrome extension
 cargo test --locked --manifest-path src-tauri/Cargo.toml
+scripts/test-alone.sh    # Rust tests that start another process, run one at a time
 cargo check --locked --manifest-path src-tauri/Cargo.toml
 npm run tauri build      # Native application and platform bundles
 ```

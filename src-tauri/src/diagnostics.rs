@@ -26,6 +26,8 @@ fn error_category(error: &str) -> &'static str {
         ("Could not reach Flare", "server-unreachable"),
         ("Flare returned HTTP", "server-error"),
         ("Flare: ", "server-error"),
+        ("Something other than a Flare server", "server-not-flare"),
+        ("The server at this address points", "server-not-flare"),
         ("Runtime generation failed", "server-error"),
         ("Malformed response event", "server-response-invalid"),
         ("Invalid UTF-8 response", "server-response-invalid"),

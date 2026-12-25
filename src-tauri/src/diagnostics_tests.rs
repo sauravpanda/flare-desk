@@ -180,6 +180,9 @@ fn the_apps_own_errors_have_a_category() {
     for start in [
         "Could not reach Flare",
         "Flare returned HTTP",
+        "Something other than a Flare server",
+        "The server at this address points",
+        "On-device generation failed",
         "Malformed response event",
         "Response connection interrupted",
         "The response ended unexpectedly",

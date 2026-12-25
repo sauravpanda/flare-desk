@@ -1256,3 +1256,96 @@ async fn a_failed_load_of_a_corrupt_catalog_model_takes_it_out_of_use() {
     assert!(error.contains("Download again"), "{error}");
     assert_eq!(native.loads(), loads, "the engine never opened it");
 }
+
+const FULL_DISK_ROOT: &str = "FLARE_TEST_FULL_DISK_ROOT";
+fn big_files() -> (Vec<u8>, Vec<u8>) {
+    (body(3_000_000, 41), body(1_000, 42))
+}
+/// The same models folder with a new server, as after opening the app again.
+async fn at(root: PathBuf) -> (Fixture, Server) {
+    let (model, tokenizer) = big_files();
+    let server = serve(both(&model, &tokenizer), Behavior::default()).await;
+    let mut f = fixture(entry(&server.base, &model, &tokenizer));
+    f.downloads = Arc::new(
+        Downloads::new(
+            root,
+            vec![f.model.clone()],
+            reqwest::Client::new(),
+            Arc::new(|_: &Progress| {}),
+        )
+        .with_free_space(|_| Ok(u64::MAX)),
+    );
+    (f, server)
+}
+/// Run by the test below, in a process that may only write small files.
+#[tokio::test]
+#[ignore = "needs a limit on file sizes; run by the test below"]
+async fn download_without_room() {
+    let Ok(root) = std::env::var(FULL_DISK_ROOT) else {
+        return;
+    };
+    let (f, _server) = at(root.into()).await;
+    f.downloads.start("tiny").unwrap();
+    idle(&f).await;
+    let shown = listed(&f).download.unwrap();
+    assert_eq!(shown.state, DownloadState::Failed);
+    assert_eq!(
+        shown.message.as_deref(),
+        Some("Flare couldn't write the download. Check your free storage.")
+    );
+    assert!(f.downloads.installed("tiny").is_none());
+}
+/// The system refuses to write partway through, as it does on a full disk
+/// (a file size limit is the one way to get that without a disk to fill).
+/// The process then ends with the download unfinished, as when the app quits.
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "starts a process; run by scripts/test-alone.sh"]
+async fn a_download_that_runs_out_of_room_says_so_and_resumes_after_reopening() {
+    let dir = TempDir::new();
+    let root = dir.0.join("models");
+    // 2,048 blocks of 512 bytes: a third of the model.
+    let child = std::process::Command::new("sh")
+        .args([
+            "-c",
+            "trap '' XFSZ; ulimit -f 2048; exec \"$0\" --exact --ignored models::models_tests::download_without_room",
+        ])
+        .arg(std::env::current_exe().unwrap())
+        .env(FULL_DISK_ROOT, &root)
+        .output()
+        .unwrap();
+    let output = String::from_utf8_lossy(&child.stdout);
+    assert!(child.status.success(), "{output}");
+    assert!(output.contains("1 passed"), "{output}");
+
+    let (f, server) = at(root).await;
+    let part = f.downloads.partial(&f.model, &f.model.model);
+    let kept = Downloads::file_len(&part);
+    assert!(kept > 0 && kept < f.model.model.bytes, "{kept}");
+    let shown = listed(&f).download.unwrap();
+    assert_eq!(shown.state, DownloadState::Paused);
+    assert_eq!(
+        shown.message.as_deref(),
+        Some("The download stopped when Flare closed. Resume to pick up where it left off.")
+    );
+    assert_eq!(run(&f).await, DownloadState::Installed);
+    let asked = server.ranges.lock().unwrap().last().cloned().flatten();
+    assert_eq!(asked, Some(kept), "it continued instead of starting over");
+    let installed = f.downloads.installed("tiny").unwrap();
+    assert_eq!(std::fs::read(installed.model).unwrap(), big_files().0);
+}
+
+#[tokio::test]
+async fn a_selected_download_whose_file_was_deleted_can_be_downloaded_again() {
+    let (f, _server, model) = installed(Behavior::default()).await;
+    std::fs::remove_file(model_path(&f)).unwrap();
+    assert_eq!(
+        refusal(&f).unwrap(),
+        "Tiny isn't fully downloaded. Finish the download in Settings."
+    );
+    assert!(listed(&f).installed.is_none());
+    f.downloads.start("tiny").unwrap();
+    idle(&f).await;
+    assert!(refusal(&f).is_none());
+    assert_eq!(std::fs::read(model_path(&f)).unwrap(), model);
+}
