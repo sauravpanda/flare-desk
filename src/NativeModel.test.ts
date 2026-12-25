@@ -14,22 +14,22 @@ describe("on-device model settings", () => {
       describeModel({
         name: "qwen3-0.6b-q8_0",
         bytes: 639_447_744,
-        contextTokens: 512,
+        contextTokens: 4096,
         threads: 4,
       }),
-    ).toBe("Ready: qwen3-0.6b-q8_0 · 639.4 MB · 512-token context · 4 threads");
+    ).toBe("Ready: qwen3-0.6b-q8_0 · 639.4 MB · 4096-token context · 4 threads");
     expect(
       describeModel({
         name: "tiny",
         bytes: 1,
-        contextTokens: 512,
+        contextTokens: 4096,
         threads: null,
       }),
-    ).toBe("Ready: tiny · 0.1 MB · 512-token context");
+    ).toBe("Ready: tiny · 0.1 MB · 4096-token context");
   });
   it("states the engine's limits", () => {
     expect(nativeLimits).toMatch(
-      /Qwen3.*1\.7B.*Q8_0, Q4_K_M, Q4_0 or F32.*512-token/,
+      /Qwen3.*1\.7B.*Q8_0, Q4_K_M, Q4_0 or F32.*4,096 tokens/,
     );
   });
 });

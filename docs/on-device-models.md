@@ -9,10 +9,12 @@ A new desktop user may have no server. If the configured server doesn't answer, 
 The engine is a preview.
 
 - **Models:** dense Qwen3 up to 1.7B parameters, with Q8_0, Q4_K_M, Q4_0 or F32 weights, plus a `tokenizer.json`.
-- **Context:** 512 tokens, shared by the instructions, the conversation and the reply. The app drops the oldest turns to fit, then shortens the reply limit from 256 to 128 to 64 tokens.
+- **Context:** 4,096 tokens on desktop and 1,024 on phones, shared by the instructions, the conversation and the reply. The app drops the oldest turns to fit, then shortens the reply limit from 512 (256 on phones) down to 64 tokens. The engine accepts up to 4,096 since [flarellm#579](https://github.com/sauravpanda/flarellm/pull/579).
+- **Memory:** besides the weights, a full 4,096-token context took 1.3 GB for Qwen3 0.6B on an M1 Max, against 0.3 GB at 512 (flarellm's measurements). It grows with the conversation and is kept until the model is unloaded. Phones use less because this has not been measured on one.
+- **Speed:** the engine reads the whole conversation again for every reply and every tool step, so the wait before the first word grows with the chat.
 - **Compute:** CPU only. Phones use up to 4 threads; desktops use the engine's default thread pool.
-- **Stopping:** stopping a reply stops the engine before its next token. The initial read of the prompt cannot be interrupted.
-- **Folder tools:** the tool instructions are about 2,400 characters, an estimated 550 tokens, so they are not expected to fit this context.
+- **Stopping:** stopping a reply stops the engine before its next token. While it is still reading the prompt, it stops within 256 tokens.
+- **Folder tools:** the instructions take about 330 tokens with the default system prompt. The tools are offered only when those, one result and a short reply fit the context.
 
 ## Choosing a model
 

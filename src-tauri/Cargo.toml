@@ -29,12 +29,12 @@ fs2 = "0.4"
 tauri-plugin-dialog = "2"
 # The Android phone actuator (accessibility service). Loads everywhere; acts only on Android.
 tauri-plugin-phone = { path = "../plugins/tauri-plugin-phone" }
-# In-process CPU inference (typed Rust API from sauravpanda/flarellm#550; Q4_0 and Q4_K_M from #568).
-flarellm-native = { git = "https://github.com/sauravpanda/flarellm", rev = "2816b3050f467534820cef423f6c381724d741af" }
+# In-process CPU inference (typed Rust API from sauravpanda/flarellm#550; Q4_0 and Q4_K_M from #568, 4,096-token context from #579).
+flarellm-native = { git = "https://github.com/sauravpanda/flarellm", rev = "8c3e9158bb3e04e9ea7f8c507e54c7a670144c56" }
 
 [dev-dependencies]
 # The engine's own tokenizer, to check what the model is sent token by token.
-flarellm-core = { git = "https://github.com/sauravpanda/flarellm", rev = "2816b3050f467534820cef423f6c381724d741af" }
+flarellm-core = { git = "https://github.com/sauravpanda/flarellm", rev = "8c3e9158bb3e04e9ea7f8c507e54c7a670144c56" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # The login keychain, which holds this laptop's identity for paired phones.

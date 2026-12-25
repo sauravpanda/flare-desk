@@ -499,12 +499,30 @@ impl Runtime for Runtimes {
     }
 }
 
-/// Context the on-device engine is loaded with: its maximum today.
-pub const NATIVE_CONTEXT: usize = flare_native::MAX_CONTEXT;
+/// Context the on-device engine is loaded with. Desktops use the engine's
+/// maximum; a full one takes about 1.3 GB besides the weights. Phones stay
+/// lower: a longer context costs memory (about 230 KB a token) and waiting,
+/// since the engine reads the whole prompt again for every reply, and neither
+/// has been measured on a phone yet.
+pub const NATIVE_CONTEXT: usize = if cfg!(mobile) {
+    1024
+} else {
+    flare_native::MAX_CONTEXT
+};
 /// Reply lengths to try, longest first, when a conversation is long enough that
 /// prompt plus reply would overflow the context.
-pub(crate) const NATIVE_REPLY_TOKENS: [usize; 3] = [256, 128, 64];
-pub const NATIVE_LIMITS: &str = "On-device models are a preview: Flare runs dense Qwen3 models up to 1.7B parameters with Q8_0, Q4_K_M, Q4_0 or F32 weights, plus their tokenizer.json, with a 512-token context.";
+pub(crate) const NATIVE_REPLY_TOKENS: [usize; 4] = [512, 256, 128, 64];
+/// The reply lengths worth trying with this context. The longest is for
+/// contexts that can spare it; elsewhere it would push out the conversation.
+fn reply_tokens(context: usize) -> impl Iterator<Item = usize> {
+    let longest = (context / 4).max(256);
+    NATIVE_REPLY_TOKENS
+        .into_iter()
+        .filter(move |&reply| reply <= longest)
+}
+fn native_limits() -> String {
+    format!("On-device models are a preview: Flare runs dense Qwen3 models up to 1.7B parameters with Q8_0, Q4_K_M, Q4_0 or F32 weights, plus their tokenizer.json, with a {NATIVE_CONTEXT}-token context.")
+}
 
 /// A GGUF model and its tokenizer, as chosen in Settings.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -620,7 +638,7 @@ impl FlareNative {
             Ok(ModelInfo {
                 name: model_name(&files.model),
                 bytes,
-                context_tokens: NATIVE_CONTEXT as u32,
+                context_tokens: this.options.context as u32,
                 threads: this.options.threads.map(NonZeroUsize::get),
             })
         })
@@ -782,28 +800,34 @@ fn fit_request(
         .map(|i| i.saturating_sub(systems))
         .unwrap_or(0)
         .min(turns.len().saturating_sub(1));
+    let context = engine.context();
     let mut fits = |input: Vec<ChatMessage>, max_tokens: usize| {
         let request = GenerationRequest::messages(input, max_tokens);
-        match engine.begin(request.clone()) {
-            Ok(_) => {
-                engine.reset()?;
-                Ok(Some(request))
-            }
-            Err(EngineError::ContextOverflow) => Ok(None),
-            Err(error) => Err(error),
-        }
+        let prompt = engine.count_tokens(&request.input)?;
+        Ok::<_, EngineError>((prompt + max_tokens <= context).then_some(request))
     };
+    // The first index in `from..to` whose prompt fits. Starting later only
+    // removes turns, so a binary search finds it; a long chat would otherwise
+    // be tokenized once per turn it has to drop.
+    let mut first_fit =
+        |from: usize, to: usize, max_tokens: usize, input: &dyn Fn(usize) -> Vec<ChatMessage>| {
+            let (mut low, mut high, mut found) = (from, to, None);
+            while low < high {
+                let middle = low + (high - low) / 2;
+                match fits(input(middle), max_tokens)? {
+                    Some(request) => (high, found) = (middle, Some(request)),
+                    None => low = middle + 1,
+                }
+            }
+            Ok::<_, EngineError>(found)
+        };
+    let from_turn = |start: usize| [&system[..], &turns[start..]].concat();
     // The most recent earlier exchange: the two turns before the question.
     let recent = question.saturating_sub(2);
-    let ranges = [(0, recent), (recent + 1, question)];
-    for (first, last) in ranges {
-        for max_tokens in NATIVE_REPLY_TOKENS {
-            for start in first..=last {
-                let mut input = system.clone();
-                input.extend_from_slice(&turns[start..]);
-                if let Some(request) = fits(input, max_tokens)? {
-                    return Ok(request);
-                }
+    for (first, last) in [(0, recent), (recent + 1, question)] {
+        for max_tokens in reply_tokens(context) {
+            if let Some(request) = first_fit(first, last + 1, max_tokens, &from_turn)? {
+                return Ok(request);
             }
         }
     }
@@ -811,10 +835,13 @@ fn fit_request(
     // reply: keep the question and the newest turns after it, dropping the
     // oldest exchange only once no reply length fits with it.
     for keep_from in question + 2..turns.len() {
-        for max_tokens in NATIVE_REPLY_TOKENS {
-            let mut input = system.clone();
-            input.push(turns[question].clone());
-            input.extend_from_slice(&turns[keep_from..]);
+        for max_tokens in reply_tokens(context) {
+            let input = [
+                &system[..],
+                &turns[question..=question],
+                &turns[keep_from..],
+            ]
+            .concat();
             if let Some(request) = fits(input, max_tokens)? {
                 return Ok(request);
             }
@@ -837,7 +864,7 @@ fn fit_request(
 /// A message for the user, and whether the engine must be reloaded.
 pub fn describe(error: &EngineError) -> (String, bool) {
     let message = match error {
-        EngineError::UnsupportedModel => format!("This model can't run on this device yet. {NATIVE_LIMITS}"),
+        EngineError::UnsupportedModel => format!("This model can't run on this device yet. {}", native_limits()),
         EngineError::MissingPackedWeights => "This model's weights are not in a layout the on-device engine can run. Use a Q8_0, Q4_K_M, Q4_0 or F32 export.".into(),
         EngineError::Io(_) => "Flare can't open the model file. Choose it again in Settings.".into(),
         EngineError::Model(detail) => format!("Flare can't read this model file ({detail}). Choose a GGUF model in Settings."),
