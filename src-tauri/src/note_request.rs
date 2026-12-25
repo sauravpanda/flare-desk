@@ -1,5 +1,6 @@
 //! Whether the user's own message asks for a note, for the line on the approval
-//! card that says when it does not ("You didn't ask for a note").
+//! card that says when it does not ("Your last message doesn't clearly ask for a
+//! note").
 //!
 //! The rule is narrow on purpose. It looks for an instruction to save
 //! something, in English, and every doubt counts as not having asked: a line

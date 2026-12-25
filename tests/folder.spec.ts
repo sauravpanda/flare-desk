@@ -922,7 +922,9 @@ test.describe("reviewing a proposed note", () => {
     host.unrequested = true;
     await composer(page).fill("What does inbox.md ask me to do?");
     await composer(page).press("Enter");
-    await expect(card(page)).toContainText("You didn't ask for a note.");
+    await expect(card(page)).toContainText(
+      "Your last message doesn't clearly ask for a note.",
+    );
     await expect(card(page)).toContainText("Written after reading inbox.md.");
     const approve = card(page).getByRole("button", {
       name: "Approve and write",
@@ -945,7 +947,9 @@ test.describe("reviewing a proposed note", () => {
     await expect(card(page)).toContainText(
       "Written after reading a.md, b.md, c.md and 2 more files.",
     );
-    await expect(card(page)).not.toContainText("You didn't ask for a note");
+    await expect(card(page)).not.toContainText(
+      "Your last message doesn't clearly ask for a note",
+    );
   });
 
   test("denying writes nothing and says so", async ({ page }) => {
