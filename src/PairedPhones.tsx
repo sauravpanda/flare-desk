@@ -310,7 +310,10 @@ export default function PairedPhones() {
   const [error, setError] = useState("");
   /** The latest pairing the host told of. Until then, a new code isn't over. */
   const [known, setKnown] = useState<string | null>(null);
+  /** The status below is an old one, because the last question for it failed. */
+  const [stale, setStale] = useState(false);
   const pairing = useRef(false);
+  const closed = useRef(false);
   const asked = useRef(0);
   const shown = useRef(0);
 
@@ -321,24 +324,29 @@ export default function PairedPhones() {
     if (turn < shown.current) return next;
     shown.current = turn;
     setStatus(next);
+    setStale(false);
     if (next?.pairing) setKnown(next.pairing.id);
     return next;
   }, []);
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let over = false;
-    // Release builds don't have the command, or anything to show.
+    let available = false;
+    closed.current = false;
     const poll = async () => {
       try {
-        const next = await refresh();
-        if (next && !over) timer = setTimeout(() => void poll(), POLL_MS);
+        available = (await refresh()) !== null;
       } catch {
-        if (!over) setStatus(null);
+        // Release builds don't have the command, so it never worked there and
+        // there is nothing to show. If it did work, it may again.
+        if (!over) setStale(available);
       }
+      if (available && !over) timer = setTimeout(() => void poll(), POLL_MS);
     };
     void poll();
     return () => {
       over = true;
+      closed.current = true;
       clearTimeout(timer);
       // Closing this screen ends a pairing that still waits.
       if (pairing.current) void pairedPhones!.endPairing().catch(() => {});
@@ -363,7 +371,10 @@ export default function PairedPhones() {
   const pair = () =>
     void run("pair", async () => {
       pairing.current = true;
-      setCode(await pairedPhones!.pair());
+      const next = await pairedPhones!.pair();
+      // Closing the screen couldn't end this one, which didn't exist yet.
+      if (closed.current) await pairedPhones!.endPairing();
+      else setCode(next);
     });
   const closePairing = () => {
     pairing.current = false;
@@ -386,6 +397,11 @@ export default function PairedPhones() {
   return (
     <section className="phones" aria-labelledby="phones-title">
       <h3 id="phones-title">Phones (developer preview)</h3>
+      {stale && (
+        <p className="error-text" role="alert">
+          This couldn’t be refreshed and may be out of date. Trying again.
+        </p>
+      )}
       {!status.enabled && (
         <>
           {status.address && (

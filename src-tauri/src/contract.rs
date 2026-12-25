@@ -104,6 +104,16 @@ pub struct Message {
     /// the reply.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unread_file: Option<String>,
+    /// Assistant only: a phone asked, so the model did not get the contents of
+    /// the files and pages that came before in this conversation. Recorded by
+    /// the host.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub withheld: bool,
+    /// User only: the ID of the paired phone that wrote this message, as the
+    /// host recorded it. Empty once exported, which keeps that a phone wrote
+    /// it, but not which.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phone: Option<String>,
 }
 impl Message {
     pub fn new(role: &str, content: String) -> Self {
@@ -117,6 +127,8 @@ impl Message {
             sources: Vec::new(),
             written: None,
             unread_file: None,
+            withheld: false,
+            phone: None,
             tool_call_id: None,
             name: None,
             is_error: false,
@@ -268,6 +280,22 @@ pub struct Task {
     /// restart (`needs_review`). Absent until they give one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review: Option<Review>,
+    /// The paired phone that asked for this task; none means this device.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<RemoteOrigin>,
+    /// It answers a message that a phone wrote, also when it was retried on
+    /// this device. So it gets no folder and nothing the phone may not see.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub limited: bool,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteOrigin {
+    /// The phone's ID in this device's list of paired phones.
+    pub device: String,
+    /// SHA-256 of what it asked for, so that a repeated request is recognized
+    /// and another one under the same ID is refused.
+    pub request_hash: String,
 }
 /// What the user said about an action the host could not account for. The host
 /// never fills this in from its own look at the file.
@@ -405,6 +433,10 @@ pub struct Snapshot {
     pub grants: Vec<Grant>,
     #[serde(default)]
     pub approvals: Vec<Approval>,
+    /// The names of the phones that wrote a message here, by ID, also of those
+    /// that were removed.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub phones: std::collections::BTreeMap<String, String>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
