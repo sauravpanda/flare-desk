@@ -389,6 +389,8 @@ pub fn view(
 fn message(m: &Message) -> RemoteMessage {
     let role = match m.role.as_str() {
         "user" if m.is_host_note() => RemoteRole::HostNote,
+        // "Save as note", or a file it opened: the host's doing, no reply.
+        "assistant" if m.name.as_deref() == Some(HOST_NOTE) => RemoteRole::HostNote,
         "user" => RemoteRole::User,
         "assistant" => RemoteRole::Assistant,
         "tool" => RemoteRole::Tool,
