@@ -9,9 +9,16 @@ import app.tauri.annotation.InvokeArg
 import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Invoke
 import app.tauri.plugin.Plugin
+import java.util.concurrent.Executors
+
+/** Rust adds `startByMs` to every call; missing, the call is already too late. */
+@InvokeArg
+open class TimedArgs {
+  var startByMs: Long = 0
+}
 
 @InvokeArg
-class TreeArgs {
+class TreeArgs : TimedArgs() {
   var maxDepth: Int = 24
   var maxNodes: Int = 300
   var maxTextChars: Int = 120
@@ -24,19 +31,20 @@ class TargetArgs {
   var x: Int? = null
   var y: Int? = null
   var id: Int? = null
-  var generation: Long? = null
 }
 
 @InvokeArg
-class TapArgs {
+class TapArgs : TimedArgs() {
   var target: TargetArgs? = null
+  var generation: Long? = null
   var longPress: Boolean = false
 }
 
 @InvokeArg
-class TypeTextArgs {
+class TypeTextArgs : TimedArgs() {
   var text: String = ""
   var node: Int? = null
+  var generation: Long? = null
   var append: Boolean = false
 }
 
@@ -47,24 +55,26 @@ class PointArgs {
 }
 
 @InvokeArg
-class SwipeArgs {
+class SwipeArgs : TimedArgs() {
   var from: PointArgs? = null
   var to: PointArgs? = null
+  var generation: Long? = null
   var durationMs: Long = 300
 }
 
 @InvokeArg
-class PressArgs {
+class PressArgs : TimedArgs() {
   var key: String = ""
+  var generation: Long? = null
 }
 
 @InvokeArg
-class LaunchArgs {
+class LaunchArgs : TimedArgs() {
   var `package`: String = ""
 }
 
 @InvokeArg
-class ScreenshotArgs {
+class ScreenshotArgs : TimedArgs() {
   var maxDimension: Int = 720
   var quality: Int = 70
 }
@@ -81,36 +91,39 @@ class StatusDump(
  * The bridge Rust calls (`run_mobile_plugin("tree", …)`). Argument ranges are
  * checked in Rust before they get here; this side only refuses to act while
  * the service is off and reports what the phone did.
+ *
+ * Tauri runs commands on the UI thread. All but the two that only look
+ * something up move to one worker thread, which also keeps them in order.
  */
 @TauriPlugin
 class PhonePlugin(private val activity: Activity) : Plugin(activity) {
-  private fun service(invoke: Invoke): PhoneAccessibilityService? {
-    val service = PhoneAccessibilityService.instance
-    if (service == null) {
-      invoke.reject(
-        "Flare Desk's accessibility service is off. Turn it on under Settings > Accessibility > Flare Desk, then try again.",
-        "serviceNotEnabled",
-      )
-    }
-    return service
-  }
+  private val worker = Executors.newSingleThreadExecutor { Thread(it, "phone-control") }
 
   private fun fail(invoke: Invoke, error: Throwable) {
-    if (error is PhoneException) invoke.reject(error.message, error.code)
-    else invoke.reject(error.message ?: "The phone action failed.", "failed")
+    val code = (error as? PhoneException)?.code ?: "failed"
+    invoke.reject(error.message ?: "The phone action failed.", code)
   }
 
-  private inline fun guarded(invoke: Invoke, block: () -> Unit) {
-    try {
-      block()
-    } catch (e: Throwable) {
-      fail(invoke, e)
+  /** Runs a call on the worker and answers with what it returns. */
+  private fun <A : TimedArgs> answer(invoke: Invoke, type: Class<A>, work: PhoneAccessibilityService.(A, Deadline) -> Any) {
+    worker.execute {
+      try {
+        val args = invoke.parseArgs(type)
+        val due = Deadline(args.startByMs)
+        due.check()
+        val service = PhoneAccessibilityService.instance ?: throw PhoneException(
+          "serviceNotEnabled",
+          "Flare Desk's accessibility service is off. Turn it on under Settings > Accessibility > Flare Desk, then try again.",
+        )
+        invoke.resolveObject(service.work(args, due))
+      } catch (e: Throwable) {
+        fail(invoke, e)
+      }
     }
   }
 
-  private fun <T : Any> complete(invoke: Invoke): (Result<T>) -> Unit = { result ->
-    result.fold({ invoke.resolveObject(it) }, { fail(invoke, it) })
-  }
+  private fun <T : Any> required(value: T?, name: String): T =
+    value ?: throw PhoneException("invalid", "\"$name\" is required.")
 
   @Command
   fun status(invoke: Invoke) {
@@ -128,76 +141,55 @@ class PhonePlugin(private val activity: Activity) : Plugin(activity) {
 
   /** Android has no in-app grant for accessibility services: send the user to the system page. */
   @Command
-  fun requestPermission(invoke: Invoke) = guarded(invoke) {
+  fun requestPermission(invoke: Invoke) {
     val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
     intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    activity.startActivity(intent)
-    invoke.resolve()
+    try {
+      activity.startActivity(intent)
+      invoke.resolve()
+    } catch (e: Exception) {
+      fail(invoke, e)
+    }
   }
 
   @Command
-  fun tree(invoke: Invoke) = guarded(invoke) {
-    val args = invoke.parseArgs(TreeArgs::class.java)
-    val service = service(invoke) ?: return
-    invoke.resolveObject(service.dumpTree(args.maxDepth, args.maxNodes, args.maxTextChars, args.visibleOnly))
+  fun tree(invoke: Invoke) = answer(invoke, TreeArgs::class.java) { args, _ ->
+    dumpTree(PhoneAccessibilityService.ReadOptions(args.maxDepth, args.maxNodes, args.maxTextChars, args.visibleOnly))
   }
 
   @Command
-  fun screenshot(invoke: Invoke) = guarded(invoke) {
-    val args = invoke.parseArgs(ScreenshotArgs::class.java)
-    val service = service(invoke) ?: return
-    service.screenshot(args.maxDimension, args.quality, complete(invoke))
+  fun screenshot(invoke: Invoke) = answer(invoke, ScreenshotArgs::class.java) { args, _ ->
+    screenshot(args.maxDimension, args.quality)
   }
 
   @Command
-  fun tap(invoke: Invoke) = guarded(invoke) {
-    val args = invoke.parseArgs(TapArgs::class.java)
-    val target = args.target ?: throw PhoneException("invalid", "\"target\" is required.")
-    val service = service(invoke) ?: return
+  fun tap(invoke: Invoke) = answer(invoke, TapArgs::class.java) { args, due ->
+    val target = required(args.target, "target")
+    val generation = required(args.generation, "generation")
     when (target.kind) {
-      "point" -> service.tapAt(
-        (target.x ?: throw PhoneException("invalid", "\"x\" is required.")).toFloat(),
-        (target.y ?: throw PhoneException("invalid", "\"y\" is required.")).toFloat(),
-        args.longPress,
-        complete(invoke),
-      )
-      "node" -> service.tapNode(
-        target.id ?: throw PhoneException("invalid", "\"id\" is required."),
-        target.generation,
-        args.longPress,
-        complete(invoke),
-      )
+      "point" -> tapPoint(required(target.x, "x"), required(target.y, "y"), generation, args.longPress, due)
+      "node" -> tapNode(required(target.id, "id"), generation, args.longPress, due)
       else -> throw PhoneException("invalid", "\"target.kind\" must be point or node.")
     }
   }
 
   @Command
-  fun typeText(invoke: Invoke) = guarded(invoke) {
-    val args = invoke.parseArgs(TypeTextArgs::class.java)
-    val service = service(invoke) ?: return
-    invoke.resolveObject(service.typeText(args.text, args.node, args.append))
+  fun typeText(invoke: Invoke) = answer(invoke, TypeTextArgs::class.java) { args, due ->
+    typeText(args.text, required(args.node, "node"), required(args.generation, "generation"), args.append, due)
   }
 
   @Command
-  fun swipe(invoke: Invoke) = guarded(invoke) {
-    val args = invoke.parseArgs(SwipeArgs::class.java)
-    val from = args.from ?: throw PhoneException("invalid", "\"from\" is required.")
-    val to = args.to ?: throw PhoneException("invalid", "\"to\" is required.")
-    val service = service(invoke) ?: return
-    service.swipe(from.x.toFloat(), from.y.toFloat(), to.x.toFloat(), to.y.toFloat(), args.durationMs, complete(invoke))
+  fun swipe(invoke: Invoke) = answer(invoke, SwipeArgs::class.java) { args, due ->
+    val from = required(args.from, "from")
+    val to = required(args.to, "to")
+    swipe(from.x, from.y, to.x, to.y, args.durationMs, required(args.generation, "generation"), due)
   }
 
   @Command
-  fun press(invoke: Invoke) = guarded(invoke) {
-    val args = invoke.parseArgs(PressArgs::class.java)
-    val service = service(invoke) ?: return
-    invoke.resolveObject(service.press(args.key))
+  fun press(invoke: Invoke) = answer(invoke, PressArgs::class.java) { args, due ->
+    press(args.key, args.generation, due)
   }
 
   @Command
-  fun launch(invoke: Invoke) = guarded(invoke) {
-    val args = invoke.parseArgs(LaunchArgs::class.java)
-    val service = service(invoke) ?: return
-    invoke.resolveObject(service.launch(args.`package`))
-  }
+  fun launch(invoke: Invoke) = answer(invoke, LaunchArgs::class.java) { args, due -> launch(args.`package`, due) }
 }

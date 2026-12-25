@@ -72,6 +72,32 @@ pub fn swipe(swipe: &Swipe) -> Result<()> {
             "A swipe needs two different points; use tap for one.",
         ));
     }
+    // Points are range-checked above, so this cannot overflow.
+    let (dx, dy) = (
+        i64::from(swipe.to.x - swipe.from.x),
+        i64::from(swipe.to.y - swipe.from.y),
+    );
+    let squared = dx * dx + dy * dy;
+    if squared < i64::from(MIN_SWIPE_DISTANCE).pow(2) {
+        return Err(invalid(format!(
+            "A swipe must cover at least {MIN_SWIPE_DISTANCE} pixels; a shorter one acts as a tap."
+        )));
+    }
+    // distance / seconds < speed, squared to stay in integers.
+    if squared * 1_000_000 < (MIN_SWIPE_SPEED * i64::from(swipe.duration_ms)).pow(2) {
+        return Err(invalid(format!(
+            "The swipe is too slow and would act as a long press; move at least {MIN_SWIPE_SPEED} pixels per second."
+        )));
+    }
+    Ok(())
+}
+
+pub fn press(press: &Press) -> Result<()> {
+    if press.key == Key::Back && press.generation.is_none() {
+        return Err(invalid(
+            "\"generation\" is required for back: read the screen first.",
+        ));
+    }
     Ok(())
 }
 

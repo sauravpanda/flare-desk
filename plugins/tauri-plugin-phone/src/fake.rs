@@ -14,7 +14,7 @@ pub enum FakeAction {
     Tap(Tap),
     TypeText(TypeText),
     Swipe(Swipe),
-    Press(Key),
+    Press(Press),
     Launch(String),
 }
 
@@ -25,6 +25,8 @@ struct State {
     screen: Size,
     nodes: Vec<Node>,
     generation: u64,
+    /// The screen as last read, until an action uses it up.
+    read: Option<(Option<String>, Vec<Node>)>,
     installed: Vec<String>,
     actions: Vec<FakeAction>,
     screenshot_calls: u32,
@@ -52,6 +54,7 @@ impl FakePhone {
                 },
                 nodes: Vec::new(),
                 generation: 0,
+                read: None,
                 installed: Vec::new(),
                 actions: Vec::new(),
                 screenshot_calls: 0,
@@ -118,6 +121,78 @@ impl FakePhone {
     }
 }
 
+impl State {
+    /// Uses up the read an action names, and returns what it showed.
+    fn take_read(&mut self, generation: u64) -> Result<Vec<Node>> {
+        if generation != self.generation || self.read.is_none() {
+            return Err(Error::Failed(
+                "That screen read is out of date. Read the screen again and pick from the new result."
+                    .into(),
+            ));
+        }
+        let (package, nodes) = self.read.take().unwrap_or_default();
+        if package != self.package {
+            return Err(Error::Failed(
+                "Another window came to the front since the screen was read. Read the screen again."
+                    .into(),
+            ));
+        }
+        Ok(nodes)
+    }
+    /// The named node, if it is still what was read.
+    fn unchanged(&self, read: &[Node], id: u32) -> Result<Node> {
+        let node = read
+            .iter()
+            .find(|n| n.id == id)
+            .ok_or_else(|| Error::Failed(format!("Node {id} is not in the last screen read.")))?;
+        if subtree(&self.nodes, id) != subtree(read, id) {
+            return Err(changed());
+        }
+        Ok(node.clone())
+    }
+    /// Fails if what a touch at this point is decided from has changed.
+    fn point_unchanged(&self, read: &[Node], point: Point) -> Result<()> {
+        if touched(&self.nodes, point) != touched(read, point) {
+            return Err(changed());
+        }
+        Ok(())
+    }
+}
+/// The node and everything inside it. Parents come before their children.
+fn subtree(nodes: &[Node], id: u32) -> Vec<&Node> {
+    let mut inside = vec![id];
+    nodes
+        .iter()
+        .filter(|n| {
+            let within = n.id == id || n.parent.is_some_and(|p| inside.contains(&p));
+            if within {
+                inside.push(n.id);
+            }
+            within
+        })
+        .collect()
+}
+/// Every node that covers a point, and everything inside those that take a
+/// press, as the service compares them.
+fn touched(nodes: &[Node], point: Point) -> Vec<&Node> {
+    nodes
+        .iter()
+        .filter(|n| n.bounds.contains(point))
+        .flat_map(|n| {
+            if n.clickable || n.long_clickable {
+                subtree(nodes, n.id)
+            } else {
+                vec![n]
+            }
+        })
+        .collect()
+}
+fn changed() -> Error {
+    Error::Failed(
+        "That part of the screen changed since it was read. Read the screen again.".into(),
+    )
+}
+
 /// A node builder for tests: a clickable button with a label, and so on.
 pub fn node(class: &str, text: Option<&str>, bounds: Bounds) -> Node {
     Node {
@@ -161,13 +236,24 @@ impl PhoneActuator for FakePhone {
                 let clip = |text: Option<String>| {
                     text.map(|t| t.chars().take(options.max_text_chars as usize).collect())
                 };
-                n.text = if n.password { None } else { clip(n.text) };
+                if n.password {
+                    (n.text, n.description, n.hint) = (None, None, None);
+                }
+                n.text = clip(n.text);
                 n.description = clip(n.description);
+                n.hint = clip(n.hint);
                 n
             })
             .collect();
         let truncated = nodes.len() > options.max_nodes as usize || nodes.len() < state.nodes.len();
         nodes.truncate(options.max_nodes as usize);
+        let shown = state
+            .nodes
+            .iter()
+            .filter(|n| nodes.iter().any(|kept| kept.id == n.id))
+            .cloned()
+            .collect();
+        state.read = Some((state.package.clone(), shown));
         Ok(Tree {
             generation: state.generation,
             package: state.package.clone(),
@@ -193,6 +279,7 @@ impl PhoneActuator for FakePhone {
     fn tap(&self, tap: &Tap) -> Result<ActionResult> {
         validate::tap(tap)?;
         let mut state = self.ready()?;
+        let read = state.take_read(tap.generation)?;
         let detail = match tap.target {
             Target::Point { x, y } => {
                 let on_screen = (x as u32) < state.screen.width && (y as u32) < state.screen.height;
@@ -202,26 +289,18 @@ impl PhoneActuator for FakePhone {
                         state.screen.width, state.screen.height
                     )));
                 }
+                state.point_unchanged(&read, Point { x, y })?;
                 "gesture"
             }
-            Target::Node { id, generation } => {
-                if generation.is_some_and(|g| g != state.generation) {
-                    return Err(Error::Failed(
-                        "The screen was read again since that node id; read it and pick the node again."
-                            .into(),
-                    ));
-                }
-                let Some(node) = state.nodes.iter().find(|n| n.id == id) else {
-                    return Err(Error::Failed(format!(
-                        "Node {id} is not in the last screen read."
-                    )));
-                };
+            Target::Node { id } => {
+                let node = state.unchanged(&read, id)?;
                 if node.bounds.is_empty() {
                     return Err(Error::Failed(format!("Node {id} has no bounds to tap.")));
                 }
                 if tap.long_press && node.long_clickable || !tap.long_press && node.clickable {
                     "click action"
                 } else {
+                    state.point_unchanged(&read, node.bounds.center())?;
                     "gesture"
                 }
             }
@@ -235,27 +314,14 @@ impl PhoneActuator for FakePhone {
     fn type_text(&self, input: &TypeText) -> Result<ActionResult> {
         validate::type_text(input)?;
         let mut state = self.ready()?;
-        let index = match input.node {
-            Some(id) => state.nodes.iter().position(|n| n.id == id).ok_or_else(|| {
-                Error::Failed(format!("Node {id} is not in the last screen read."))
-            })?,
-            None => state
-                .nodes
-                .iter()
-                .position(|n| n.focused && n.editable)
-                .ok_or_else(|| {
-                    Error::Failed(
-                        "No text field has focus. Tap a field first, or pass its node id.".into(),
-                    )
-                })?,
-        };
-        if !state.nodes[index].editable {
+        let read = state.take_read(input.generation)?;
+        if !state.unchanged(&read, input.node)?.editable {
             return Err(Error::Failed(format!(
                 "Node {} is not an editable field.",
-                state.nodes[index].id
+                input.node
             )));
         }
-        let node = &mut state.nodes[index];
+        let node = &mut state.nodes[input.node as usize];
         node.text = Some(if input.append {
             format!("{}{}", node.text.clone().unwrap_or_default(), input.text)
         } else {
@@ -270,16 +336,23 @@ impl PhoneActuator for FakePhone {
     fn swipe(&self, swipe: &Swipe) -> Result<ActionResult> {
         validate::swipe(swipe)?;
         let mut state = self.ready()?;
+        let read = state.take_read(swipe.generation)?;
+        state.point_unchanged(&read, swipe.from)?;
         state.actions.push(FakeAction::Swipe(*swipe));
         Ok(ActionResult {
             performed: true,
             detail: Some("gesture".into()),
         })
     }
-    fn press(&self, key: Key) -> Result<ActionResult> {
+    fn press(&self, press: &Press) -> Result<ActionResult> {
+        validate::press(press)?;
         let mut state = self.ready()?;
-        state.actions.push(FakeAction::Press(key));
-        if matches!(key, Key::Home | Key::Recents) {
+        if press.key == Key::Back {
+            state.take_read(press.generation.unwrap_or_default())?;
+        }
+        state.read = None;
+        state.actions.push(FakeAction::Press(*press));
+        if matches!(press.key, Key::Home | Key::Recents) {
             state.package = Some("com.android.launcher".into());
             state.nodes.clear();
         }
@@ -298,6 +371,7 @@ impl PhoneActuator for FakePhone {
         }
         state.package = Some(package.into());
         state.nodes.clear();
+        state.read = None;
         state.actions.push(FakeAction::Launch(package.into()));
         Ok(ActionResult {
             performed: true,

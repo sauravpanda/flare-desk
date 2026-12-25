@@ -16,6 +16,8 @@ mod commands;
 mod error;
 pub mod fake;
 mod models;
+#[cfg(any(target_os = "android", test))]
+mod timing;
 pub mod validate;
 
 #[cfg(target_os = "android")]
@@ -38,7 +40,9 @@ use tauri::{
 };
 
 /// The operations the host can ask of a phone. Implementations validate
-/// arguments with [`validate`] and bound every result.
+/// arguments with [`validate`], bound every result, and answer within a time
+/// limit. An action on the screen carries the `generation` of the read it was
+/// decided from and uses that read up: the next one needs a new read.
 pub trait PhoneActuator: Send + Sync {
     fn status(&self) -> Result<Status>;
     /// Opens the system accessibility settings so the user can turn the
@@ -50,7 +54,7 @@ pub trait PhoneActuator: Send + Sync {
     fn tap(&self, tap: &Tap) -> Result<ActionResult>;
     fn type_text(&self, input: &TypeText) -> Result<ActionResult>;
     fn swipe(&self, swipe: &Swipe) -> Result<ActionResult>;
-    fn press(&self, key: Key) -> Result<ActionResult>;
+    fn press(&self, press: &Press) -> Result<ActionResult>;
     fn launch(&self, package: &str) -> Result<ActionResult>;
 }
 

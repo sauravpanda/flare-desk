@@ -30,6 +30,7 @@ export type PhoneNode = {
   text?: string;
   description?: string;
   resourceId?: string;
+  hint?: string;
   bounds: Bounds;
   clickable: boolean;
   longClickable: boolean;
@@ -51,16 +52,26 @@ export type PhoneTree = {
   truncated: boolean;
 };
 export type Target =
-  | { kind: "point"; x: number; y: number }
-  | { kind: "node"; id: number; generation?: number };
-export type Tap = { target: Target; longPress?: boolean };
-export type TypeText = { text: string; node?: number; append?: boolean };
+  { kind: "point"; x: number; y: number } | { kind: "node"; id: number };
+/**
+ * Actions on the screen name the read they were decided from; the service
+ * refuses one that is not the latest, was used already, or no longer matches.
+ */
+export type Tap = { target: Target; generation: number; longPress?: boolean };
+export type TypeText = {
+  text: string;
+  node: number;
+  generation: number;
+  append?: boolean;
+};
 export type Swipe = {
   from: { x: number; y: number };
   to: { x: number; y: number };
+  generation: number;
   durationMs?: number;
 };
-export type Key = "back" | "home" | "recents";
+export type Press =
+  { key: "back"; generation: number } | { key: "home" | "recents" };
 export type Screenshot = {
   width: number;
   height: number;
@@ -91,8 +102,8 @@ export const phoneControl =
           invoke<ActionResult>("plugin:phone|type_text", { input }),
         swipe: (swipe: Swipe) =>
           invoke<ActionResult>("plugin:phone|swipe", { swipe }),
-        press: (key: Key) =>
-          invoke<ActionResult>("plugin:phone|press", { key }),
+        press: (press: Press) =>
+          invoke<ActionResult>("plugin:phone|press", { press }),
         launch: (pkg: string) =>
           invoke<ActionResult>("plugin:phone|launch", { package: pkg }),
       }

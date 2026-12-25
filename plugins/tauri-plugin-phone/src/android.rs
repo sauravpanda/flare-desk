@@ -3,9 +3,11 @@
 use crate::{
     error::{Error, Result},
     models::*,
+    timing::{self, Timed},
     validate, PhoneActuator,
 };
 use serde::{de::DeserializeOwned, Serialize};
+use std::{sync::mpsc, time::Duration};
 use tauri::{
     plugin::{mobile::PluginInvokeError, PluginApi, PluginHandle},
     AppHandle, Runtime,
@@ -37,10 +39,24 @@ impl<R: Runtime> std::fmt::Debug for Phone<R> {
     }
 }
 impl<R: Runtime> Phone<R> {
-    fn call<T: DeserializeOwned>(&self, command: &str, payload: impl Serialize) -> Result<T> {
-        self.0
-            .run_mobile_plugin(command, payload)
-            .map_err(map_error)
+    /// One call into Kotlin, given up after the start limit plus `work`. The
+    /// call runs as a task of its own, so a service that never answers costs
+    /// that task and not the caller's thread. The task is never cancelled:
+    /// Tauri panics when an answer arrives for a dropped call.
+    fn call<T: DeserializeOwned + Send + 'static>(
+        &self,
+        command: &'static str,
+        args: impl Serialize,
+        work: Duration,
+    ) -> Result<T> {
+        let payload = serde_json::to_value(Timed::new(args))
+            .map_err(|e| Error::InvalidArgument(e.to_string()))?;
+        let (tx, rx) = mpsc::sync_channel(1);
+        let handle = self.0.clone();
+        tauri::async_runtime::spawn(async move {
+            let _ = tx.send(handle.run_mobile_plugin_async::<T>(command, payload).await);
+        });
+        timing::wait(&rx, timing::START_LIMIT + work)?.map_err(map_error)
     }
 }
 fn map_error(error: PluginInvokeError) -> Error {
@@ -65,48 +81,48 @@ fn map_error(error: PluginInvokeError) -> Error {
 struct Empty {}
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct PressArgs {
-    key: Key,
-}
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
 struct LaunchArgs<'a> {
     package: &'a str,
 }
 
 impl<R: Runtime> PhoneActuator for Phone<R> {
     fn status(&self) -> Result<Status> {
-        self.call("status", Empty {})
+        self.call("status", Empty {}, timing::WORK)
     }
     fn request_permission(&self) -> Result<()> {
-        self.call::<serde_json::Value>("requestPermission", Empty {})
+        self.call::<serde_json::Value>("requestPermission", Empty {}, timing::WORK)
             .map(|_| ())
     }
     fn tree(&self, options: &TreeOptions) -> Result<Tree> {
         validate::tree_options(options)?;
-        self.call("tree", options)
+        self.call("tree", options, timing::WORK)
     }
     fn screenshot(&self, options: &ScreenshotOptions) -> Result<Screenshot> {
         validate::screenshot_options(options)?;
-        self.call("screenshot", options)
+        self.call("screenshot", options, timing::WORK)
     }
     fn tap(&self, tap: &Tap) -> Result<ActionResult> {
         validate::tap(tap)?;
-        self.call("tap", tap)
+        self.call("tap", tap, timing::WORK)
     }
     fn type_text(&self, input: &TypeText) -> Result<ActionResult> {
         validate::type_text(input)?;
-        self.call("typeText", input)
+        self.call("typeText", input, timing::WORK)
     }
     fn swipe(&self, swipe: &Swipe) -> Result<ActionResult> {
         validate::swipe(swipe)?;
-        self.call("swipe", swipe)
+        self.call(
+            "swipe",
+            swipe,
+            timing::WORK + Duration::from_millis(swipe.duration_ms.into()),
+        )
     }
-    fn press(&self, key: Key) -> Result<ActionResult> {
-        self.call("press", PressArgs { key })
+    fn press(&self, press: &Press) -> Result<ActionResult> {
+        validate::press(press)?;
+        self.call("press", press, timing::WORK)
     }
     fn launch(&self, package: &str) -> Result<ActionResult> {
         validate::package(package)?;
-        self.call("launch", LaunchArgs { package })
+        self.call("launch", LaunchArgs { package }, timing::WORK)
     }
 }

@@ -159,11 +159,8 @@ export default function PhoneDev() {
               if (!target)
                 return `no node starting with “${TAP_TARGET}” among ${next.nodes.length} nodes`;
               const result = await phone.tap({
-                target: {
-                  kind: "node",
-                  id: target.id,
-                  generation: next.generation,
-                },
+                target: { kind: "node", id: target.id },
+                generation: next.generation,
               });
               return `tapped #${target.id} ${target.class} via ${result.detail ?? "?"}; the counter should now read one more.`;
             })
@@ -207,6 +204,7 @@ export default function PhoneDev() {
               const result = await phone.typeText({
                 text: "hello from the service",
                 node: field.id,
+                generation: next.generation,
               });
               return `${result.detail ?? "done"} into #${field.id} ${field.class}; the field should now show the text.`;
             })
@@ -243,11 +241,15 @@ export default function PhoneDev() {
           disabled={busy}
           onClick={() =>
             run("swipe", async () => {
-              const screen = tree?.screen ?? { width: 1080, height: 2400 };
+              // The service refuses if the start point changes after the read:
+              // let the disabled buttons reach it first, and draw no tree.
+              await new Promise((done) => setTimeout(done, 700));
+              const { screen, generation } = await phone.tree();
               const x = Math.round(screen.width / 2);
               await phone.swipe({
                 from: { x, y: Math.round(screen.height * 0.7) },
                 to: { x, y: Math.round(screen.height * 0.3) },
+                generation,
               });
               return "swiped up";
             })
@@ -260,7 +262,8 @@ export default function PhoneDev() {
           disabled={busy}
           onClick={() =>
             run("back", async () => {
-              await phone.press("back");
+              const { generation } = await phone.tree();
+              await phone.press({ key: "back", generation });
               return "pressed";
             })
           }
@@ -272,7 +275,7 @@ export default function PhoneDev() {
           disabled={busy}
           onClick={() =>
             run("home", async () => {
-              await phone.press("home");
+              await phone.press({ key: "home" });
               return "pressed";
             })
           }

@@ -52,7 +52,7 @@ impl<R: Runtime> PhoneActuator for Phone<R> {
     fn swipe(&self, _swipe: &Swipe) -> Result<ActionResult> {
         Err(Error::Unsupported)
     }
-    fn press(&self, _key: Key) -> Result<ActionResult> {
+    fn press(&self, _press: &Press) -> Result<ActionResult> {
         Err(Error::Unsupported)
     }
     fn launch(&self, _package: &str) -> Result<ActionResult> {
