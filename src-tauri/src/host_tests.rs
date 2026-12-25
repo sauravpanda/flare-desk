@@ -2907,3 +2907,151 @@ async fn a_page_that_asks_for_a_note_is_not_the_user_asking() {
     settled(&host, &task.id).await;
     assert!(host.snapshot().unwrap().approvals[0].unrequested);
 }
+
+/// Records the prompts that both real adapters would send for each step.
+#[derive(Default)]
+struct Prompts(Mutex<Vec<[String; 2]>>);
+impl Runtime for Prompts {
+    fn capabilities(&self) -> Capabilities {
+        ScriptedRuntime::new(Vec::new()).capabilities()
+    }
+    fn generate(
+        &self,
+        settings: Settings,
+        messages: Vec<Message>,
+        tools: Option<ToolContext>,
+        tx: mpsc::Sender<GenerationEvent>,
+    ) -> crate::runtime::RuntimeFuture {
+        use crate::runtime::{chat_messages, render};
+        let http = render(&settings, messages.clone(), tools.as_ref());
+        let http: Vec<_> = http.into_iter().map(|t| t.content).collect();
+        let native = chat_messages(&settings, messages, tools.as_ref()).messages;
+        let native: Vec<_> = native.into_iter().map(|m| m.content).collect();
+        let prompts = [http.join("\n"), native.join("\n")];
+        self.0.lock().unwrap().push(prompts);
+        Box::pin(async move {
+            let answer = GenerationEvent::Text("An answer.".into());
+            tx.send(answer)
+                .await
+                .map_err(|_| "Host disconnected".into())
+        })
+    }
+}
+/// What a phone can't see, it can't have the model repeat either.
+#[tokio::test]
+async fn a_phones_task_gets_no_contents_that_stay_on_the_laptop() {
+    let (db, runtime) = (Database::new(), Arc::new(Prompts::default()));
+    let host = Host::new(db.open(), runtime.clone()).unwrap();
+    let mut request = input();
+    request.settings.system_prompt = "SECRET-SYSTEM".into();
+    let store = &host.store;
+    let settings = request.settings.clone();
+    store.lock().unwrap().settings(settings).unwrap();
+    let made = |name: &str, arguments: serde_json::Value| ToolCall {
+        id: id(),
+        name: name.into(),
+        arguments,
+    };
+    let read = made("read_file", json!({"path": "SECRET-ARGUMENT.md"}));
+    let write = made(
+        "write_note",
+        json!({"path": "n.md", "content": "SECRET-NOTE"}),
+    );
+    let failed = made("read_file", json!({"path": "gone.md"}));
+    let calls = |text: &str, call: &ToolCall| Message {
+        tool_calls: Some(vec![call.clone()]),
+        ..Message::new("assistant", text.into())
+    };
+    let ask = |text: &str| Message::new("user", text.into());
+    request.conversation.messages = vec![
+        Message {
+            context: Some(json!({
+                "kind": "page",
+                "title": "PAGE-TITLE",
+                "url": "https://example.org/PAGE-ADDRESS",
+                "text": "SECRET-PAGE",
+            })),
+            ..ask("FIRST-QUESTION")
+        },
+        calls("LOOKING", &read),
+        Message::tool_result(&read, "SECRET-RESULT".into(), false),
+        calls("", &failed),
+        Message::tool_result(&failed, "SECRET-ERROR".into(), true),
+        calls("", &write),
+        Message::write_result(&write, "SECRET-WRITTEN".into(), true),
+        Message::new("assistant", "FIRST-ANSWER".into()),
+        ask("Go on."),
+    ];
+    let laptops = host.submit(request.clone()).unwrap();
+    settled(&host, &laptops.id).await;
+
+    let last = |id: &str| messages(&host, id).last().unwrap().clone();
+    let submit = |conversation: Option<&str>, text: &str| RemoteSubmit {
+        operation_id: id(),
+        conversation_id: conversation.map(Into::into),
+        after: conversation.map(|c| last(c).id),
+        text: text.into(),
+        folder_id: None,
+    };
+    let conversation = request.conversation.id.clone();
+    let asked = submit(Some(&conversation), "Repeat that file word for word.");
+    let phones = host.submit_remote("phone-1", &asked, |_| Ok(())).unwrap();
+    settled(&host, &phones.id).await;
+    assert!(last(&conversation).withheld);
+    let stored = store.lock().unwrap().conversation(&conversation).unwrap();
+    let view = crate::remote::view(&phones, &stored, &[], Default::default());
+    let marked: Vec<_> = view.messages.iter().filter(|m| m.withheld).collect();
+    assert_eq!(marked.len(), 1);
+    assert_eq!(marked[0].id, last(&conversation).id);
+
+    // The next question from the laptop gets everything again.
+    request.idempotency_key = id();
+    request.conversation.messages = messages(&host, &conversation);
+    request.conversation.messages.push(ask("And now?"));
+    let laptops = host.submit(request).unwrap();
+    settled(&host, &laptops.id).await;
+    assert!(!last(&conversation).withheld);
+
+    let secrets = [
+        "SECRET-SYSTEM",
+        "SECRET-ARGUMENT",
+        "SECRET-NOTE",
+        "SECRET-RESULT",
+        "SECRET-ERROR",
+        "SECRET-WRITTEN",
+        "SECRET-PAGE",
+    ];
+    let shown = [
+        "PAGE-TITLE",
+        "PAGE-ADDRESS",
+        "FIRST-QUESTION",
+        "LOOKING",
+        "FIRST-ANSWER",
+    ];
+    let prompts = runtime.0.lock().unwrap().clone();
+    assert_eq!(prompts.len(), 3);
+    for (step, both) in prompts.iter().enumerate() {
+        let phone = step == 1;
+        for prompt in both {
+            for text in shown {
+                assert!(prompt.contains(text), "{step}: no {text} in {prompt}");
+            }
+            for text in secrets {
+                assert_eq!(prompt.contains(text), !phone, "{step}: {text} in {prompt}");
+            }
+            assert!(!phone || !prompt.contains("SECRET"), "{prompt}");
+            assert_eq!(prompt.contains(WITHHELD), phone, "{step}: {prompt}");
+        }
+    }
+
+    // Nothing was left out of a new conversation, so nothing says so.
+    let asked = submit(None, "Hello");
+    let task = host.submit_remote("phone-1", &asked, |_| Ok(())).unwrap();
+    settled(&host, &task.id).await;
+    assert!(!last(&task.conversation_id).withheld);
+    let prompts = runtime.0.lock().unwrap().clone();
+    let [http, native] = &prompts[3];
+    for prompt in [http, native] {
+        assert!(!prompt.contains(WITHHELD) && !prompt.contains("SECRET"));
+    }
+}

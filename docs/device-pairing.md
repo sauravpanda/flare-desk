@@ -213,7 +213,7 @@ There is no endpoint for settings, models, files, folders to share, deletion, ex
 `src-tauri/src/remote.rs` defines separate types. A `Snapshot`, `Task` or `Settings` is never serialized to the phone, so a field added to them later can't leak by default.
 
 - **Task:** ID, conversation ID, state, sequence, error, cancellation, `needsReview`, model name, folder label, and the name of the phone that asked for it. No name means the laptop.
-- **Messages:** user and assistant text in full. A tool result has its name, whether it failed and its `sources`, but **not its content**, so files the model read stay on the laptop. An answer that read nothing carries the name of the file the user asked about (`unreadFile`). A page attachment has its title and address only.
+- **Messages:** user and assistant text in full. A tool result has its name, whether it failed and its `sources`, but **not its content**, so files the model read stay on the laptop. An answer that read nothing carries the name of the file the user asked about (`unreadFile`), and one whose model wasn't given earlier contents says so (`withheld`). A page attachment has its title and address only.
 - **Approval:** everything the laptop's card shows, including the full note, plus whether this phone may decide it and, if not, why.
 - **Left out:** absolute paths, grant roots, the endpoint, model paths and the system prompt.
 
@@ -223,11 +223,25 @@ There is no endpoint for settings, models, files, folders to share, deletion, ex
 { operationId, conversationId | null, after: <last message id> | null, text, folderId | null }
 ```
 
-`Host::submit_remote` takes the host's locks in the same order as `submit`, reads the stored conversation, appends one user message, and uses the laptop's own settings. The phone can't send history, settings or a model choice. If the conversation's last message isn't `after`, the laptop returns `409 conversation-changed` with the conversation as it is now, in a `task` field beside the code, and nothing runs. A conversation deleted on the laptop answers `410 deleted`. The checks for a busy host, budgets, waiting approvals and folder grants are shared with `submit`, so the two can't drift apart.
+`Host::submit_remote` takes the host's locks in the same order as `submit`, reads the stored conversation, appends one user message, and uses the laptop's own settings, except for the system prompt (see "What the model gets"). The phone can't send history, settings or a model choice. If the conversation's last message isn't `after`, the laptop returns `409 conversation-changed` with the conversation as it is now, in a `task` field beside the code, and nothing runs. A conversation deleted on the laptop answers `410 deleted`. The checks for a busy host, budgets, waiting approvals and folder grants are shared with `submit`, so the two can't drift apart.
 
 Text is capped at 32 KiB. `folderId` is accepted only for a device with the `folders` capability and a live grant. Until task 11, any `folderId` is refused as `forbidden`, and a task from a phone has no tools.
 
 A busy laptop answers `409 busy`, and so does one where the conversation waits for the user's answer. A conversation that is too long for the model's input answers `413 too-large`. The gateway doesn't queue, and a refused request is never started later.
+
+### What the model gets
+
+The phone reads the whole answer, so it could ask the model to repeat anything the model was given. A task from a phone therefore gets only what the phone may see. The host applies this in `Host::step`, before either runtime builds its prompt:
+
+- **Left out:** tool results, the calls that go with them (a call can hold a whole note), the text of attached pages, and the user's own system prompt, which the default one replaces.
+- **Kept:** the user's and the assistant's text, and the title and address of attached pages.
+- **The model is told** that earlier contents aren't available and that it must not guess. A small model may still invent them, so the host also marks the answer, and the phone can say so (`withheld` on the message).
+
+The task that is running decides, not the conversation. A question asked on the laptop gets everything again, also right after one from a phone. So does **Retry** on the laptop, even for a message that a phone sent: the user there sees the message and chooses to run it.
+
+This doesn't hide what an earlier answer already said. If an answer quotes a file, a page or the system prompt, every phone with `view` can read that, and the model gets it too. Asking on the laptop after a phone's message can add such an answer.
+
+Task 11 decides whether the `folders` capability lifts this for the files of the folder it covers.
 
 ### Idempotency
 
@@ -538,6 +552,8 @@ Each is one PR. Tasks 1 to 7 are the thin slice: pair, list tasks, watch one, ca
 - [x] A reply lost after the commit, then a retry, gives one task.
 - [x] A reused operation ID with other text, a changed conversation, a deleted conversation and a busy laptop are each refused.
 - [x] The phone can't affect settings or earlier messages.
+- [x] A phone's task gets no tool results, calls, page text or custom system prompt, on either runtime. The next task from the laptop gets all of them.
+- [ ] The phone shows `withheld` under an answer.
 - [ ] An app killed while sending never resends by itself.
 
 **9. Hardware keys and rotation.** Files: `keys.rs`, `gateway.rs`, `companion.rs`, `src/PairedPhones.tsx`, `src/Companion.tsx`.
@@ -558,6 +574,7 @@ Each is one PR. Tasks 1 to 7 are the thin slice: pair, list tasks, watch one, ca
 **11. Folder use from the phone.** Files: `gateway.rs`, `remote.rs`, `companion.rs`, `src/Companion.tsx`, `src/PairedPhones.tsx`.
 
 - [ ] Off by default. Shows folder names, never paths.
+- [ ] Decided and tested: whether a phone's task may get earlier contents from a folder it may use (see "What the model gets").
 - [ ] A grant removed on the laptop is refused at the next call.
 
 **12. Release gate.** Files: `docs/phone-companion-setup.md`, `docs/quality-gates.md`, `docs/task-foundations.md`, `README.md`, `diagnostics.rs`, `lib.rs` (removes the developer switch).

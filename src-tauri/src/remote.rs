@@ -133,6 +133,10 @@ pub struct RemoteMessage {
     /// nothing, relative to the shared folder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unread_file: Option<String>,
+    /// Answers only: the model did not get the contents of earlier files and
+    /// pages, because a phone asked. It may not know what they say.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub withheld: bool,
     /// An attached web page, without its text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page: Option<RemotePage>,
@@ -392,7 +396,6 @@ fn message(m: &Message) -> RemoteMessage {
     };
     let tool = role == RemoteRole::Tool;
     let shown = !tool && role != RemoteRole::Unknown;
-    let field = |key: &str| Some(m.context.as_ref()?[key].as_str()?.to_string());
     RemoteMessage {
         id: m.id.clone(),
         role,
@@ -409,12 +412,37 @@ fn message(m: &Message) -> RemoteMessage {
             .unread_file
             .clone()
             .filter(|_| role == RemoteRole::Assistant),
-        page: field("url").map(|url| RemotePage {
-            title: field("title").unwrap_or_default(),
-            url,
-        }),
+        withheld: m.withheld && role == RemoteRole::Assistant,
+        page: page(m),
     }
 }
+fn page(m: &Message) -> Option<RemotePage> {
+    let field = |key: &str| Some(m.context.as_ref()?[key].as_str()?.to_string());
+    Some(RemotePage {
+        url: field("url")?,
+        title: field("title").unwrap_or_default(),
+    })
+}
+/// Takes out of a conversation what `message` doesn't show a phone, before a
+/// model works on it for one. Otherwise the phone could have the model repeat
+/// it. Says whether there was anything.
+pub(crate) fn withhold(messages: &mut Vec<Message>) -> bool {
+    let before = messages.len();
+    messages.retain(|m| matches!(m.role.as_str(), "user" | "assistant"));
+    let mut withheld = messages.len() < before;
+    for m in messages {
+        // A call holds what the model wrote into a note.
+        withheld |= m.tool_calls.take().is_some_and(|calls| !calls.is_empty());
+        if m.context.is_some() {
+            withheld = true;
+            let page = page(m).map(|p| serde_json::json!({"title": p.title, "url": p.url}));
+            m.context = page;
+        }
+    }
+    withheld
+}
+/// What the model is told then. Short, because a small context has to hold it.
+pub(crate) const WITHHELD: &str = "The contents of files and web pages from earlier in this conversation are not available for this message. If the answer needs them, say so. Never guess what they contain.";
 fn approval_view(approval: &Approval, task: &Task, context: ViewContext) -> RemoteApproval {
     let kind = match approval.tool.as_str() {
         "write_note" => RemoteApprovalKind::WriteNote,

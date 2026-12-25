@@ -582,8 +582,8 @@ fn a_settled_review_survives_export_and_import() {
     value["tasks"][0]["review"]["outcome"] = json!("maybe");
     assert!(parse_value(&value).is_err());
 }
-/// A task from a phone is exported like any other. That it came from one, and
-/// which, stays here, and nothing imported can answer a phone's request.
+/// A task from a phone is exported like any other. Which phone it was, and
+/// what it called the request, stay here, and nothing imported can answer a phone's request.
 #[test]
 fn which_phone_asked_for_a_task_stays_on_the_laptop() {
     let (dir, other) = (Dir::new(), Dir::new());

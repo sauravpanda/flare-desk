@@ -104,6 +104,11 @@ pub struct Message {
     /// the reply.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unread_file: Option<String>,
+    /// Assistant only: a phone asked, so the model did not get the contents of
+    /// the files and pages that came before in this conversation. Recorded by
+    /// the host.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub withheld: bool,
 }
 impl Message {
     pub fn new(role: &str, content: String) -> Self {
@@ -117,6 +122,7 @@ impl Message {
             sources: Vec::new(),
             written: None,
             unread_file: None,
+            withheld: false,
             tool_call_id: None,
             name: None,
             is_error: false,

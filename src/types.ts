@@ -31,6 +31,8 @@ export type Message = {
   written?: boolean;
   /** Assistant only: a file the user named, when the task read and searched nothing. */
   unreadFile?: string;
+  /** Assistant only: a phone asked, so earlier file and page contents were left out. */
+  withheld?: boolean;
 };
 export type Conversation = {
   id: string;

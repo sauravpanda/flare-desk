@@ -1,9 +1,9 @@
 use crate::{
     contract::*,
     note_request::asks_for_note,
-    remote::{conversation_of, operation_key, ErrorCode, RemoteSubmit},
+    remote::{conversation_of, operation_key, withhold, ErrorCode, RemoteSubmit, WITHHELD},
     runtime::Runtime,
-    store::{validate_conversation, Store, OUTCOME_UNKNOWN},
+    store::{defaults, validate_conversation, Store, OUTCOME_UNKNOWN},
     tools::{self, Action, Folder},
 };
 use std::{
@@ -1232,7 +1232,19 @@ impl Host {
         c: &mut Conversation,
         cancel: &mut watch::Receiver<bool>,
     ) -> Result<Flow, String> {
-        let messages = c.messages[..c.messages.len() - 1].to_vec();
+        let mut messages = c.messages[..c.messages.len() - 1].to_vec();
+        let mut settings = task.settings.clone();
+        if task.remote.is_some() {
+            // The phone reads the whole answer, so the model gets nothing that
+            // the phone may not see: it could be asked to repeat it. That goes
+            // for the user's own system prompt too.
+            settings.system_prompt = defaults().system_prompt;
+            if withhold(&mut messages) {
+                settings.system_prompt.push('\n');
+                settings.system_prompt.push_str(WITHHELD);
+                c.messages.last_mut().unwrap().withheld = true;
+            }
+        }
         let tools = match &task.grant_id {
             Some(grant_id) => {
                 let grant = self.store.lock().unwrap().grant(grant_id)?;
@@ -1244,9 +1256,7 @@ impl Host {
             None => None,
         };
         let (tx, mut rx) = mpsc::channel(8);
-        let future = self
-            .runtime
-            .generate(task.settings.clone(), messages, tools, tx);
+        let future = self.runtime.generate(settings, messages, tools, tx);
         tokio::pin!(future);
         let deadline = tokio::time::sleep(std::time::Duration::from_millis(task.budget.timeout_ms));
         tokio::pin!(deadline);
