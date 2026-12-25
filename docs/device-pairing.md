@@ -309,7 +309,7 @@ Each paired phone has a set of capabilities, kept on its row and checked on the 
 
 A capability is widened only on the laptop, through a native dialog.
 
-The pairing dialog doesn't offer `approve`. Nothing uses it before task 10. Also, a system dialog has at most three buttons, and `tauri-plugin-dialog` reports one that was closed without a press as its third button. That place must therefore always refuse, and so must the first, which Return presses. That leaves one button that can allow something.
+The pairing dialog doesn't offer `approve`. Nothing uses it before task 10. Also, a system dialog has at most three buttons, and `tauri-plugin-dialog` reports one that was closed without a press as its third button. That place must therefore always refuse, and so must the first, which Return presses. That leaves one button that can allow something. The dialog is attached to Desk's window. Without a window, macOS shows it from another process, and it stays on the screen after Desk has quit.
 
 ### Approving from the phone
 

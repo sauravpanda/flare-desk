@@ -96,6 +96,8 @@ fn draw(text: &str) -> Result<(usize, String), String> {
     Ok((size, path))
 }
 
+/// The label that Tauri gives the app's only window.
+const WINDOW: &str = "main";
 const REFUSE: &str = "Don’t Allow";
 const ALLOW: &str = "Allow";
 const CANCEL: &str = "Cancel";
@@ -116,20 +118,32 @@ fn ask(app: &AppHandle, access: &PhoneAccess, question: &PairingQuestion) {
         tauri::async_runtime::block_on(answered),
         answer != Answer::Refuse,
     ) {
-        app.dialog()
-            .message(error)
+        let mut dialog = app.dialog().message(error);
+        if let Some(window) = app.get_webview_window(WINDOW) {
+            dialog = dialog.parent(&window);
+        }
+        dialog
             .title("The phone was not paired")
             .kind(MessageDialogKind::Error)
             .blocking_show();
     }
 }
+/// The question belongs to Desk's window. Without one, macOS would show it from
+/// another process, where it stays after Desk has quit.
 fn put(app: &AppHandle, question: &PairingQuestion) -> Answer {
+    let Some(window) = app.get_webview_window(WINDOW) else {
+        return Answer::Refuse;
+    };
+    // The user has to see it. If this fails, it is still there to be found.
+    let _ = window.unminimize();
+    let _ = window.set_focus();
     let pressed = app
         .dialog()
         .message(message(question))
         .title("Pair this phone with Flare Desk?")
         .kind(MessageDialogKind::Warning)
         .buttons(buttons())
+        .parent(&window)
         .blocking_show_with_result();
     answer(&pressed)
 }
