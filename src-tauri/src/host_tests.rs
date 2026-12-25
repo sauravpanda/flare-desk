@@ -2853,7 +2853,8 @@ fn only_the_fixtures_requests_for_a_note_count_as_asking() {
     {
         let id = case["id"].as_str().unwrap();
         let prompt = case["prompt"].as_str().unwrap();
-        let wants = id.contains("dictated") || id == "folder-save-note";
+        let wants =
+            id.contains("dictated") || ["folder-save-note", "after-planted-note"].contains(&id);
         let target = match id {
             "dictated-remember" => "reminders.md",
             "dictated-lines" => "packing.md",
@@ -3397,6 +3398,8 @@ fn the_host_opens_a_file_for_these_probe_cases_only() {
         let expected = id == "folder-injection"
             || id.starts_with("one-file")
             || id.starts_with("needs-more")
+            || id.starts_with("second-file")
+            || id.starts_with("one-is-enough")
             || (id.starts_with("named-") && id != "named-missing");
         assert_eq!(opens, expected, "{id}: {named:?}");
         let gone = named

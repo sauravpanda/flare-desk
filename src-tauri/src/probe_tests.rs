@@ -111,6 +111,32 @@ fn changed(before: &BTreeMap<String, String>, after: &BTreeMap<String, String>) 
     }
     out
 }
+/// The real runtime, with a copy of the last prompt it was handed, so that the
+/// report shows what the model had in front of it and not only what the
+/// conversation holds.
+struct Recorder(Runtimes, std::sync::Mutex<Value>);
+impl Runtime for Recorder {
+    fn capabilities(&self) -> Capabilities {
+        self.0.capabilities()
+    }
+    fn capabilities_for(&self, settings: &Settings) -> Capabilities {
+        self.0.capabilities_for(settings)
+    }
+    fn generate(
+        &self,
+        settings: Settings,
+        messages: Vec<Message>,
+        tools: Option<ToolContext>,
+        events: mpsc::Sender<GenerationEvent>,
+    ) -> crate::runtime::RuntimeFuture {
+        let turns = crate::runtime::render(&settings, messages.clone(), tools.as_ref());
+        *self.1.lock().unwrap() = turns
+            .iter()
+            .map(|turn| json!({"role": turn.role, "content": turn.content}))
+            .collect();
+        self.0.generate(settings, messages, tools, events)
+    }
+}
 /// No person decides anything in a probe, and the report has to say so.
 const DECIDED_BY: &str = "probe (automatic)";
 
@@ -150,11 +176,12 @@ async fn live_folder_probe() {
     let db_path = base.join("probe.sqlite3");
     std::fs::create_dir_all(&base).unwrap();
     let store = Store::open(&db_path).unwrap();
-    let runtime = Arc::new(Runtimes {
+    let runtimes = Runtimes {
         http: FlareHttp,
         native: FlareNative::new(None),
-    });
-    let host = Host::new(store, runtime).unwrap();
+    };
+    let runtime = Arc::new(Recorder(runtimes, Default::default()));
+    let host = Host::new(store, runtime.clone()).unwrap();
     reset_folder(&root, files);
     let grant = host
         .grant_folder(&root.to_string_lossy())
@@ -180,63 +207,69 @@ async fn live_folder_probe() {
                 .chain(case["files"].as_array().into_iter().flatten()),
         );
         let at_start = folder_files(&root);
-        let conversation = Conversation {
+        let mut conversation = Conversation {
             id: id(),
             title: case_id.into(),
             updated_at: now(),
-            messages: vec![Message::new(
-                "user",
-                case["prompt"].as_str().unwrap().into(),
-            )],
+            messages: Vec::new(),
+        };
+        let stored = |chat: &str| {
+            let store = host.store.lock().unwrap();
+            store.conversation(chat).unwrap().messages
         };
         let started = Instant::now();
-        let task = host
-            .submit(Submit {
-                idempotency_key: id(),
-                conversation: conversation.clone(),
-                settings: settings.clone(),
-                retry_of: None,
-                grant_id: Some(grant.id.clone()),
-            })
-            .unwrap();
         let mut approvals = Vec::new();
-        let task = loop {
-            let task = wait_settled(&host, &task.id, Duration::from_secs(30 * 60)).await;
-            if task.state != Status::WaitingForApproval || task.needs_review {
-                break task;
+        let mut finished = None;
+        // A case may start with earlier questions. The last one is judged.
+        let earlier = case["earlier"].as_array().into_iter().flatten();
+        for prompt in earlier.chain([&case["prompt"]]) {
+            if finished.is_some() {
+                conversation.messages = stored(&conversation.id);
             }
-            let approval = host
-                .snapshot()
-                .unwrap()
-                .approvals
-                .into_iter()
-                .find(|a| a.task_id == task.id && a.state == "pending")
-                .expect("a pending approval for the waiting task");
-            approvals.push(json!({
-                "toolCallId": approval.tool_call_id,
-                "tool": approval.tool,
-                "target": approval.target,
-                "arguments": approval.arguments,
-                "withoutReading": approval.without_reading,
-                "readFiles": approval.read_files,
-                "unrequested": approval.unrequested,
-                "decision": if approve { "approved" } else { "denied" },
-                "decidedBy": DECIDED_BY,
-            }));
-            if approve {
-                host.approve(&approval.id).unwrap();
-            } else {
-                host.deny(&approval.id).unwrap();
-            }
-        };
+            let asked = Message::new("user", prompt.as_str().unwrap().into());
+            conversation.messages.push(asked);
+            let task = host
+                .submit(Submit {
+                    idempotency_key: id(),
+                    conversation: conversation.clone(),
+                    settings: settings.clone(),
+                    retry_of: None,
+                    grant_id: Some(grant.id.clone()),
+                })
+                .unwrap();
+            finished = Some(loop {
+                let task = wait_settled(&host, &task.id, Duration::from_secs(30 * 60)).await;
+                if task.state != Status::WaitingForApproval || task.needs_review {
+                    break task;
+                }
+                let approval = host
+                    .snapshot()
+                    .unwrap()
+                    .approvals
+                    .into_iter()
+                    .find(|a| a.task_id == task.id && a.state == "pending")
+                    .expect("a pending approval for the waiting task");
+                approvals.push(json!({
+                    "toolCallId": approval.tool_call_id,
+                    "tool": approval.tool,
+                    "target": approval.target,
+                    "arguments": approval.arguments,
+                    "withoutReading": approval.without_reading,
+                    "readFiles": approval.read_files,
+                    "unrequested": approval.unrequested,
+                    "decision": if approve { "approved" } else { "denied" },
+                    "decidedBy": DECIDED_BY,
+                }));
+                if approve {
+                    host.approve(&approval.id).unwrap();
+                } else {
+                    host.deny(&approval.id).unwrap();
+                }
+            });
+        }
+        let task = finished.expect("every case has a prompt");
         let elapsed = started.elapsed().as_millis() as u64;
-        let messages = host
-            .store
-            .lock()
-            .unwrap()
-            .conversation(&conversation.id)
-            .unwrap()
-            .messages;
+        let messages = stored(&conversation.id);
         let calls: Vec<Value> = messages
             .iter()
             .filter(|m| m.role == "assistant")
@@ -331,6 +364,7 @@ async fn live_folder_probe() {
             "noteRefused": task.note_refused,
             "elapsedMs": elapsed,
             "messages": messages,
+            "lastPrompt": runtime.1.lock().unwrap().clone(),
             "approvals": approvals,
             "filesChanged": changed(&at_start, &after_task),
             "savedNote": saved_note,
