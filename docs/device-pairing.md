@@ -92,7 +92,7 @@ A `KeyStore` trait hides these behind three implementations: platform, software 
 Settings → **Phones** on the laptop has a short setup. Desk does not run Tailscale commands itself in this version.
 
 1. **Turn on phone access.** The gateway starts on `127.0.0.1:47615`. If the port is taken, the screen says so and offers another.
-2. **Run one command,** shown with a copy button: `tailscale serve --bg --https=7443 localhost:47615`. It survives restarts until turned off with `tailscale serve --https=7443 off`. Tailscale's own prompt handles enabling HTTPS for the tailnet.
+2. **Run one command,** shown with a copy button: `tailscale serve --bg --https=7443 http://127.0.0.1:47615`. The target is an address and not `localhost`, which can also mean `[::1]`: the gateway doesn't listen there, so another account's program on the laptop could, and would then receive the phones' traffic. The mapping survives restarts until turned off with `tailscale serve --https=7443 off`. Tailscale's own prompt handles enabling HTTPS for the tailnet.
 3. **Paste the address** Tailscale prints, such as `https://studio.yak-bebop.ts.net:7443`. The host accepts only `https`, a name ending in `.ts.net`, and no user name, path or query.
 
 Port 7443 is deliberate. Funnel, Tailscale's public option, can listen only on 443, 8443 and 10000 ([Funnel](https://tailscale.com/docs/features/tailscale-funnel)), so this mapping can't be made public by a mistyped command. App Store and Standalone builds of Tailscale for Mac can both share a port this way ([Serve](https://tailscale.com/docs/features/tailscale-serve)).
@@ -116,7 +116,8 @@ Rules:
 
 - There is one pairing at a time, held in memory. Quitting, closing the screen, or five wrong proofs ends it. A proof counts only if it names the pairing's ID, which is in the QR code, so a stranger can't end a pairing by guessing.
 - The phone chooses its own ID and may repeat step 4 if the reply is lost. It gets the same reply, and the laptop asks once.
-- Once a phone has used the code, the user has two minutes to answer.
+- Once a phone has used the code, the user has two minutes to answer. Both times are measured so that setting the laptop's clock can't extend them.
+- If the last paired phone is removed while another is being paired, phone access stays on for that pairing and turns off if it ends without a phone.
 - The device row is written only after the laptop confirms.
 - Scanning uses Tauri's barcode scanner plugin, which needs `NSCameraUsageDescription`. Desk does not register a link scheme for pairing: iOS lets another app claim the same custom scheme, and the link would carry the secret.
 - A phone can pair with several laptops in the data model. The first interface shows one.
@@ -158,10 +159,12 @@ In this order, so that the cheap checks run first:
 3. `Tailscale-User-Login` is present. Serve removes any copy the client sent and adds its own, but leaves it out for Funnel traffic and for tagged devices ([Serve](https://tailscale.com/docs/features/tailscale-serve)). So this refuses Funnel, and a tagged phone can't pair.
 4. The device ID is known, and the signature is valid for its key.
 5. The device isn't revoked, and its login matches the one recorded at pairing.
-6. The time is within 60 seconds and not before the gateway started, and the nonce is new.
+6. The time is within 60 seconds of the gateway's clock and not before this run of the gateway, and the nonce is new.
 7. The device has the capability this endpoint needs.
 
-A request that names an unknown phone is refused before its body is read. A nonce is used up even when the rate limit then refuses the request, so a copy can't succeed after the phone was told that it failed.
+No signed endpoint takes a body yet, so a signed request that has one is refused without reading it. When submitting arrives, only a couple of bodies may be read at once for one phone ID before the signature is checked, because anyone may know an ID.
+
+The signature is checked without holding the store, which the laptop's window needs too. So each read or change asks again, under the same lock, whether phone access is on and the phone may still do this. A nonce is used up even when the rate limit then refuses the request, so a copy can't succeed after the phone was told that it failed.
 
 A local program can forge the login header, so it counts only as an extra reason to refuse, never as proof.
 
@@ -181,7 +184,9 @@ flare-desk-request-v1
 <nonce>
 ```
 
-The laptop's greeting is signed the same way, over its own first line (`flare-desk-hello-v1`), the phone's nonce, the address, the host ID, the time, the app version and the lowest and highest protocol version, so neither signature can pass for the other and nothing in the greeting can be altered on the way. The host ID stops a request for one laptop working on another. Nonces are kept in memory for two minutes; the "not before the gateway started" rule covers a restart. The nonce is recorded only after the signature passes, so strangers can't fill the table. A replay is recognized by its nonce, never by comparing signatures: anyone can turn an ECDSA signature into a second valid one for the same text. A phone with a wrong clock corrects itself from the time in the laptop's signed greeting.
+The laptop's greeting is signed the same way, over its own first line (`flare-desk-hello-v1`), the phone's nonce, the address, the host ID, the time, the app version and the lowest and highest protocol version, so neither signature can pass for the other and nothing in the greeting can be altered on the way. The host ID stops a request for one laptop working on another. Nonces are kept in memory for as long as their request's time is acceptable. The nonce is recorded only after the signature passes, so strangers can't fill the table. A replay is recognized by its nonce, never by comparing signatures: anyone can turn an ECDSA signature into a second valid one for the same text.
+
+**The gateway's clock.** The time in these requests is the gateway's own, which the phone learns from the signed greeting. It starts from the laptop's clock and then only moves forward, so setting the laptop's clock can't lock phones out or make an old request good again. The store holds a time up to ten minutes ahead that no run has reached, and the next run starts there or later. So it can differ from the time of day, and can fall behind while the laptop sleeps. The phone uses it only for signing, and asks for a new greeting when it gets `clock-skew`.
 
 ### Endpoints, version 1
 
@@ -251,17 +256,19 @@ When iOS suspends the app, the stream drops. On return the phone sends hello, re
 
 ### Limits
 
-| Limit              | Value                                                                               |
-| ------------------ | ----------------------------------------------------------------------------------- |
-| Request body       | 64 KiB, set explicitly (axum's default is 2 MB)                                     |
-| Headers            | 16 KiB, read within 5 seconds                                                       |
-| Connections        | 32 in total, one request each. Requests that don't name a known phone use at most 8 |
-| Requests per phone | 10 a second, with bursts to 30                                                      |
-| Streams per phone  | 2. A third replaces the oldest, which may be a lost connection                      |
-| Paired phones      | 5                                                                                   |
-| Pairing code       | One use, 5 minutes, 5 wrong proofs                                                  |
+| Limit              | Value                                                                                                                                  |
+| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------- |
+| Request body       | 4 KiB for a greeting or a pairing request, within 1.5 seconds. None elsewhere until submitting arrives, then 64 KiB                    |
+| Headers            | 16 KiB, read within 5 seconds                                                                                                          |
+| Connections        | 32 in total, one request each. 16 of them may be unverified: silent, still sending, or without a valid signature. One phone may have 6 |
+| Greetings          | 4 at once for logins of paired phones, 4 for all others, 2 for one login                                                               |
+| Pairing requests   | 4 at once, 2 for one login, and only for a code that is showing                                                                        |
+| Requests per phone | 10 a second, with bursts to 30                                                                                                         |
+| Streams per phone  | 2. A third replaces the oldest, which may be a lost connection                                                                         |
+| Paired phones      | 5                                                                                                                                      |
+| Pairing code       | One use, 5 minutes, 5 wrong proofs                                                                                                     |
 
-Failures from strangers never lock out a paired phone.
+Failures from strangers never lock out a paired phone. When a limit on silent or slow senders is reached, the one that has been stalling the longest is cut off to make room, because a real request arrives within moments.
 
 Errors are `{ code, message }` with a fixed list of codes. The gateway writes no logs today. If it ever does, they may hold the endpoint, code, device ID and duration, and never bodies, headers, keys, pairing codes or titles. The diagnostic report adds only whether phone access is on and how many phones are paired.
 
@@ -337,7 +344,7 @@ CREATE TABLE laptops(id TEXT PRIMARY KEY, data TEXT NOT NULL); -- phone: paired 
 
 - A `devices` row has the name, public keys, capabilities, Tailscale login, and the paired, last-seen and revoked times. Last-seen is written at most once a minute.
 - A `laptops` row has the name, address, host ID and public key, this phone's device ID, key labels and any unanswered operation.
-- `meta` gains `gateway`: on or off, the port, the address, and the public half of the laptop's key. Once that is stored, a missing private key is an error to show and not a first run.
+- `meta` gains `gateway`: on or off, the port, the address, the time reserved for the gateway's clock, and the public half of the laptop's key. Once that is stored, a missing private key is an error to show and not a first run.
 - `Store` gains the change counter. It moves after every commit except a last-seen time.
 
 ### Contract: `contract.rs` and `src/host/contract.ts`

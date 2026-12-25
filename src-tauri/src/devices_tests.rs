@@ -610,6 +610,6 @@ fn the_records_have_no_place_for_a_secret() {
     );
     assert_eq!(
         fields(serde_json::to_value(Gateway::default()).unwrap()),
-        "address enabled port publicKey"
+        "address enabled port publicKey reserved"
     );
 }
