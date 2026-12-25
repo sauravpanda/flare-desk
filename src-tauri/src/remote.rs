@@ -108,7 +108,9 @@ pub enum RemoteRole {
     Assistant,
     /// A tool ran. Its result stays on the laptop.
     Tool,
-    /// A user-role message the host wrote, not the user.
+    /// Something the host wrote or did, not the user and not the model: its note
+    /// to the model, a note the user saved from an answer, or a file it opened
+    /// because the user named it.
     HostNote,
     #[serde(other)]
     Unknown,
