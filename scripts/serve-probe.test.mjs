@@ -2,7 +2,14 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { request } from "node:http";
-import { createProbe, judge, listen, options } from "./serve-probe.mjs";
+import {
+  createProbe,
+  judge,
+  judgeUpload,
+  listen,
+  options,
+  uploadSlowly,
+} from "./serve-probe.mjs";
 
 // Loopback only. This shows what the probe does with what it receives; it
 // says nothing about what Tailscale Serve sends, strips or buffers.
@@ -40,7 +47,7 @@ async function start(t, settings = {}) {
     return { status: response.statusCode, headers: response.headers, body };
   };
   const tick = () => [...ticks].forEach((next) => next());
-  return { address, printed, ticks, tick, open, get };
+  return { address, port, printed, ticks, tick, open, get };
 }
 const personal = {
   "Tailscale-User-Login": "ada@example.com",
@@ -151,11 +158,76 @@ test("the page's script is valid and carries the same judgement", async (t) => {
   assert.ok(body.includes(judge.toString()));
 });
 
+test("tells an upload that is passed on from one that was held", async (t) => {
+  let time = 0;
+  const probe = await start(t, { now: () => time });
+  const send = async (parts, seconds) => {
+    const sent = request({
+      host: probe.address,
+      port: probe.port,
+      path: "/upload",
+      method: "POST",
+    });
+    const answer = once(sent, "response");
+    for (let i = 0; i < parts; i++) {
+      // Each part arrives before the clock moves on.
+      sent.write("secret ".repeat(100));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      time += (seconds * 1000) / parts;
+    }
+    sent.end();
+    const [response] = await answer;
+    let body = "";
+    for await (const chunk of response) body += chunk;
+    return { status: response.statusCode, body };
+  };
+  const slow = JSON.parse((await send(8, 8)).body);
+  assert.equal(slow.verdict, "Passed on as it arrived");
+  assert.equal(slow.bytes, 5600);
+  assert.match(JSON.parse((await send(8, 0)).body).verdict, /held/);
+  assert.match(judgeUpload([]).verdict, /held/);
+  assert.doesNotMatch(probe.printed.join("\n"), /secret/);
+});
+
+test("its own upload is slow, and goes only to a probe", async (t) => {
+  const probe = await start(t);
+  const seen = await uploadSlowly(`http://127.0.0.1:${probe.port}`, 60);
+  assert.equal(seen.bytes, 8192);
+  assert.ok(seen.parts > 1 && seen.milliseconds >= 300, JSON.stringify(seen));
+  for (const other of [
+    "https://example.com",
+    "http://studio.yak-bebop.ts.net:7443",
+    "https://ts.net.example.com",
+    "http://localhost:47616",
+  ])
+    await assert.rejects(uploadSlowly(other), /--upload-to/, other);
+});
+
+test("refuses an upload that is too large, and reads uploads in one place", async (t) => {
+  const probe = await start(t);
+  const post = (path) =>
+    fetch(`http://${probe.address}:${probe.port}${path}`, {
+      method: "POST",
+      body: "x".repeat(300 * 1024),
+    }).then(
+      (response) => response.status,
+      () => "cut off",
+    );
+  assert.ok([413, "cut off"].includes(await post("/upload")));
+  assert.ok([405, "cut off"].includes(await post("/identity")));
+  assert.equal((await probe.get("/upload")).status, 404);
+});
+
 test("takes a port and nothing that would widen its reach", () => {
-  assert.deepEqual(options([]), { port: 47616, showLogin: false });
+  assert.deepEqual(options([]), {
+    port: 47616,
+    showLogin: false,
+    uploadTo: undefined,
+  });
   assert.deepEqual(options(["--port", "5000", "--show-login"]), {
     port: 5000,
     showLogin: true,
+    uploadTo: undefined,
   });
   for (const bad of ["80", "70000", "1e4", ""])
     assert.throws(() => options([`--port=${bad}`]), /--port/, bad);
