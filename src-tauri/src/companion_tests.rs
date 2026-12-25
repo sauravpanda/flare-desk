@@ -376,7 +376,7 @@ impl Laptop {
                 })
             }
             ("DELETE", ["device"]) => {
-                state.phones.clear();
+                state.phones.remove(&authorization.device);
                 Reply::Json(200, "{}".into())
             }
             (_, ["tasks", id, rest @ ..]) => {
@@ -526,9 +526,33 @@ impl Drop for Files {
         }
     }
 }
+/// Remembers which keys were ever made.
+#[derive(Default)]
+struct Keys {
+    keys: InMemory,
+    made: Mutex<Vec<KeyId>>,
+}
+impl KeyStore for Keys {
+    fn protection(&self) -> crate::keys::Protection {
+        self.keys.protection()
+    }
+    fn create(&self, id: &KeyId) -> Result<crate::keys::PublicKey, KeyError> {
+        self.made.lock().unwrap().push(id.clone());
+        self.keys.create(id)
+    }
+    fn public_key(&self, id: &KeyId) -> Result<crate::keys::PublicKey, KeyError> {
+        self.keys.public_key(id)
+    }
+    fn sign(&self, id: &KeyId, text: &[u8], consent: Consent) -> Result<Vec<u8>, KeyError> {
+        self.keys.sign(id, text, consent)
+    }
+    fn delete(&self, id: &KeyId) -> Result<(), KeyError> {
+        self.keys.delete(id)
+    }
+}
 struct Phone {
     host: Arc<Host>,
-    keys: Arc<InMemory>,
+    keys: Arc<Keys>,
     options: Options,
     // Last, so that the database is closed before its files go.
     _files: Files,
@@ -607,6 +631,12 @@ impl Phone {
     fn unanswered(&self) -> Option<Operation> {
         self.records().first()?.unanswered.clone()
     }
+    /// How many keys were made, and how many of them are left.
+    fn keys(&self) -> (usize, usize) {
+        let made = self.keys.made.lock().unwrap();
+        let left = made.iter().filter(|id| self.keys.public_key(id).is_ok());
+        (made.len(), left.count())
+    }
     fn has_key(&self, name: &str) -> bool {
         let id = KeyId::new(KeyRole::Device, name).unwrap();
         self.keys.public_key(&id).is_ok()
@@ -614,6 +644,33 @@ impl Phone {
 }
 use crate::devices::Laptop as Laptop_;
 
+fn allowed(laptop: &str, listed_twice: bool) -> Paired {
+    let laptop = laptop.into();
+    Paired::Allowed {
+        laptop,
+        listed_twice,
+    }
+}
+/// Every try to greet the laptop fails.
+fn unreachable() -> [Reply; BUSY_TRIES] {
+    [(); BUSY_TRIES].map(|()| Reply::Cut)
+}
+/// Waits for something that no view shows.
+async fn eventually(what: &str, test: impl Fn() -> bool) {
+    let wait = async {
+        while !test() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    let found = timeout(Duration::from_secs(30), wait).await;
+    found.unwrap_or_else(|_| panic!("never {what}"));
+}
+fn delivery(companion: &Companion) -> Option<Delivery> {
+    let view = companion.view().borrow().clone();
+    view.unanswered.map(|u| u.delivery)
+}
+/// Longer than a request can be held up.
+const LATER: u64 = 80_000;
 /// Waits until the view is as described.
 async fn until(companion: &Companion, what: &str, test: impl Fn(&View) -> bool) -> View {
     let mut view = companion.view();
@@ -774,7 +831,9 @@ async fn nothing_is_sent_after_a_greeting_that_is_wrong_in_any_way() {
         assert_eq!(phone.begin(&laptop.code()).await.err(), Some(problem));
         // Watching stops too, rather than ask again and again.
         laptop.order("POST /v1/hello", [Reply::Hello(wrong)]);
+        let sent = laptop.lines().len();
         companion.watch(TASK).unwrap();
+        eventually("asked", || laptop.lines().len() > sent).await;
         tokio::time::sleep(Duration::from_millis(150)).await;
         companion.unwatch();
     }
@@ -803,12 +862,14 @@ async fn every_request_follows_its_own_greeting() {
 }
 
 #[tokio::test]
-async fn greetings_are_asked_for_one_at_a_time() {
+async fn a_cancel_behind_a_silent_greeting_goes_out_after_its_short_limit() {
     let laptop = Laptop::new().await;
     let mut phone = Phone::paired(&laptop);
-    phone.options.limits.answer = Duration::from_millis(500);
+    assert_eq!(phone.options.limits.greeting, Duration::from_secs(10));
+    phone.options.limits.greeting = Duration::from_millis(500);
     let companion = phone.open(&laptop.host_id).await;
     laptop.order("POST /v1/hello", [Reply::Silence]);
+    let started = Instant::now();
     let second = async {
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert_eq!(laptop.lines().len(), 1, "the first still waits");
@@ -816,7 +877,10 @@ async fn greetings_are_asked_for_one_at_a_time() {
     let (first, other, ()) = tokio::join!(companion.refresh(), companion.cancel(TASK), second);
     // The first got no greeting, and the other had its turn after that.
     assert_eq!(first, Err(Problem::Unreachable));
-    other.unwrap();
+    assert_eq!(other.unwrap().state, RemoteState::Cancelled);
+    assert!(started.elapsed() < phone.options.limits.answer / 2);
+    let hello = "POST /v1/hello";
+    assert_eq!(laptop.lines(), [hello, hello, CANCEL]);
 }
 
 const YEARS: u64 = 10 * 365 * 86_400_000;
@@ -837,7 +901,7 @@ async fn the_gateways_clock_may_be_years_away() {
         companion.cancel(TASK).await.unwrap();
         let mut pairing = phone.begin(&laptop.code()).await.unwrap();
         laptop.lock().pairing = Some(PairingState::Allowed);
-        assert!(matches!(pairing.wait().await, Ok(Paired::Allowed(_))));
+        assert!(matches!(pairing.wait().await, Ok(Paired::Allowed { .. })));
         // No request had to be sent twice.
         assert_eq!(laptop.seen("GET /v1/tasks"), 1);
         assert_eq!(laptop.seen(CANCEL), 1);
@@ -910,6 +974,20 @@ async fn a_busy_laptop_is_asked_again_before_it_counts_as_unreachable() {
         hellos.map(|s| s.body.clone()).collect()
     };
     assert_eq!(nonces.len(), 3);
+    // Closing without a word says the same, and so does Serve's error for it.
+    let before = laptop.seen("POST /v1/hello");
+    let gone = Reply::Json(502, String::new());
+    laptop.order("POST /v1/hello", [Reply::Cut, gone]);
+    companion.refresh().await.unwrap();
+    assert_eq!(laptop.seen("POST /v1/hello"), before + 3);
+    laptop.order("POST /v1/hello", unreachable());
+    assert_eq!(companion.refresh().await, Err(Problem::Unreachable));
+    assert_eq!(laptop.seen("POST /v1/hello"), before + 6);
+    // But a request that was cut off isn't sent again.
+    let before = laptop.seen("GET /v1/tasks");
+    laptop.order("GET /v1/tasks", [Reply::Cut]);
+    assert_eq!(companion.refresh().await, Err(Problem::Unanswered));
+    assert_eq!(laptop.seen("GET /v1/tasks"), before + 1);
     laptop.order("POST /v1/hello", [busy(), busy(), busy()]);
     assert_eq!(companion.refresh().await, Err(Problem::Unreachable));
     // A read is repeated, and a change is not.
@@ -919,6 +997,23 @@ async fn a_busy_laptop_is_asked_again_before_it_counts_as_unreachable() {
     let refused = Err(Problem::Refused(ErrorCode::TooManyRequests));
     assert_eq!(companion.cancel(TASK).await, refused);
     assert_eq!(laptop.seen(CANCEL), 2);
+}
+
+#[tokio::test]
+async fn waiting_adds_little_time_to_a_signed_request() {
+    let laptop = Laptop::new().await;
+    let phone = Phone::paired(&laptop);
+    let companion = phone.open(&laptop.host_id).await;
+    for (waited, added) in [(4, 4000..9000), (40, 10_000..10_001)] {
+        let at = Instant::now() - Duration::from_secs(waited);
+        let greeting = Greeting { time: 1000, at };
+        let call = Call::get("/v1/tasks");
+        let header = companion.link.client.sign(greeting, &call).await.unwrap();
+        let ts = Authorization::parse(&header).unwrap().ts;
+        assert!(added.contains(&(ts - 1000)), "{ts}");
+    }
+    let (limits, gateway) = (Limits::default(), Duration::from_secs(60));
+    assert!(limits.valid > gateway + MAX_AGE);
 }
 
 // -------------------------------------------------------------------- Pairing
@@ -956,7 +1051,7 @@ async fn pairing_shows_the_laptops_digits_and_records_it() {
         laptop.lock().pairing = Some(PairingState::Allowed);
     };
     let (paired, ()) = tokio::join!(pairing.wait(), answer);
-    assert_eq!(paired, Ok(Paired::Allowed(laptop.host_id.clone())));
+    assert_eq!(paired, Ok(allowed(&laptop.host_id, false)));
     drop(pairing);
     let first = phone.records().remove(0);
     assert_eq!(first.name, "studio");
@@ -966,10 +1061,84 @@ async fn pairing_shows_the_laptops_digits_and_records_it() {
     // Pairing again replaces the record and removes the key from before.
     let mut again = phone.begin(&laptop.code()).await.unwrap();
     laptop.lock().pairing = Some(PairingState::Allowed);
-    assert!(matches!(again.wait().await, Ok(Paired::Allowed(_))));
+    assert!(matches!(again.wait().await, Ok(Paired::Allowed { .. })));
     let second = phone.records().remove(0);
     assert_ne!(first.device_id, second.device_id);
     assert!(!phone.has_key(&first.key_name) && phone.has_key(&second.key_name));
+}
+#[tokio::test]
+async fn pairing_again_removes_the_old_entry_on_the_laptop_or_says_so() {
+    let leave = "DELETE /v1/device";
+    for (reply, listed_twice) in [(None, false), (Some(Reply::Cut), true)] {
+        let laptop = Laptop::new().await;
+        let phone = Phone::paired(&laptop);
+        // A request from before is still unanswered.
+        let companion = phone.open(&laptop.host_id).await;
+        laptop.order(CANCEL, [Reply::Cut]);
+        companion.cancel(TASK).await.unwrap_err();
+        let unanswered = phone.unanswered();
+        assert!(unanswered.is_some());
+        drop(companion);
+
+        laptop.order(leave, reply);
+        let mut pairing = phone.begin(&laptop.code()).await.unwrap();
+        laptop.lock().pairing = Some(PairingState::Allowed);
+        let paired = pairing.wait().await;
+        assert_eq!(paired, Ok(allowed(&laptop.host_id, listed_twice)));
+        assert_eq!(laptop.seen(leave), 1);
+        assert_eq!(laptop.lock().phones.contains_key("phone-1"), listed_twice);
+        assert_eq!(phone.keys(), (2, 1));
+        assert!(!phone.has_key("key-1"));
+        // The new pairing still knows of it and can settle it.
+        assert_eq!(phone.unanswered(), unanswered);
+        laptop.lock().tasks[0].summary.state = RemoteState::Cancelled;
+        phone.open(&laptop.host_id).await.refresh().await.unwrap();
+        assert_eq!(phone.unanswered(), None);
+    }
+}
+#[tokio::test]
+async fn giving_up_while_the_pairing_is_saved_keeps_its_key() {
+    let laptop = Laptop::new().await;
+    let phone = Phone::paired(&laptop);
+    let mut pairing = phone.begin(&laptop.code()).await.unwrap();
+    laptop.lock().pairing = Some(PairingState::Allowed);
+    let key = Arc::downgrade(&pairing.key);
+    // The database is busy, so that saving takes a while.
+    let store = phone.host.store.lock().unwrap();
+    tokio::select! {
+        _ = pairing.wait() => panic!("it can't be saved yet"),
+        () = eventually("saving", || key.strong_count() > 1) => {}
+    }
+    drop(pairing);
+    drop(store);
+    eventually("saved", || phone.records()[0].key_name != "key-1").await;
+    eventually("finished", || key.strong_count() == 0).await;
+    assert!(phone.has_key(&phone.records()[0].key_name));
+    phone.open(&laptop.host_id).await.refresh().await.unwrap();
+}
+#[tokio::test]
+async fn a_pairing_the_laptop_allowed_and_then_forgot_is_finished() {
+    let laptop = Laptop::new().await;
+    let phone = Phone::new(&laptop);
+    let gone = || [refuse(401, ErrorCode::Unauthorized)];
+    // The user allowed it, and then the laptop was restarted.
+    let mut pairing = phone.begin(&laptop.code()).await.unwrap();
+    let claim = laptop.lock().claim.take().unwrap();
+    let phones = [(claim.device, claim.public_key)];
+    laptop.lock().phones.extend(phones);
+    laptop.order("GET /v1/pairings", gone());
+    let paired = pairing.wait().await;
+    assert_eq!(paired, Ok(allowed(&laptop.host_id, false)));
+    assert_eq!(phone.records().len(), 1);
+    // Restarted before that.
+    let other = Phone::new(&laptop);
+    let mut pairing = other.begin(&laptop.code()).await.unwrap();
+    laptop.lock().claim = None;
+    laptop.order("GET /v1/pairings", gone());
+    assert_eq!(pairing.wait().await, Ok(Paired::Expired));
+    assert_eq!(laptop.seen("GET /v1/tasks"), 2);
+    drop(pairing);
+    assert_eq!((other.records().len(), other.keys()), (0, (1, 0)));
 }
 #[tokio::test]
 async fn a_pairing_that_fails_leaves_nothing() {
@@ -992,6 +1161,7 @@ async fn a_pairing_that_fails_leaves_nothing() {
     let problem = phone.begin(&laptop.code()).await.err();
     assert_eq!(problem, Some(Problem::Refused(ErrorCode::PairingUsed)));
     assert!(phone.records().is_empty());
+    assert_eq!(phone.keys(), (3, 0));
 }
 #[tokio::test]
 async fn no_digits_are_shown_for_a_reply_the_laptop_did_not_sign() {
@@ -1011,6 +1181,7 @@ async fn no_digits_are_shown_for_a_reply_the_laptop_did_not_sign() {
         laptop.lock().ordered.clear();
     }
     assert!(phone.records().is_empty());
+    assert_eq!(phone.keys(), (4, 0));
     assert!(phone.begin(&laptop.code()).await.is_ok());
 }
 #[tokio::test]
@@ -1022,7 +1193,7 @@ async fn waiting_for_the_laptops_answer_ends() {
     assert_eq!(pairing.wait().await, Err(Problem::Unanswered));
     // The phone may ask once more.
     laptop.lock().pairing = Some(PairingState::Allowed);
-    assert!(matches!(pairing.wait().await, Ok(Paired::Allowed(_))));
+    assert!(matches!(pairing.wait().await, Ok(Paired::Allowed { .. })));
 }
 
 // ----------------------------------------------------------- Lists and limits
@@ -1052,6 +1223,7 @@ async fn answers_have_a_size_and_a_time_limit() {
     let laptop = Laptop::new().await;
     let mut phone = Phone::paired(&laptop);
     phone.options.limits.answer = Duration::from_secs(2);
+    phone.options.limits.greeting = Duration::from_secs(2);
     let companion = phone.open(&laptop.host_id).await;
     let head = "HTTP/1.1 200 OK\r\n";
     let endless = |size: usize| {
@@ -1134,9 +1306,9 @@ async fn a_watched_task_grows_and_survives_cuts() {
     assert!(!lost.actions().stop, "it couldn't be delivered");
     let back = until(&companion, "back", |v| reply(v) == "Hé there, you").await;
     assert_eq!(back.connection, Connection::Connected);
-    assert!(back.actions().stop);
     // The last one is the laptop's usual stream, which stays.
-    until(&companion, "usual", |v| reply(v) == "Hel").await;
+    let usual = until(&companion, "usual", |v| reply(v) == "Hel").await;
+    assert!(usual.actions().stop);
     assert_eq!(laptop.seen(STREAM), 5);
     assert!(laptop.seen("GET /v1/tasks") > 1, "the list is loaded again");
     companion.unwatch();
@@ -1246,14 +1418,88 @@ async fn a_replaced_stream_can_change_nothing() {
     let late = task("task-2", RemoteState::Running, "Too late");
     let show = |number| {
         let late = late.clone();
-        companion.link.show(number, |view| view.task = Some(late));
+        companion
+            .link
+            .show(number, |view| view.task = Some(Arc::new(late)));
         let view = companion.view().borrow().clone();
         view.task.is_some_and(|t| t.summary.id == "task-2")
     };
     assert!(!show(old));
+    let before = companion.view().borrow().connection;
+    let lost: Result<(), _> = Err(Problem::Unreachable);
+    let _ = companion.link.learn_from(Some(old), lost).await;
+    companion.link.beat(old);
+    assert_eq!(companion.view().borrow().connection, before);
     companion.suspend();
     assert!(!show(old + 1));
     assert!(show(companion.link.stream.load(Ordering::SeqCst)));
+}
+
+#[tokio::test]
+async fn watching_starts_again_once_the_laptop_proves_itself() {
+    let laptop = Laptop::new().await;
+    let phone = Phone::paired(&laptop);
+    let companion = phone.open(&laptop.host_id).await;
+    let event = whole(&task(TASK, RemoteState::Running, "Old"));
+    laptop.order(STREAM, [Reply::Stream(vec![event], End::Close)]);
+    let greetings = [Wrong::Nothing, Wrong::Key];
+    laptop.order("POST /v1/hello", greetings.map(Reply::Hello));
+    companion.watch(TASK).unwrap();
+    let view = until(&companion, "another laptop", |v| {
+        v.connection == Connection::NotTheLaptop
+    })
+    .await;
+    assert_eq!((reply(&view), view.live), ("Old", false));
+    // It doesn't try by itself.
+    let sent = laptop.lines().len();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(laptop.lines().len(), sent);
+
+    companion.refresh().await.unwrap();
+    let view = until(&companion, "current", |v| {
+        assert!(!v.actions().stop || reply(v) == "Hel", "Old isn't live");
+        v.live
+    })
+    .await;
+    assert!(view.actions().stop);
+    assert_eq!(laptop.seen(STREAM), 2);
+}
+#[tokio::test]
+async fn a_heartbeat_copies_nothing_and_rarely_wakes_readers() {
+    let laptop = Laptop::new().await;
+    let phone = Phone::paired(&laptop);
+    let companion = phone.open(&laptop.host_id).await;
+    let news = "{\"kind\":\"new\"}".to_string();
+    let mut events = vec![whole(&task(TASK, RemoteState::Running, "Hel"))];
+    events.extend(vec![news; 20]);
+    laptop.order(STREAM, [Reply::Stream(events, End::Beat)]);
+    companion.watch(TASK).unwrap();
+    let first = until(&companion, "live", |v| v.live).await;
+    let mut view = companion.view();
+    let mut woken = 0;
+    let _ = timeout(Duration::from_millis(2500), async {
+        loop {
+            view.changed().await.unwrap();
+            woken += 1;
+        }
+    })
+    .await;
+    // About 50 heartbeats came.
+    assert!((1..=4).contains(&woken), "{woken}");
+    let last = companion.view().borrow().clone();
+    assert!(last.updated_at > first.updated_at);
+    assert!(Arc::ptr_eq(&first.task.unwrap(), &last.task.unwrap()));
+}
+#[tokio::test]
+async fn watching_can_start_on_any_thread() {
+    let laptop = Laptop::new().await;
+    let phone = Phone::paired(&laptop);
+    let companion = phone.open(&laptop.host_id).await;
+    std::thread::scope(|scope| {
+        let watch = scope.spawn(|| companion.watch(TASK));
+        watch.join().unwrap().unwrap();
+    });
+    until(&companion, "shown", |v| v.live).await;
 }
 
 // ------------------------------------------------------- Unanswered operations
@@ -1274,12 +1520,12 @@ async fn a_cancel_is_saved_before_it_is_sent() {
         }
     }));
     let task = companion.cancel(TASK).await.unwrap();
-    assert_eq!(task.summary.state, RemoteState::Cancelled);
+    assert_eq!(task.state, RemoteState::Cancelled);
     assert!(saved.load(Ordering::SeqCst));
     assert_eq!(phone.unanswered(), None);
     assert_eq!(companion.view().borrow().unanswered, None);
     // With no laptop there, nothing was sent, so there is nothing to ask about.
-    laptop.order("POST /v1/hello", [Reply::Cut]);
+    laptop.order("POST /v1/hello", unreachable());
     assert_eq!(companion.cancel(TASK).await, Err(Problem::Unreachable));
     assert_eq!(phone.unanswered(), None);
     assert_eq!(laptop.seen(CANCEL), 1);
@@ -1291,7 +1537,7 @@ async fn a_lost_reply_is_asked_about_and_not_sent_again() {
     let companion = phone.open(&laptop.host_id).await;
     laptop.order(CANCEL, [Reply::DoneThenCut]);
     let task = companion.cancel(TASK).await.unwrap();
-    assert_eq!(task.summary.state, RemoteState::Cancelled);
+    assert_eq!(task.state, RemoteState::Cancelled);
     assert_eq!(phone.unanswered(), None);
     assert_eq!(laptop.seen(CANCEL), 1);
 }
@@ -1324,8 +1570,15 @@ async fn an_unanswered_cancel_is_sent_again_only_by_the_user() {
 
     // The app starts again. It asks, and sends nothing by itself.
     let companion = phone.open(&laptop.host_id).await;
-    let delivery = |c: &Companion| c.view().borrow().unanswered.clone().map(|u| u.delivery);
     assert_eq!(delivery(&companion), Some(Delivery::Checking));
+    companion.refresh().await.unwrap();
+    // It could still arrive, so the user can't send it again yet.
+    assert_eq!(delivery(&companion), Some(Delivery::Checking));
+    assert_eq!(
+        companion.send_again(&shown.id).await,
+        Err(Problem::Unsettled)
+    );
+    laptop.clock.fetch_add(LATER, Ordering::SeqCst);
     companion.refresh().await.unwrap();
     assert_eq!(delivery(&companion), Some(Delivery::NotSent));
     companion.watch(TASK).unwrap();
@@ -1344,7 +1597,7 @@ async fn an_unanswered_cancel_is_sent_again_only_by_the_user() {
     laptop.order("POST /v1/tasks/task-2/cancel", [Reply::Cut]);
     assert_eq!(companion.cancel("task-2").await, Err(Problem::Unanswered));
     let shown = companion.view().borrow().unanswered.clone().unwrap();
-    assert_eq!(shown.delivery, Delivery::NotSent);
+    assert_eq!(shown.delivery, Delivery::Checking);
     companion.dismiss(&shown.id).await.unwrap();
     assert_eq!((phone.unanswered(), delivery(&companion)), (None, None));
     assert_eq!(laptop.seen("POST /v1/tasks/task-2/cancel"), 1);
@@ -1369,6 +1622,9 @@ async fn only_a_clear_no_settles_a_request() {
     ] {
         laptop.order(CANCEL, [reply]);
         companion.cancel(TASK).await.unwrap_err();
+        assert_eq!(delivery(&companion), Some(Delivery::Checking));
+        laptop.clock.fetch_add(LATER, Ordering::SeqCst);
+        companion.refresh().await.unwrap();
         let shown = companion.view().borrow().unanswered.clone().unwrap();
         assert_eq!(shown.delivery, Delivery::NotSent);
         companion.dismiss(&shown.id).await.unwrap();
@@ -1379,6 +1635,67 @@ async fn only_a_clear_no_settles_a_request() {
     laptop.lock().tasks.clear();
     companion.cancel(TASK).await.unwrap_err();
     assert_eq!(phone.unanswered(), None);
+}
+
+#[tokio::test]
+async fn a_request_is_asked_about_again_when_it_cannot_arrive_any_more() {
+    for arrives in [true, false] {
+        let laptop = Laptop::new().await;
+        let mut phone = Phone::paired(&laptop);
+        phone.options.limits.valid = Duration::from_secs(1);
+        let companion = phone.open(&laptop.host_id).await;
+        laptop.order(CANCEL, [Reply::Cut]);
+        assert_eq!(companion.cancel(TASK).await, Err(Problem::Unanswered));
+        assert_eq!(delivery(&companion), Some(Delivery::Checking));
+        if arrives {
+            laptop.lock().tasks[0].summary.state = RemoteState::Cancelled;
+        }
+        let expected = (!arrives).then_some(Delivery::NotSent);
+        until(&companion, "settled", |v| {
+            v.unanswered.as_ref().map(|u| u.delivery) == expected
+        })
+        .await;
+        assert_eq!(phone.unanswered().is_none(), arrives);
+        assert_eq!(laptop.seen(CANCEL), 1);
+    }
+}
+#[tokio::test]
+async fn a_task_too_long_to_show_can_be_stopped_and_blocks_nothing() {
+    let laptop = Laptop::new().await;
+    let phone = Phone::paired(&laptop);
+    let companion = phone.open(&laptop.host_id).await;
+    let others = ["task-2", "task-3"].map(|id| task(id, RemoteState::Running, "Hel"));
+    laptop.lock().tasks.splice(0..0, others);
+    let size = MAX_TASK + 1;
+    let long = format!("HTTP/1.1 200 OK\r\ncontent-length: {size}\r\n\r\n").into_bytes();
+    let long = || Reply::Raw(long.clone());
+    let get = format!("GET /v1/tasks/{TASK}");
+    // It arrives, but the answer is too long. The task is on the second page.
+    laptop.order(&get, (0..100).map(|_| long()));
+    laptop.order(CANCEL, [Reply::DoneThenCut]);
+    let stopped = companion.cancel(TASK).await.unwrap();
+    assert_eq!(stopped.state, RemoteState::Cancelled);
+    assert_eq!((phone.unanswered(), delivery(&companion)), (None, None));
+
+    // Nothing says what became of it. Another task is watched all the same,
+    // through a lost connection too.
+    laptop.lock().tasks[2].summary.state = RemoteState::Running;
+    laptop.order(CANCEL, [Reply::Cut]);
+    assert_eq!(companion.cancel(TASK).await, Err(Problem::Unanswered));
+    laptop.lock().tasks.pop();
+    assert_eq!(companion.refresh().await, Ok(()), "the list is here");
+    assert_eq!(delivery(&companion), Some(Delivery::Checking));
+    let event = whole(&task("task-2", RemoteState::Running, "First"));
+    let stream = "GET /v1/tasks/task-2/stream";
+    laptop.order(stream, [Reply::Stream(vec![event], End::Cut)]);
+    companion.watch("task-2").unwrap();
+    let view = until(&companion, "back", |v| v.live && reply(v) == "Hel").await;
+    assert_eq!(
+        (view.not_shown, view.connection),
+        (None, Connection::Connected)
+    );
+    assert!(view.actions().stop);
+    assert_eq!(laptop.seen(stream), 2);
 }
 
 // ----------------------------------------------------------- The pairing's end
@@ -1452,20 +1769,48 @@ async fn other_refusals_are_shown_and_delete_nothing() {
     assert_eq!(view.connection, Connection::PairAgain);
 }
 #[tokio::test]
-async fn forgetting_works_without_the_laptop_too() {
-    for reachable in [true, false] {
+async fn forgetting_says_whether_the_laptop_was_told() {
+    let leave = "DELETE /v1/device";
+    let hello = "POST /v1/hello";
+    let no = || refuse(429, ErrorCode::TooManyRequests);
+    for (line, replies, told) in [
+        (leave, vec![], Told::Yes),
+        (leave, vec![refuse(401, ErrorCode::Revoked)], Told::Yes),
+        (leave, vec![no()], Told::No),
+        (hello, unreachable().into(), Told::No),
+        (hello, vec![Reply::Silence], Told::No),
+        (leave, vec![Reply::Cut], Told::Unknown),
+        (leave, vec![Reply::DoneThenCut], Told::Unknown),
+        (leave, vec![Reply::Silence], Told::Unknown),
+    ] {
         let laptop = Laptop::new().await;
-        let phone = Phone::paired(&laptop);
+        let mut phone = Phone::paired(&laptop);
+        phone.options.limits.goodbye = Duration::from_secs(1);
         let companion = phone.open(&laptop.host_id).await;
-        if !reachable {
-            laptop.order("POST /v1/hello", [Reply::Cut]);
-        }
-        assert_eq!(companion.forget().await, Ok(reachable));
-        assert_eq!(laptop.seen("DELETE /v1/device"), usize::from(reachable));
+        laptop.order(line, replies);
+        let started = Instant::now();
+        assert_eq!(companion.forget().await, Ok(told));
+        assert!(started.elapsed() < Duration::from_secs(8));
+        assert_eq!(laptop.seen(leave), usize::from(line == leave));
         assert!(phone.records().is_empty() && !phone.has_key("key-1"));
         let view = companion.view().borrow().clone();
         assert_eq!(view.connection, Connection::Forgotten);
     }
+}
+#[tokio::test]
+async fn forgetting_is_finished_even_if_nobody_waits() {
+    let laptop = Laptop::new().await;
+    let mut phone = Phone::paired(&laptop);
+    phone.options.limits.goodbye = Duration::from_millis(500);
+    let companion = phone.open(&laptop.host_id).await;
+    laptop.order("DELETE /v1/device", [Reply::Silence]);
+    tokio::select! {
+        _ = companion.forget() => panic!("the laptop is silent"),
+        () = eventually("asked", || laptop.seen("DELETE /v1/device") == 1) => {}
+    }
+    drop(companion);
+    eventually("deleted", || phone.records().is_empty()).await;
+    assert!(!phone.has_key("key-1"));
 }
 #[tokio::test]
 async fn an_old_pairing_cannot_touch_a_newer_one() {
@@ -1591,20 +1936,24 @@ impl Real {
         .await
         .unwrap();
     }
-    async fn pair(&self) -> (Phone, Companion) {
-        let phone = Phone::with(&self.certificate);
+    /// The laptop's user allowed it, but the phone hasn't asked yet.
+    async fn allowed(&self, phone: &Phone) -> Pairing {
         let (ask, asked) = std::sync::mpsc::channel();
         let code = self.access.begin_pairing(move |q| ask.send(q).unwrap());
-        let mut pairing = phone.begin(&code.await.unwrap()).await.unwrap();
+        let pairing = phone.begin(&code.await.unwrap()).await.unwrap();
         let question = blocking(move || asked.recv().unwrap()).await.unwrap();
         assert_eq!(question.digits, pairing.digits);
         assert_eq!(question.name, PHONE);
         let allow = Answer::Allow { may_approve: false };
         let answered = self.access.answer_pairing(&question.pairing, allow);
         answered.await.unwrap();
-        let Ok(Paired::Allowed(laptop)) = pairing.wait().await else {
-            panic!("not paired");
-        };
+        pairing
+    }
+    async fn pair(&self) -> (Phone, Companion) {
+        let phone = Phone::with(&self.certificate);
+        let paired = self.allowed(&phone).await.wait().await;
+        let laptop = phone.records().remove(0).id;
+        assert_eq!(paired, Ok(allowed(&laptop, false)));
         let companion = phone.open(&laptop).await;
         (phone, companion)
     }
@@ -1653,7 +2002,7 @@ async fn a_phone_pairs_watches_and_stops_a_task_through_the_real_gateway() {
     until(&companion, "back", |v| said(v) == "Héllo there, again").await;
 
     let stopped = companion.cancel(&task).await.unwrap();
-    assert!(!stopped.actions().stop);
+    assert_ne!(stopped.state, RemoteState::Running);
     until(&companion, "stopped", |v| {
         let task = v.task.as_ref();
         task.is_some_and(|t| t.summary.state == RemoteState::Cancelled)
@@ -1697,11 +2046,31 @@ async fn two_phones_of_one_login_work_at_once_through_the_real_gateway() {
     }
     first.cancel(&task).await.unwrap();
     // One phone leaves, and the other stays.
-    assert_eq!(first.forget().await, Ok(true));
+    assert_eq!(first.forget().await, Ok(Told::Yes));
     assert!(one.records().is_empty());
     second.refresh().await.unwrap();
     assert_eq!(two.records().len(), 1);
     let devices = laptop.host.store.lock().unwrap().devices().unwrap();
     assert_eq!(devices.iter().filter(|d| d.revoked_at.is_some()).count(), 1);
+    laptop.access.turn_off().await.unwrap();
+}
+#[tokio::test]
+async fn pairing_again_and_a_restart_work_through_the_real_gateway() {
+    let laptop = Real::new().await;
+    let (phone, _) = laptop.pair().await;
+    let host = phone.records().remove(0).id;
+    // The laptop is restarted after its user allowed the phone.
+    let mut again = laptop.allowed(&phone).await;
+    laptop.access.turn_off().await.unwrap();
+    laptop.turn_on().await;
+    assert_eq!(again.wait().await, Ok(allowed(&host, false)));
+    phone.open(&host).await.refresh().await.unwrap();
+    // The entry from before is gone from both.
+    let devices = laptop.host.store.lock().unwrap().devices().unwrap();
+    let mut left = devices.iter().filter(|d| d.revoked_at.is_none());
+    let record = phone.records().remove(0);
+    assert_eq!(left.next().unwrap().id, record.device_id);
+    assert!(left.next().is_none());
+    assert_eq!(phone.keys(), (2, 1));
     laptop.access.turn_off().await.unwrap();
 }

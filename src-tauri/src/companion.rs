@@ -24,7 +24,7 @@ use reqwest::{header, Method, Response, StatusCode};
 use serde::{de::DeserializeOwned, Serialize};
 use std::{
     sync::{
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex,
     },
     time::{Duration, Instant},
@@ -41,11 +41,19 @@ const MAX_CODE: usize = 2 * 1024;
 const CLAIM_TRIES: usize = 3;
 /// How often to ask when the laptop is too busy to greet or to read from.
 const BUSY_TRIES: usize = 3;
+/// How much time after a greeting is added when signing. So the laptop refuses a
+/// request that waited for long, and it is known when one can't arrive any more.
+const MAX_AGE: Duration = Duration::from_secs(10);
+/// How many pages of 50 to look through for one task.
+const MAX_PAGES: usize = 20;
 
 #[derive(Clone, Debug)]
 pub struct Limits {
     pub connect: Duration,
-    /// A greeting, or a whole answer that isn't a stream.
+    /// A greeting, with asking again while the laptop is busy. Other requests
+    /// wait for it, so it is shorter than the rest.
+    pub greeting: Duration,
+    /// For an answer to begin, and then for one that isn't a stream to end.
     pub answer: Duration,
     /// A stream that says nothing for this long is dead. The laptop sends a
     /// heartbeat every 15 seconds.
@@ -58,11 +66,17 @@ pub struct Limits {
     /// How often, and for how long, to ask whether the laptop allowed this phone.
     pub ask_every: Duration,
     pub ask_for: Duration,
+    /// How long the laptop may still accept a signed request that was held up
+    /// on the way: its own 60 seconds, `MAX_AGE`, and some more to be sure.
+    pub valid: Duration,
+    /// How long to try to tell a laptop that this phone is leaving.
+    pub goodbye: Duration,
 }
 impl Default for Limits {
     fn default() -> Self {
         Self {
             connect: Duration::from_secs(10),
+            greeting: Duration::from_secs(10),
             answer: Duration::from_secs(30),
             silence: Duration::from_secs(40),
             stream: Duration::from_secs(660),
@@ -70,6 +84,8 @@ impl Default for Limits {
             last_pause: Duration::from_secs(30),
             ask_every: Duration::from_secs(1),
             ask_for: Duration::from_secs(150),
+            valid: Duration::from_secs(75),
+            goodbye: Duration::from_secs(5),
         }
     }
 }
@@ -143,8 +159,8 @@ struct Client {
     host_key: Vec<u8>,
     device: String,
     key: KeyId,
-    /// One greeting at a time: the laptop answers only two at once for all the
-    /// phones of one Tailscale login.
+    /// One greeting at a time: all the phones of one Tailscale login share the
+    /// laptop's six places for greetings.
     greeting: tokio::sync::Mutex<()>,
 }
 /// Proof that the pinned laptop was there a moment ago. Good for one request.
@@ -197,24 +213,36 @@ impl Client {
     /// Asks whoever is there to prove that it is the paired laptop.
     async fn greet(&self) -> Result<Greeting, Problem> {
         let _greeting = self.greeting.lock().await;
+        timeout(self.limits.greeting, self.ask_to_greet())
+            .await
+            .map_err(|_| Problem::Unreachable)?
+    }
+    async fn ask_to_greet(&self) -> Result<Greeting, Problem> {
         let mut tries = 0;
         let (request, response) = loop {
             tries += 1;
             let request = HelloRequest {
                 nonce: hex(&random::<16>()?),
             };
-            let response = self
+            let sent = self
                 .http
                 .post(format!("{}/v1/hello", self.address))
-                .timeout(self.limits.answer)
                 .json(&request)
                 .send()
-                .await
-                .map_err(|_| Problem::Unreachable)?;
+                .await;
             // Other devices can use up the laptop's few places for greetings.
-            // Nothing has been sent yet, so asking again is safe.
-            if response.status() != StatusCode::TOO_MANY_REQUESTS || tries >= BUSY_TRIES {
-                break (request, response);
+            // It then says so or closes the connection, for which Serve sends
+            // an error of its own. Nothing that matters has been sent yet, so
+            // asking again is safe.
+            let busy = match &sent {
+                Ok(response) => matches!(
+                    response.status(),
+                    StatusCode::TOO_MANY_REQUESTS | StatusCode::BAD_GATEWAY
+                ),
+                Err(error) => !error.is_connect() && !error.is_timeout(),
+            };
+            if !busy || tries >= BUSY_TRIES {
+                break (request, sent.map_err(|_| Problem::Unreachable)?);
             }
             self.pause().await?;
         };
@@ -297,7 +325,7 @@ impl Client {
             // The gateway's own clock, which can be far from the time of day. It
             // is never compared with the phone's.
             let ts = greeting.time;
-            let ts = ts.saturating_add(greeting.at.elapsed().as_millis() as u64);
+            let ts = ts.saturating_add(greeting.at.elapsed().min(MAX_AGE).as_millis() as u64);
             let sign = |text: &[u8]| keys.sign(&key, text, Consent::NotNeeded);
             Authorization::sign(&request, &device, ts, nonce, sign).map_err(Problem::Key)
         })
@@ -343,6 +371,58 @@ impl Client {
         }
         let task: RemoteTask = self.get(&format!("/v1/tasks/{id}"), MAX_TASK).await?;
         same_task(task, id)
+    }
+}
+/// Whether the laptop knows that this phone left.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Told {
+    Yes,
+    /// It still lists this phone.
+    No,
+    /// It may have been told, but the answer was lost.
+    Unknown,
+}
+impl Client {
+    /// A task's state, even if its conversation is too long for this phone.
+    async fn state_of(&self, id: &str) -> Result<RemoteSummary, Problem> {
+        match self.task(id).await {
+            Err(Problem::TooLarge) => {}
+            other => return other.map(|task| task.summary),
+        }
+        let mut target = "/v1/tasks".to_string();
+        for _ in 0..MAX_PAGES {
+            let mut page: RemoteTasks = self.get(&target, MAX_LIST).await?;
+            if let Some(at) = page.tasks.iter().position(|task| task.id == id) {
+                return Ok(page.tasks.swap_remove(at));
+            }
+            match page.tasks.last() {
+                Some(last) if page.more && is_id(&last.id) => {
+                    target = format!("/v1/tasks?before={}", last.id);
+                }
+                _ => break,
+            }
+        }
+        Err(Problem::TooLarge)
+    }
+    /// Asks the laptop to remove this phone. Tried once, and not for long.
+    async fn leave(&self) -> Told {
+        let Ok(Ok(greeting)) = timeout(self.limits.goodbye, self.greet()).await else {
+            return Told::No;
+        };
+        let call = Call {
+            method: Method::DELETE,
+            target: "/v1/device",
+            body: Vec::new(),
+        };
+        match timeout(self.limits.goodbye, self.send(greeting, call, true)).await {
+            // It knows no such phone, or no longer.
+            Ok(Ok(_) | Err(Problem::Refused(ErrorCode::Revoked | ErrorCode::Unauthorized))) => {
+                Told::Yes
+            }
+            Ok(Err(problem)) if problem.says_not_done() => Told::No,
+            _ => Told::Unknown,
+        }
     }
 }
 fn same_task(task: RemoteTask, id: &str) -> Result<RemoteTask, Problem> {
@@ -453,11 +533,11 @@ fn address(address: &str) -> Result<(), Problem> {
 struct NewKey {
     keys: Arc<dyn KeyStore>,
     id: KeyId,
-    keep: bool,
+    keep: AtomicBool,
 }
 impl Drop for NewKey {
     fn drop(&mut self) {
-        if !self.keep {
+        if !self.keep.load(Ordering::SeqCst) {
             let _ = self.keys.delete(&self.id);
         }
     }
@@ -470,12 +550,20 @@ pub struct Pairing {
     client: Client,
     id: String,
     laptop: Laptop,
-    key: NewKey,
+    options: Options,
+    /// Shared with the work that saves the pairing, which goes on if nobody
+    /// waits for it any more.
+    key: Arc<NewKey>,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Paired {
-    /// The laptop's ID, to open it with.
-    Allowed(String),
+    Allowed {
+        /// The laptop's ID, to open it with.
+        laptop: String,
+        /// This phone was paired before, and the laptop may still list it from
+        /// then as well. The user can remove that entry there.
+        listed_twice: bool,
+    },
     Refused,
     Expired,
 }
@@ -508,8 +596,8 @@ impl Pairing {
             let id = client.key.clone();
             blocking(move || {
                 let public = keys.create(&id).map_err(Problem::Key)?;
-                let keep = false;
-                Ok::<_, Problem>((NewKey { keys, id, keep }, public))
+                let keep = AtomicBool::new(false);
+                Ok::<_, Problem>((Arc::new(NewKey { keys, id, keep }), public))
             })
             .await??
         };
@@ -529,6 +617,7 @@ impl Pairing {
             client,
             id: code.id,
             laptop,
+            options,
             key,
         })
     }
@@ -547,8 +636,14 @@ impl Pairing {
                     PairingState::Expired => return Ok(Paired::Expired),
                     PairingState::Waiting | PairingState::Unknown => Problem::Unanswered,
                 },
-                // The laptop no longer has this pairing.
-                Err(Problem::Refused(ErrorCode::Unauthorized)) => return Ok(Paired::Expired),
+                // The laptop no longer has this pairing: it was restarted, or
+                // began another one. The user may have allowed this one first.
+                Err(Problem::Refused(ErrorCode::Unauthorized)) => match self.is_paired().await {
+                    Ok(true) => return self.finish().await,
+                    Ok(false) => return Ok(Paired::Expired),
+                    Err(problem) if problem.passes() => problem,
+                    Err(problem) => return Err(problem),
+                },
                 Err(problem) if problem.passes() => problem,
                 Err(problem) => return Err(problem),
             };
@@ -558,24 +653,55 @@ impl Pairing {
             tokio::time::sleep(limits.ask_every).await;
         }
     }
+    /// Whether the laptop accepts the new key for more than pairing.
+    async fn is_paired(&self) -> Result<bool, Problem> {
+        match self.client.open("/v1/tasks").await {
+            Ok(_) | Err(Problem::Refused(ErrorCode::Forbidden)) => Ok(true),
+            Err(Problem::Refused(ErrorCode::Unauthorized)) => Ok(false),
+            Err(problem) => Err(problem),
+        }
+    }
     async fn finish(&mut self) -> Result<Paired, Problem> {
-        let (host, laptop) = (self.host.clone(), self.laptop.clone());
-        let (keys, id) = (self.key.keys.clone(), laptop.id.clone());
-        blocking(move || {
+        let (host, mut laptop) = (self.host.clone(), self.laptop.clone());
+        let key = self.key.clone();
+        let old = blocking(move || {
             let mut store = host.store.lock().unwrap();
-            let before = store.laptop(&laptop.id).map_err(|_| Problem::Storage)?;
-            store.save_laptop(&laptop).map_err(|_| Problem::Storage)?;
-            drop(store);
-            // Paired again: the key from last time has no use any more.
-            let old = before.filter(|before| before.key_name != laptop.key_name);
-            if let Some(old) = old.and_then(|old| device_key(&old).ok()) {
-                let _ = keys.delete(&old);
+            let old = store.laptop(&laptop.id).map_err(|_| Problem::Storage)?;
+            let old = old.filter(|old| old.device_id != laptop.device_id);
+            // The laptop and its tasks are the same, so a request that is still
+            // unanswered can be asked about, and sent, by the new pairing.
+            if let Some(old) = &old {
+                laptop.unanswered = old.unanswered.clone();
             }
-            Ok::<_, Problem>(())
+            store.save_laptop(&laptop).map_err(|_| Problem::Storage)?;
+            key.keep.store(true, Ordering::SeqCst);
+            Ok::<_, Problem>(old)
         })
         .await??;
-        self.key.keep = true;
-        Ok(Paired::Allowed(id))
+        let mut listed_twice = old.is_some();
+        if let Some(old) = old {
+            // It may have another key or address by now, but not another ID.
+            let old = Laptop {
+                public_key: self.laptop.public_key.clone(),
+                address: self.laptop.address.clone(),
+                ..old
+            };
+            // The new pairing is saved, so no problem here makes it fail.
+            if let Ok(old) = client(&old, self.key.keys.clone(), &self.options) {
+                // This goes on if nobody waits for it any more.
+                let left = tokio::spawn(async move {
+                    let told = old.leave().await;
+                    let _ = blocking(move || old.keys.delete(&old.key)).await;
+                    told
+                });
+                listed_twice = !matches!(left.await, Ok(Told::Yes));
+            }
+        }
+        let laptop = self.laptop.id.clone();
+        Ok(Paired::Allowed {
+            laptop,
+            listed_twice,
+        })
     }
 }
 /// Sends the proof. The laptop gives the same phone the same answer, so this
@@ -655,6 +781,10 @@ impl Connection {
     fn over(self) -> bool {
         matches!(self, Self::Removed | Self::Forgotten)
     }
+    /// Trying again by itself won't help.
+    fn stuck(self) -> bool {
+        !matches!(self, Self::Connecting | Self::Connected | Self::Unreachable)
+    }
     /// What a problem says about the connection. None: nothing against it.
     fn after(problem: Problem) -> Option<Self> {
         Some(match problem {
@@ -709,24 +839,46 @@ pub struct View {
     pub more: bool,
     pub busy: bool,
     /// The watched task, and why there is none.
-    pub task: Option<RemoteTask>,
+    #[serde(serialize_with = "shared")]
+    pub task: Option<Arc<RemoteTask>>,
+    /// The task's own stream is open, so what is shown is current.
+    pub live: bool,
     pub not_shown: Option<NotShown>,
     /// When the laptop last answered, by this phone's clock.
     pub updated_at: Option<u64>,
     pub unanswered: Option<Unanswered>,
 }
+fn shared<S: serde::Serializer>(task: &Option<Arc<RemoteTask>>, to: S) -> Result<S::Ok, S::Error> {
+    task.as_deref().serialize(to)
+}
 impl View {
+    fn answered(&mut self) {
+        self.connection = Connection::Connected;
+        self.updated_at = Some(now());
+    }
+    /// An open stream still works. That doesn't undo a problem that a newer
+    /// request found, such as another key.
+    fn alive(&mut self) {
+        if !self.connection.stuck() {
+            self.connection = Connection::Connected;
+        }
+        self.updated_at = Some(now());
+    }
     /// What to offer for the watched task: nothing that couldn't be delivered.
     pub fn actions(&self) -> Actions {
         match &self.task {
-            Some(task) if self.connection == Connection::Connected => task.actions(),
+            Some(task) if self.live && self.connection == Connection::Connected => task.actions(),
             _ => Actions::default(),
         }
     }
 }
 /// One paired laptop. Dropping it closes the stream; the laptop's task goes on.
+/// The app keeps one of these for each laptop, and opens a new one after pairing
+/// again.
 pub struct Companion {
     link: Arc<Link>,
+    /// Where streams run, so that `watch` works from any thread.
+    runtime: tokio::runtime::Handle,
     watching: Mutex<Watching>,
 }
 #[derive(Default)]
@@ -738,6 +890,7 @@ struct Watching {
 impl Drop for Companion {
     fn drop(&mut self) {
         self.stop(&mut self.watching.lock().unwrap());
+        self.link.ask_later(None);
     }
 }
 impl Companion {
@@ -748,6 +901,7 @@ impl Companion {
         if let Some(stream) = watching.stream.take() {
             stream.abort();
         }
+        self.link.update(|view| view.live = false);
     }
     /// Opens a laptop this phone is paired with. Sends nothing yet.
     pub async fn open(
@@ -769,6 +923,7 @@ impl Companion {
             more: false,
             busy: false,
             task: None,
+            live: false,
             not_shown: None,
             updated_at: None,
             unanswered: laptop
@@ -783,9 +938,11 @@ impl Companion {
             listing: tokio::sync::Mutex::default(),
             operating: tokio::sync::Mutex::default(),
             stream: AtomicU64::new(0),
+            asking: Mutex::default(),
         };
         Ok(Self {
             link: Arc::new(link),
+            runtime: tokio::runtime::Handle::current(),
             watching: Mutex::default(),
         })
     }
@@ -814,7 +971,10 @@ impl Companion {
         });
         if !watching.suspended {
             let number = self.link.stream.load(Ordering::SeqCst);
-            watching.stream = Some(tokio::spawn(self.link.clone().follow(task.into(), number)));
+            watching.stream = Some(
+                self.runtime
+                    .spawn(self.link.clone().follow(task.into(), number)),
+            );
         }
         Ok(())
     }
@@ -832,6 +992,7 @@ impl Companion {
         let mut watching = self.watching.lock().unwrap();
         watching.suspended = true;
         self.stop(&mut watching);
+        self.link.ask_later(None);
     }
     /// The app is back: greets the laptop, reloads the list and watches again.
     pub async fn resume(&self) -> Result<(), Problem> {
@@ -842,7 +1003,8 @@ impl Companion {
         let task = {
             let watching = self.watching.lock().unwrap();
             // Suspended again meanwhile, or already watching something new.
-            let idle = !watching.suspended && watching.stream.is_none();
+            let ended = watching.stream.as_ref().is_none_or(|s| s.is_finished());
+            let idle = !watching.suspended && ended;
             watching.task.clone().filter(|_| idle)
         };
         if let Some(task) = task {
@@ -852,7 +1014,7 @@ impl Companion {
     }
     /// Stops a task. When no answer came, the view says whether it is known to
     /// have arrived, and nothing is sent again without `send_again`.
-    pub async fn cancel(&self, task: &str) -> Result<RemoteTask, Problem> {
+    pub async fn cancel(&self, task: &str) -> Result<RemoteSummary, Problem> {
         if !is_id(task) {
             return Err(Problem::Refused(ErrorCode::Invalid));
         }
@@ -866,13 +1028,14 @@ impl Companion {
                 id: id(),
                 target,
                 body: String::new(),
-                created_at: now(),
+                // Set when it is sent.
+                created_at: 0,
             },
         };
         self.link.deliver(operation).await
     }
     /// The user chose to send an unanswered request again.
-    pub async fn send_again(&self, operation: &str) -> Result<RemoteTask, Problem> {
+    pub async fn send_again(&self, operation: &str) -> Result<RemoteSummary, Problem> {
         let _operating = self.link.operating.lock().await;
         let shown = self.link.view.borrow().unanswered.clone();
         let not_sent = shown.is_some_and(|u| u.delivery == Delivery::NotSent);
@@ -889,25 +1052,18 @@ impl Companion {
         }
         Ok(())
     }
-    /// Removes the laptop from this phone, and asks it to do the same. False
-    /// means that the laptop still lists this phone.
-    pub async fn forget(&self) -> Result<bool, Problem> {
-        self.unwatch();
-        let _operating = self.link.operating.lock().await;
-        let told = match self.link.client.greet().await {
-            Ok(greeting) => {
-                let call = Call {
-                    method: Method::DELETE,
-                    target: "/v1/device",
-                    body: Vec::new(),
-                };
-                let sent = self.link.client.send(greeting, call, true).await;
-                matches!(sent, Ok(_) | Err(Problem::Refused(ErrorCode::Revoked)))
-            }
-            Err(_) => false,
-        };
-        self.link.wipe(Connection::Forgotten).await?;
-        Ok(told)
+    /// Removes the laptop from this phone, and asks it to do the same. What was
+    /// shown goes at once. The rest is finished even if nobody waits for it.
+    pub async fn forget(&self) -> Result<Told, Problem> {
+        self.stop(&mut self.watching.lock().unwrap());
+        self.link.ask_later(None);
+        let link = self.link.clone();
+        let left = tokio::spawn(async move {
+            link.clear(Connection::Forgotten);
+            let told = link.client.leave().await;
+            link.delete().await.map(|()| told)
+        });
+        left.await.map_err(|_| Problem::Storage)?
     }
 }
 fn shown(operation: &Operation, delivery: Delivery) -> Unanswered {
@@ -939,18 +1095,42 @@ struct Link {
     operating: tokio::sync::Mutex<()>,
     /// The number of the stream that may change what is shown.
     stream: AtomicU64,
+    /// Waits to ask about an unanswered request again.
+    asking: Mutex<Option<JoinHandle<()>>>,
+}
+/// What became of an unanswered request.
+enum Checked {
+    /// There is none any more. The task, if the request arrived.
+    Settled(Option<RemoteSummary>),
+    /// It didn't arrive, and it no longer can.
+    NotSent,
+    /// It may still arrive for this long.
+    TooEarly(Duration),
 }
 impl Link {
     /// Changes what is shown. Once the pairing is over, a late answer can't
     /// bring anything back.
     fn update(&self, change: impl FnOnce(&mut View)) {
+        self.change(None, change);
+    }
+    /// The same on behalf of a stream, unless it was replaced. The number is read
+    /// while the view is locked, and it moves before the view is changed for the
+    /// next stream, so nothing old comes after that.
+    fn show(&self, stream: u64, change: impl FnOnce(&mut View)) {
+        self.change(Some(stream), change);
+    }
+    fn change(&self, stream: Option<u64>, change: impl FnOnce(&mut View)) {
         self.view.send_if_modified(|view| {
-            let live = !view.connection.over();
-            if live {
+            let allowed = self.allows(stream, view);
+            if allowed {
                 change(view);
             }
-            live
+            allowed
         });
+    }
+    fn allows(&self, stream: Option<u64>, view: &View) -> bool {
+        let now = self.stream.load(Ordering::SeqCst);
+        !view.connection.over() && stream.is_none_or(|stream| stream == now)
     }
     fn live(&self) -> Result<(), Problem> {
         if self.view.borrow().connection.over() {
@@ -958,26 +1138,35 @@ impl Link {
         }
         Ok(())
     }
-    /// Changes what is shown on behalf of a stream, unless it was replaced.
-    /// The number is read while the view is locked, and it moves before the view
-    /// is changed for the next stream, so nothing old comes after that.
-    fn show(&self, stream: u64, change: impl FnOnce(&mut View)) {
-        self.update(|view| {
-            if self.stream.load(Ordering::SeqCst) == stream {
-                change(view);
+    /// A stream is alive, though nothing changed. Readers hear of it at most
+    /// once a second.
+    fn beat(&self, stream: u64) {
+        self.view.send_if_modified(|view| {
+            let recent = view.updated_at.is_some_and(|t| now().abs_diff(t) < 1000);
+            let current = recent && view.connection != Connection::Unreachable;
+            let news = !current && self.allows(Some(stream), view);
+            if news {
+                view.alive();
             }
+            news
         });
     }
     /// The laptop answered.
     fn heard(&self, change: impl FnOnce(&mut View)) {
         self.update(|view| {
-            view.connection = Connection::Connected;
-            view.updated_at = Some(now());
+            view.answered();
             change(view);
         });
     }
     /// Shows what a problem means, and passes it on.
     async fn learn<T>(&self, result: Result<T, Problem>) -> Result<T, Problem> {
+        self.learn_from(None, result).await
+    }
+    async fn learn_from<T>(
+        &self,
+        stream: Option<u64>,
+        result: Result<T, Problem>,
+    ) -> Result<T, Problem> {
         if let Err(problem) = result {
             match Connection::after(problem) {
                 Some(Connection::Removed) => {
@@ -985,9 +1174,9 @@ impl Link {
                     // the laptop says the same the next time.
                     let _ = self.wipe(Connection::Removed).await;
                 }
-                Some(connection) => self.update(|view| view.connection = connection),
+                Some(connection) => self.change(stream, |view| view.connection = connection),
                 None if matches!(problem, Problem::Refused(_) | Problem::TooLarge) => {
-                    self.heard(|_| {});
+                    self.change(stream, View::answered);
                 }
                 None => {}
             }
@@ -996,16 +1185,24 @@ impl Link {
     }
     /// Deletes the key, the record and everything shown.
     async fn wipe(&self, why: Connection) -> Result<(), Problem> {
+        self.clear(why);
+        self.delete().await
+    }
+    fn clear(&self, why: Connection) {
         self.update(|view| {
             view.connection = why;
             view.tasks.clear();
             view.more = false;
             view.busy = false;
             view.task = None;
+            view.live = false;
             view.not_shown = None;
             view.updated_at = None;
             view.unanswered = None;
         });
+    }
+    /// Once started, this is finished even if nobody waits for it.
+    async fn delete(&self) -> Result<(), Problem> {
         let (host, keys) = (self.host.clone(), self.client.keys.clone());
         let (id, device) = (self.client.host_id.clone(), self.client.device.clone());
         let key = self.client.key.clone();
@@ -1023,7 +1220,7 @@ impl Link {
         .await?
     }
 
-    async fn refresh(&self) -> Result<(), Problem> {
+    async fn refresh(self: &Arc<Self>) -> Result<(), Problem> {
         {
             let _listing = self.listing.lock().await;
             self.live()?;
@@ -1039,7 +1236,14 @@ impl Link {
         let Ok(_operating) = self.operating.try_lock() else {
             return Ok(());
         };
-        self.check().await.map(|_| ())
+        match self.check().await {
+            Ok(Checked::TooEarly(wait)) => self.ask_later(Some(wait)),
+            Ok(_) => {}
+            Err(problem) if Connection::after(problem).is_some() => return Err(problem),
+            // Only about that request. The list is here.
+            Err(_) => {}
+        }
+        Ok(())
     }
     async fn older(&self) -> Result<(), Problem> {
         let _listing = self.listing.lock().await;
@@ -1085,22 +1289,25 @@ impl Link {
     }
     /// Sends a request once. It is saved before that, and the record goes only
     /// when the laptop says what became of it.
-    async fn deliver(&self, operation: Operation) -> Result<RemoteTask, Problem> {
-        let task = cancelled(&operation.target).ok_or(Problem::Unsettled)?;
+    async fn deliver(self: &Arc<Self>, mut operation: Operation) -> Result<RemoteSummary, Problem> {
+        let target = operation.target.clone();
+        let task = cancelled(&target).ok_or(Problem::Unsettled)?;
         let greeting = self.learn(self.client.greet().await).await?;
-        self.record(Some(operation.clone())).await?;
+        // By the gateway's clock, which decides how long the request is valid.
+        operation.created_at = greeting.time;
         let call = Call {
             method: Method::POST,
-            target: &operation.target,
+            target: &target,
             body: operation.body.clone().into_bytes(),
         };
+        self.record(Some(operation)).await?;
         let answer = self.client.answer(greeting, call, true, MAX_TASK).await;
         let answer = answer.and_then(|answer| same_task(answer, task));
         match self.learn(answer).await {
             Ok(answer) => {
                 self.record(None).await?;
-                self.stopped(&answer);
-                Ok(answer)
+                self.stopped(&answer.summary);
+                Ok(answer.summary)
             }
             // The record went with the pairing.
             Err(problem) if self.live().is_err() => Err(problem),
@@ -1110,45 +1317,89 @@ impl Link {
             }
             // The laptop may have it. Ask, but don't send it again.
             Err(problem) => match self.check().await {
-                Ok(Some(answer)) => Ok(answer),
+                Ok(Checked::Settled(Some(answer))) => Ok(answer),
+                Ok(Checked::TooEarly(wait)) => {
+                    self.ask_later(Some(wait));
+                    Err(problem)
+                }
                 _ => Err(problem),
             },
         }
     }
-    /// Asks the laptop what became of an unanswered request. Returns the task
-    /// if there was one and it arrived.
-    async fn check(&self) -> Result<Option<RemoteTask>, Problem> {
+    /// Asks the laptop what became of an unanswered request.
+    async fn check(&self) -> Result<Checked, Problem> {
+        let nothing = Ok(Checked::Settled(None));
         let Some(operation) = self.unanswered().await? else {
-            return Ok(None);
+            return nothing;
         };
         let Some(id) = cancelled(&operation.target) else {
-            return Ok(None);
+            return nothing;
         };
-        let task = match self.learn(self.client.task(id).await).await {
+        // The time comes first: a request that is too old by then can't arrive
+        // after the task was looked at.
+        let time = self.learn(self.client.greet().await).await?.time;
+        let valid = self.client.limits.valid.as_millis() as u64;
+        let left = operation
+            .created_at
+            .saturating_add(valid)
+            .saturating_sub(time);
+        use RemoteState::*;
+        match self.learn(self.client.state_of(id).await).await {
+            Ok(task)
+                if matches!(
+                    task.state,
+                    Cancelling | Cancelled | Completed | Failed | Interrupted
+                ) =>
+            {
+                self.record(None).await?;
+                self.stopped(&task);
+                return Ok(Checked::Settled(Some(task)));
+            }
             Err(Problem::Refused(ErrorCode::NotFound | ErrorCode::Deleted)) => {
                 self.record(None).await?;
-                return Ok(None);
+                return nothing;
             }
-            other => other?,
-        };
-        use RemoteState::*;
-        let ended = matches!(
-            task.summary.state,
-            Cancelling | Cancelled | Completed | Failed | Interrupted
-        );
-        if ended {
-            self.record(None).await?;
-            self.stopped(&task);
-            return Ok(Some(task));
+            Err(problem) if problem.passes() || Connection::after(problem).is_some() => {
+                return Err(problem);
+            }
+            // The task still runs, or the laptop won't say. Then the user decides.
+            _ => {}
+        }
+        if left > 0 {
+            // Never longer than a new request would be valid.
+            return Ok(Checked::TooEarly(Duration::from_millis(left.min(valid))));
         }
         let view = shown(&operation, Delivery::NotSent);
         self.heard(|shown| shown.unanswered = Some(view));
-        Ok(None)
+        Ok(Checked::NotSent)
+    }
+    /// Asks again once the request can't arrive any more. It replaces an
+    /// earlier plan, and none only drops that.
+    fn ask_later(self: &Arc<Self>, wait: Option<Duration>) {
+        let next = wait.map(|mut wait| {
+            let link = Arc::downgrade(self);
+            tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(wait).await;
+                    let Some(link) = link.upgrade() else { return };
+                    let _operating = link.operating.lock().await;
+                    match link.check().await {
+                        Ok(Checked::TooEarly(more)) => wait = more,
+                        // After an error, the next refresh asks.
+                        _ => return,
+                    }
+                }
+            })
+        });
+        let before = std::mem::replace(&mut *self.asking.lock().unwrap(), next);
+        if let Some(before) = before {
+            before.abort();
+        }
     }
     /// Updates the list. A watched task is left to its stream, whose changes
     /// only fit what that stream sent before.
-    fn stopped(&self, task: &RemoteTask) {
-        self.heard(|view| listed(view, &task.summary));
+    fn stopped(&self, task: &RemoteSummary) {
+        self.heard(|view| listed(view, task));
     }
 
     // -------------------------------------------------------------- Watching
@@ -1158,15 +1409,15 @@ impl Link {
         let mut pause = limits.first_pause;
         let mut lost = false;
         loop {
-            // After a gap, the list and an unanswered request come first.
-            let ended = if lost { self.refresh().await } else { Ok(()) };
-            let ended = match ended {
-                Ok(()) => self.stream(&task, number, &mut pause).await,
-                problem => problem,
-            };
+            let ended = self.follow_once(&task, number, lost, &mut pause).await;
+            self.show(number, |view| view.live = false);
             lost = ended.is_err();
-            if let Err(problem) = self.learn(ended).await {
-                if !problem.passes() {
+            if let Err(problem) = self.learn_from(Some(number), ended).await {
+                if self.live().is_err() {
+                    return;
+                }
+                let connection = Connection::after(problem);
+                if !problem.passes() && connection.is_none() {
                     let why = match problem {
                         Problem::Refused(ErrorCode::NotFound | ErrorCode::Deleted) => {
                             NotShown::Deleted
@@ -1174,20 +1425,42 @@ impl Link {
                         Problem::TooLarge => NotShown::TooLong,
                         _ => NotShown::Refused,
                     };
-                    // With the connection itself in doubt, what was loaded
-                    // stays, marked with its time.
-                    if Connection::after(problem).is_none() {
-                        self.show(number, |view| {
-                            view.task = None;
-                            view.not_shown = Some(why);
-                        });
-                    }
+                    self.show(number, |view| {
+                        view.task = None;
+                        view.not_shown = Some(why);
+                    });
+                    return;
+                }
+                // What was loaded stays, marked with its time. A connection that
+                // needs the user is left alone until something else works again.
+                let mut view = self.view.subscribe();
+                let mended = view.wait_for(|v| v.connection.over() || !v.connection.stuck());
+                if mended.await.is_err() {
                     return;
                 }
             }
             tokio::time::sleep(pause).await;
             pause = (pause * 2).min(limits.last_pause);
         }
+    }
+    async fn follow_once(
+        self: &Arc<Self>,
+        task: &str,
+        number: u64,
+        lost: bool,
+        pause: &mut Duration,
+    ) -> Result<(), Problem> {
+        // After a gap, the list and an unanswered request come first. Only a
+        // problem with the connection matters here: this task may be fine.
+        if lost {
+            match self.refresh().await {
+                Err(problem) if problem.passes() || Connection::after(problem).is_some() => {
+                    return Err(problem);
+                }
+                _ => {}
+            }
+        }
+        self.stream(task, number, pause).await
     }
     /// Shows one stream until it ends. `Ok` means it ended as streams do, or
     /// no longer fits what is shown; opening another starts from a full view.
@@ -1198,7 +1471,7 @@ impl Link {
         let mut response = self.client.open(&target).await?;
         let end = tokio::time::Instant::now() + limits.stream;
         let mut events = Events::default();
-        let mut current: Option<RemoteTask> = None;
+        let mut started = false;
         let mut size = 0;
         loop {
             let wait = limits.silence.min(end - tokio::time::Instant::now());
@@ -1209,39 +1482,61 @@ impl Link {
             let chunk = chunk.map_err(|_| Problem::Unanswered)?;
             let Some(chunk) = chunk.map_err(|_| Problem::Unanswered)? else {
                 // Ended without showing the task: not a stream at all.
-                return current.map(|_| ()).ok_or(Problem::Unanswered);
+                return started.then_some(()).ok_or(Problem::Unanswered);
             };
             for event in events.push(&chunk)? {
                 let length = event.len();
-                match json(event)? {
-                    RemoteUpdate::Task(whole) => {
-                        current = Some(same_task(whole, task)?);
-                        size = length;
-                        *pause = limits.first_pause;
-                    }
-                    update => {
-                        size += length;
-                        let current = current.as_mut().ok_or(Problem::Unanswered)?;
-                        if !current.apply(update) {
-                            return Ok(());
-                        }
-                    }
+                let update: RemoteUpdate = json(event)?;
+                let whole = matches!(update, RemoteUpdate::Task(_));
+                if !whole && !started {
+                    return Err(Problem::Unanswered);
                 }
+                size = if whole { length } else { size + length };
                 if size > MAX_TASK {
                     return Err(Problem::TooLarge);
                 }
+                let mut fits = true;
+                match update {
+                    RemoteUpdate::Unknown => continue,
+                    RemoteUpdate::Task(next) => {
+                        let next = Arc::new(same_task(next, task)?);
+                        *pause = limits.first_pause;
+                        let opened = !std::mem::replace(&mut started, true);
+                        self.show(number, |view| {
+                            // It was greeted just now, so that counts for all.
+                            if opened {
+                                view.answered();
+                            }
+                            view.alive();
+                            current(view, next);
+                        });
+                    }
+                    text => self.show(number, |view| {
+                        // Only this stream changes the task while it may show
+                        // anything. It is copied only if a reader still has it.
+                        let Some(mut shown) = view.task.take() else {
+                            return;
+                        };
+                        fits = Arc::make_mut(&mut shown).apply(text);
+                        view.alive();
+                        current(view, shown);
+                    }),
+                }
+                if !fits {
+                    return Ok(());
+                }
             }
             // Heartbeats count too: they show that the laptop is there.
-            if let Some(current) = &current {
-                self.show(number, |view| {
-                    view.connection = Connection::Connected;
-                    view.updated_at = Some(now());
-                    listed(view, &current.summary);
-                    view.task = Some(current.clone());
-                });
+            if started {
+                self.beat(number);
             }
         }
     }
+}
+fn current(view: &mut View, task: Arc<RemoteTask>) {
+    listed(view, &task.summary);
+    view.task = Some(task);
+    view.live = true;
 }
 fn listed(view: &mut View, summary: &RemoteSummary) {
     if let Some(row) = view.tasks.iter_mut().find(|t| t.id == summary.id) {
