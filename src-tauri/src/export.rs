@@ -321,6 +321,7 @@ pub fn import(store: &mut Store, file: Export) -> Result<ImportReport, String> {
         .map_err(storage)?;
     }
     tx.commit().map_err(storage)?;
+    store.changed();
     Ok(report)
 }
 fn exists(db: &Connection, table: &str, id: &str) -> Result<bool, String> {

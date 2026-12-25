@@ -1,4 +1,8 @@
 mod contract;
+// Records of paired phones and laptops. The gateway and the phone client that
+// use them come later.
+#[allow(dead_code)]
+mod devices;
 mod diagnostics;
 mod export;
 mod host;

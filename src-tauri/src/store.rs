@@ -5,7 +5,7 @@ use std::path::Path;
 
 /// SQLite schema version. The wire contract (`VERSION`) is separate: additive
 /// JSON fields do not bump either.
-pub const SCHEMA: u32 = 2;
+pub const SCHEMA: u32 = 3;
 /// The error of a task held for review because its write may have happened.
 pub const OUTCOME_UNKNOWN: &str =
     "External action outcome is unknown. Review is required; automatic replay is disabled.";
@@ -13,8 +13,9 @@ pub struct Store {
     _ownership_lock: std::fs::File,
     pub db: Connection,
     pub device: String,
+    changes: tokio::sync::watch::Sender<u64>,
 }
-fn err(_: impl std::fmt::Display) -> String {
+pub(crate) fn err(_: impl std::fmt::Display) -> String {
     "Task storage is full, unavailable, or incompatible. Recoverable data has been retained.".into()
 }
 pub fn defaults() -> Settings {
@@ -53,7 +54,8 @@ impl Store {
             return Err("This database requires a newer Flare Desk. It was not changed.".into());
         }
         // Schema 1 had approvals without a data column; schema 2 adds it and
-        // the grants table. Everything else is additive JSON.
+        // the grants table. Schema 3 adds the two tables for phone access.
+        // Everything else is additive JSON.
         let upgrade = if version == 1 {
             "ALTER TABLE approvals ADD COLUMN data TEXT NOT NULL DEFAULT '{}';"
         } else {
@@ -69,6 +71,8 @@ impl Store {
             CREATE TABLE IF NOT EXISTS events(id TEXT PRIMARY KEY, task_id TEXT NOT NULL, sequence INTEGER NOT NULL, data TEXT NOT NULL, UNIQUE(task_id,sequence));
             CREATE TABLE IF NOT EXISTS tombstones(id TEXT PRIMARY KEY, deleted_at INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS grants(id TEXT PRIMARY KEY, data TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS devices(id TEXT PRIMARY KEY, data TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS laptops(id TEXT PRIMARY KEY, data TEXT NOT NULL);
             {upgrade}
             PRAGMA user_version={SCHEMA}; COMMIT;")).map_err(err)?;
         let device = db
@@ -92,7 +96,19 @@ impl Store {
             db,
             device,
             _ownership_lock: ownership_lock,
+            changes: tokio::sync::watch::Sender::new(0),
         })
+    }
+    /// A number that grows after each commit that changes what a reader could
+    /// see. It says only that something changed: read the store to learn what.
+    /// It starts again at 0 with each run.
+    #[allow(dead_code)] // The gateway will wait on it.
+    pub fn changes(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.changes.subscribe()
+    }
+    /// Every write calls this once its commit has succeeded, and never before.
+    pub(crate) fn changed(&self) {
+        self.changes.send_modify(|count| *count += 1);
     }
     pub fn snapshot(&self) -> Result<Snapshot, String> {
         let read = |sql| -> Result<Vec<String>, String> {
@@ -164,6 +180,7 @@ impl Store {
                 params![grant.id, serde_json::to_string(grant).map_err(err)?],
             )
             .map_err(err)?;
+        self.changed();
         Ok(())
     }
     pub fn approval(&self, id: &str) -> Result<Approval, String> {
@@ -303,6 +320,7 @@ impl Store {
         )
         .map_err(err)?;
         tx.commit().map_err(err)?;
+        self.changed();
         task.sequence = sequence;
         Ok(())
     }
@@ -387,7 +405,9 @@ impl Store {
             [serde_json::to_string(&settings).map_err(err)?],
         )
         .map_err(err)?;
-        tx.commit().map_err(err)
+        tx.commit().map_err(err)?;
+        self.changed();
+        Ok(())
     }
     pub fn settings(&mut self, settings: Settings) -> Result<(), String> {
         crate::runtime::endpoint(&settings.endpoint)?;
@@ -397,6 +417,7 @@ impl Store {
                 [serde_json::to_string(&settings).map_err(err)?],
             )
             .map_err(err)?;
+        self.changed();
         Ok(())
     }
     pub fn delete(&mut self, id: &str) -> Result<(), String> {
@@ -427,7 +448,9 @@ impl Store {
         // Backups contain attachments too. Explicit deletion must not retain them.
         tx.execute("DELETE FROM meta WHERE key='legacy-backup'", [])
             .map_err(err)?;
-        tx.commit().map_err(err)
+        tx.commit().map_err(err)?;
+        self.changed();
+        Ok(())
     }
 }
 /// A call the runtime couldn't read, saved as the text the model wrote. It has
