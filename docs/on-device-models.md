@@ -14,7 +14,7 @@ The engine is a preview.
 - **Speed:** the engine reads the whole conversation again for every reply and every tool step, so the wait before the first word grows with the chat.
 - **Compute:** CPU only. Phones use up to 4 threads; desktops use the engine's default thread pool.
 - **Stopping:** stopping a reply stops the engine before its next token. While it is still reading the prompt, it stops within 256 tokens.
-- **Folder tools:** the instructions take about 330 tokens with the default system prompt. The tools are offered only when those, one result and a short reply fit the context. A tool result can be up to 16 KB, more than the context holds: a file part longer than roughly 6 KB of English text (an estimate) ends the task with a message to ask about a smaller file.
+- **Folder tools:** the instructions take about 330 tokens with the default system prompt. The tools are offered only when those, one result and a short reply fit the context. A long file is read in parts that fit beside the question, about 3 to 4 KB of English text each on desktop, and each part says how to ask for the next. The size comes from an estimate that runs high, because the host has no tokenizer. When the next part does not fit beside the last one, the last one is dropped, so the model does not see a long file all at once. Listings and search results are not sized this way: a very long one can still end the task with a message to ask about a smaller file.
 
 ### Why 2,048 tokens
 

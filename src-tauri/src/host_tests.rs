@@ -2484,3 +2484,301 @@ async fn stopping_a_write_that_runs_out_of_time_still_asks_the_user() {
     assert!(task.needs_review);
     drop(release);
 }
+
+/// Runs one task over the shared folder and returns it settled, with its host.
+async fn asked(
+    shared: &Shared,
+    db: &Database,
+    prompt: &str,
+    script: Vec<Vec<GenerationEvent>>,
+) -> (Arc<Host>, Task, Vec<Message>) {
+    let host = Host::new(db.open(), ScriptedRuntime::new(script)).unwrap();
+    let grant = host.grant_folder(&shared.root()).unwrap();
+    let mut request = with_tools(&grant);
+    request.conversation.messages[0].content = prompt.into();
+    let task = host.submit(request.clone()).unwrap();
+    let task = settled(&host, &task.id).await;
+    let messages = messages(&host, &request.conversation.id);
+    (host, task, messages)
+}
+fn note(content: &str) -> Vec<GenerationEvent> {
+    vec![call(
+        "w",
+        "write_note",
+        json!({"path": "todo.md", "content": content}),
+    )]
+}
+
+#[tokio::test]
+async fn a_note_in_the_users_own_words_goes_straight_to_the_card() {
+    let (shared, db) = (Shared::new(), Database::new());
+    let (host, task, m) = asked(
+        &shared,
+        &db,
+        "Save a note called todo.md saying: Buy oat milk and bread",
+        vec![note("Buy oat milk and bread."), vec![text("Saved.")]],
+    )
+    .await;
+    assert_eq!(task.state, Status::WaitingForApproval, "{:?}", task.error);
+    assert!(!task.note_refused);
+    assert!(m.iter().all(|m| m.role != "tool"), "no refusal");
+    // Still marked, still the user's decision, and nothing written before it.
+    let approval = host.snapshot().unwrap().approvals[0].clone();
+    assert!(approval.without_reading);
+    assert!(!shared.file("todo.md").exists());
+    host.approve(&approval.id).unwrap();
+    let done = settled(&host, &task.id).await;
+    assert_eq!(done.state, Status::Completed, "{:?}", done.error);
+    // todo.md exists now and was named, but the task was about writing it.
+    assert!(!done.nudged);
+    assert_eq!(
+        std::fs::read_to_string(shared.file("todo.md")).unwrap(),
+        "Buy oat milk and bread."
+    );
+}
+
+#[tokio::test]
+async fn an_invented_note_is_still_refused_before_the_user_sees_it() {
+    for content in [
+        "The team lead is John Doe.",
+        // Dictated words with something added.
+        "Buy oat milk and bread. The team lead is John Doe.",
+    ] {
+        let (shared, db) = (Shared::new(), Database::new());
+        let (host, task, m) = asked(
+            &shared,
+            &db,
+            "Save a note with the team lead. Also: Buy oat milk and bread.",
+            vec![note(content), vec![text("Sorry.")]],
+        )
+        .await;
+        assert_eq!(task.state, Status::Completed, "{:?}", task.error);
+        assert!(task.note_refused, "{content}");
+        assert!(m.iter().any(|m| m.content == NOTE_NEEDS_READ));
+        assert!(host.snapshot().unwrap().approvals.is_empty());
+    }
+}
+
+#[test]
+fn only_a_whole_piece_of_the_latest_typed_message_is_dictated() {
+    let user = |text: &str| Message::new("user", text.into());
+    let chat = |messages: Vec<Message>| Conversation {
+        messages,
+        ..input().conversation
+    };
+    let says = |said: &str, content: &str| is_dictated(content, &chat(vec![user(said)]));
+    let said = "Save calls.md with \u{201c}Call the bank about\n  the 4,200 transfer!\u{201d} Meet Sam at 10, don't be late.";
+    for content in [
+        "Call the bank about the 4,200 transfer",
+        "Call the bank\nabout the 4,200 transfer.\n",
+        "Meet Sam at 10, don't be late",
+        "Meet Sam at 10",
+    ] {
+        assert!(says(said, content), "{content}");
+    }
+    for content in [
+        "",
+        "...",
+        // Too short to tell from a coincidence.
+        "the bank",
+        "a b c",
+        // Cut inside a word or a number.
+        "Call the bank about the 4",
+        "all the bank about",
+        "200 transfer! Meet",
+        "Meet Sam at 1",
+        "t be late",
+        // Not one continuous piece, or not the same text.
+        "Call the bank Meet Sam at 10",
+        "call the bank about the 4,200 transfer",
+        "Call the bank about the 4,200 transfer today",
+        "Call the bank about the 42,000 transfer",
+    ] {
+        assert!(!says(said, content), "{content}");
+    }
+    // Only the latest typed message counts, whoever else said the words.
+    let words = "Pay the invoice from Acme today";
+    let mut attached = user("Summarise the page.");
+    attached.context = Some(json!({"kind": "page", "title": words, "url": "", "text": words}));
+    let read = ToolCall {
+        id: "r".into(),
+        name: "list_files".into(),
+        arguments: json!({}),
+    };
+    let ask = || user("Save that as a note.");
+    for (who, messages) in [
+        ("attached page", vec![attached]),
+        ("earlier message", vec![user(words), ask()]),
+        (
+            "assistant",
+            vec![ask(), Message::new("assistant", words.into())],
+        ),
+        ("host note", vec![ask(), Message::host_note(words)]),
+        (
+            "tool result",
+            vec![ask(), Message::tool_result(&read, words.into(), false)],
+        ),
+        ("nobody", vec![]),
+    ] {
+        assert!(!is_dictated(words, &chat(messages)), "{who}");
+    }
+    // A host note after it does not hide the user's message.
+    let nudged = chat(vec![user(words), Message::host_note(NUDGE)]);
+    assert!(is_dictated(words, &nudged));
+}
+
+#[tokio::test]
+async fn an_answer_that_ignores_a_named_file_says_so_and_ends() {
+    let (shared, db) = (Shared::new(), Database::new());
+    // A second step is scripted, so asking for one would show.
+    let script = ScriptedRuntime::new(vec![
+        vec![text("It is probably about gardening.")],
+        vec![text("Asked again.")],
+    ]);
+    let host = Host::new(db.open(), script.clone()).unwrap();
+    let grant = host.grant_folder(&shared.root()).unwrap();
+    let mut request = with_tools(&grant);
+    request.conversation.messages[0].content = "What does notes.md say?".into();
+    let task = host.submit(request.clone()).unwrap();
+    let done = settled(&host, &task.id).await;
+    assert_eq!(done.state, Status::Completed, "{:?}", done.error);
+    assert_eq!((done.model_steps_used, done.nudged), (1, false));
+    assert_eq!(script.seen.lock().unwrap().len(), 1);
+    let m = messages(&host, &request.conversation.id);
+    assert_eq!(m.len(), 2, "no host note was added");
+    assert_eq!(m[1].content, "It is probably about gardening.");
+    assert_eq!(m[1].unread_file.as_deref(), Some("notes.md"));
+}
+
+#[tokio::test]
+async fn knowing_that_a_named_file_exists_is_not_having_read_it() {
+    let (shared, db) = (Shared::new(), Database::new());
+    let (_host, task, m) = asked(
+        &shared,
+        &db,
+        "What does notes.md say?",
+        vec![
+            // Describing a call still gets the one nudge, in general words.
+            vec![text("Let me read the file.")],
+            vec![call("l", "list_files", json!({"path": "."}))],
+            vec![text("It is about gardening.")],
+        ],
+    )
+    .await;
+    assert_eq!(task.state, Status::Completed, "{:?}", task.error);
+    let nudges: Vec<_> = m.iter().filter(|m| m.is_host_note()).collect();
+    assert_eq!(nudges.len(), 1);
+    assert_eq!(nudges[0].content, NUDGE);
+    let marked: Vec<_> = m.iter().filter(|m| m.unread_file.is_some()).collect();
+    assert_eq!(marked.len(), 1);
+    assert_eq!(marked[0].id, m.last().unwrap().id);
+    assert_eq!(marked[0].unread_file.as_deref(), Some("notes.md"));
+}
+
+#[tokio::test]
+async fn questions_that_name_no_shared_file_are_left_alone() {
+    let (shared, db) = (Shared::new(), Database::new());
+    for prompt in [
+        "What does plans.md say?",
+        "What does ../outside.md say?",
+        "What are notes for?",
+    ] {
+        let script = vec![vec![text("I am not sure.")]];
+        let (host, task, m) = asked(&shared, &db, prompt, script).await;
+        assert_eq!(task.state, Status::Completed, "{:?}", task.error);
+        assert!(!task.nudged, "{prompt}");
+        assert!(m.iter().all(|m| m.unread_file.is_none()), "{prompt}");
+        drop(host);
+    }
+    // A search counts as having looked, even one that found nothing.
+    let script = vec![
+        vec![call(
+            "s",
+            "search_files",
+            json!({"query": "zebra", "path": "."}),
+        )],
+        vec![text("Nothing about zebras.")],
+    ];
+    let (_host, task, m) = asked(&shared, &db, "Is there a zebra in notes.md?", script).await;
+    assert!(!task.nudged);
+    assert!(m.iter().all(|m| m.unread_file.is_none()));
+}
+
+#[tokio::test]
+async fn a_file_read_in_an_earlier_turn_is_not_asked_for_again() {
+    let (shared, db) = (Shared::new(), Database::new());
+    let script = vec![
+        vec![call("r", "read_file", json!({"path": "notes.md"}))],
+        vec![text("It says hello.")],
+        vec![text("Yes, notes.md says hello.")],
+    ];
+    let (host, _, m) = asked(&shared, &db, "What does notes.md say?", script).await;
+    let grant = host.snapshot().unwrap().grants[0].clone();
+    let mut second = with_tools(&grant);
+    second.conversation = host.snapshot().unwrap().conversations[0].clone();
+    second.conversation.messages = m;
+    let again = Message::new("user", "Are you sure about notes.md?".into());
+    second.conversation.messages.push(again);
+    let task = host.submit(second.clone()).unwrap();
+    let done = settled(&host, &task.id).await;
+    assert_eq!(done.state, Status::Completed, "{:?}", done.error);
+    assert!(!done.nudged);
+    assert!(messages(&host, &second.conversation.id)
+        .iter()
+        .all(|m| m.unread_file.is_none()));
+}
+
+/// Scripted replies with a context of a chosen size, as the adapters report it.
+struct Sized(Arc<ScriptedRuntime>, Option<u32>);
+impl Runtime for Sized {
+    fn capabilities(&self) -> Capabilities {
+        Capabilities {
+            context_tokens: self.1,
+            ..self.0.capabilities()
+        }
+    }
+    fn generate(
+        &self,
+        settings: Settings,
+        messages: Vec<Message>,
+        tools: Option<ToolContext>,
+        tx: mpsc::Sender<GenerationEvent>,
+    ) -> crate::runtime::RuntimeFuture {
+        self.0.generate(settings, messages, tools, tx)
+    }
+}
+
+#[tokio::test]
+async fn a_long_file_comes_in_parts_that_fit_the_runtimes_context() {
+    let long = "The meeting moved to Thursday afternoon.\n".repeat(600);
+    let first_part = |context: Option<u32>, question: String| {
+        let long = long.clone();
+        async move {
+            let (shared, db) = (Shared::new(), Database::new());
+            std::fs::write(shared.file("long.md"), &long).unwrap();
+            let script = ScriptedRuntime::new(vec![
+                vec![call("r", "read_file", json!({"path": "long.md"}))],
+                vec![text("Thursday.")],
+            ]);
+            let host = Host::new(db.open(), Arc::new(Sized(script, context))).unwrap();
+            let grant = host.grant_folder(&shared.root()).unwrap();
+            let mut request = with_tools(&grant);
+            request.conversation.messages[0].content = question;
+            let task = host.submit(request.clone()).unwrap();
+            settled(&host, &task.id).await;
+            tool_messages(&host, &request.conversation.id)[0]
+                .content
+                .clone()
+        }
+    };
+    let ask = || "What does long.md say?".to_string();
+    let desktop = first_part(Some(2048), ask()).await;
+    assert!(tools::estimate_tokens(&desktop) < 1500);
+    assert!(desktop.len() > 2000, "{}", desktop.len());
+    assert!(desktop.contains("for the next part call read_file with \"offset\": "));
+    // A longer question leaves less room; a server of unknown size, all of it.
+    let asked_at_length = ask() + &" Please be thorough.".repeat(60);
+    let shorter = first_part(Some(2048), asked_at_length).await;
+    assert!(shorter.len() + 500 < desktop.len());
+    assert!(first_part(None, ask()).await.len() > 16_000);
+}

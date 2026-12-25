@@ -128,6 +128,10 @@ pub struct RemoteMessage {
     pub failed: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<String>,
+    /// Answers only: a file the user named, when the task read and searched
+    /// nothing, relative to the shared folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unread_file: Option<String>,
     /// An attached web page, without its text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page: Option<RemotePage>,
@@ -394,6 +398,10 @@ fn message(m: &Message) -> RemoteMessage {
         tool: m.name.clone().filter(|_| tool),
         failed: tool && m.is_error,
         sources: if tool { m.sources.clone() } else { Vec::new() },
+        unread_file: m
+            .unread_file
+            .clone()
+            .filter(|_| role == RemoteRole::Assistant),
         page: field("url").map(|url| RemotePage {
             title: field("title").unwrap_or_default(),
             url,

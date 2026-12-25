@@ -29,6 +29,8 @@ export type Message = {
   sources?: string[];
   /** Results of a write only: whether the host knows it wrote the file. */
   written?: boolean;
+  /** Assistant only: a file the user named, when the task read and searched nothing. */
+  unreadFile?: string;
 };
 export type Conversation = {
   id: string;

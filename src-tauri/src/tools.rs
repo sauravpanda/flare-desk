@@ -42,7 +42,7 @@ pub fn registry() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "read_file".into(),
-            description: "Read a text file. Long files come in parts: pass the returned nextOffset to read the next part.".into(),
+            description: "Read a text file. Long files come in parts: each says the offset to pass for the next part.".into(),
             parameters: json!({"type":"object","properties":{"path":path("File path relative to the shared folder."),"offset":{"type":"integer","description":"Byte offset to start from. Omit for the beginning.","minimum":0}},"required":["path"]}),
             scope: ToolScope::Read,
         },
@@ -358,7 +358,14 @@ impl Folder {
             json!({"query": query, "matches": matches, "filesSearched": visited.min(MAX_SEARCH_FILES), "truncated": truncated}),
         )
     }
-    pub fn read(&self, path: &str, offset: usize) -> Result<Value, String> {
+    /// One part of a text file, from `offset`: at most `MAX_READ_BYTES`, and
+    /// at most about `max_tokens` when the model's context is known.
+    pub fn read(
+        &self,
+        path: &str,
+        offset: usize,
+        max_tokens: Option<usize>,
+    ) -> Result<Value, String> {
         let file = self.resolve_existing(path)?;
         if !file.is_file() {
             return Err(format!("\"{path}\" is a folder; use list_files."));
@@ -376,6 +383,14 @@ impl Folder {
         }
         let start = floor_char(&text, offset);
         let end = floor_char(&text, (start + MAX_READ_BYTES).min(text.len()));
+        let end = match max_tokens.map(|limit| start + fitting(&text[start..end], limit)) {
+            // Cut after a whole line when that costs less than half the part.
+            Some(cut) if cut < end => match text[start..cut].rfind('\n') {
+                Some(line) if line + 1 > (cut - start) / 2 => start + line + 1,
+                _ => cut,
+            },
+            _ => end,
+        };
         Ok(json!({
             "path": self.display(&file),
             "bytes": text.len(),
@@ -384,6 +399,31 @@ impl Folder {
             "truncated": end < text.len(),
             "nextOffset": if end < text.len() { Some(end) } else { None },
         }))
+    }
+    /// The first file in the folder that `text` names ("What does inbox.md
+    /// say?"), as the tools would show its path. A name needs an extension or a
+    /// folder, so an ordinary word is never taken for one; it may contain
+    /// spaces. Each candidate goes through the same checks as a tool's path.
+    pub fn named_file(&self, text: &str) -> Option<String> {
+        let words: Vec<&str> = text.split_whitespace().collect();
+        (0..words.len()).find_map(|last| {
+            // The longest name ending here first: "meeting notes.md", "notes.md".
+            (last.saturating_sub(3)..=last).find_map(|first| {
+                let name = words[first..=last].join(" ");
+                let name = name
+                    .trim_start_matches(|c: char| !c.is_alphanumeric() && !"._".contains(c))
+                    .trim_end_matches(|c: char| !c.is_alphanumeric());
+                let name = ["'s", "\u{2019}s"]
+                    .iter()
+                    .find_map(|s| name.strip_suffix(s))
+                    .unwrap_or(name);
+                if !name.contains('/') && Path::new(name).extension().is_none() {
+                    return None;
+                }
+                let file = self.resolve_existing(name).ok()?;
+                file.is_file().then(|| self.display(&file))
+            })
+        })
     }
     /// SHA-256 of the file a note would replace; `None` when it does not exist.
     pub fn version(&self, path: &str) -> Result<Option<String>, String> {
@@ -592,21 +632,80 @@ pub const TOOL_SYSTEM_TOKENS: usize = 330;
 /// Room for one call and its compact result. Measured the same way: a
 /// four-file listing 66 tokens, one search match 55, a 196-byte file 93.
 pub const RESULT_ALLOWANCE_TOKENS: usize = 100;
+/// Tokens of the user's own system prompt beyond the default one.
+fn extra_system_tokens(system_prompt: &str) -> usize {
+    system_prompt
+        .len()
+        .saturating_sub(crate::store::defaults().system_prompt.len())
+        .div_ceil(4)
+}
+fn shortest_reply() -> usize {
+    *crate::runtime::NATIVE_REPLY_TOKENS
+        .last()
+        .expect("there are reply lengths")
+}
+/// What each character of `text` costs the Qwen3 tokenizer, with its byte
+/// index, in hundredths of a token and rounded up: words are cheap, while
+/// digits and most symbols are a token each, and so is about every character of
+/// a run too long to be a word (a hash, base64).
+/// `probe_tests::the_token_estimate_covers_real_text` checks it.
+fn token_costs(text: &str) -> impl Iterator<Item = (usize, usize)> + '_ {
+    const LONGEST_WORD: usize = 24;
+    let mut start = 0;
+    text.split_inclusive(|c: char| !c.is_ascii_alphanumeric())
+        .flat_map(move |run| {
+            let at = start;
+            start += run.len();
+            let word = run.len() <= LONGEST_WORD;
+            run.char_indices().map(move |(index, c)| {
+                let cost = match c {
+                    ' ' => 10,
+                    'a'..='z' if word => 30,
+                    'A'..='Z' if word => 60,
+                    _ if c.is_ascii() => 100,
+                    _ if c.is_alphanumeric() => 120,
+                    _ => 300,
+                };
+                (at + index, cost)
+            })
+        })
+}
+/// About how many tokens `text` takes; meant to be too high rather than too low.
+pub fn estimate_tokens(text: &str) -> usize {
+    let cost: usize = token_costs(text).map(|(_, cost)| cost).sum();
+    cost.div_ceil(100)
+}
+/// How many leading bytes of `text` fit in about `max_tokens`; never zero for
+/// a text that has any, so the next part always moves on.
+fn fitting(text: &str, max_tokens: usize) -> usize {
+    let mut total = 0;
+    for (index, cost) in token_costs(text) {
+        total += cost;
+        if index > 0 && total > max_tokens * 100 {
+            return index;
+        }
+    }
+    text.len()
+}
+/// Room for one file part in a context this size, beside the instructions,
+/// the texts that stay with it (the question, the path) and a reply. Without
+/// it a long part would not fit beside the question, and the task would end.
+pub fn part_tokens(context_tokens: usize, system_prompt: &str, beside: &[&str]) -> usize {
+    // The call, the result's header and the turn markers around them.
+    const AROUND: usize = 100;
+    const LEAST: usize = 40;
+    let reply = (context_tokens / 8).max(shortest_reply());
+    let used = TOOL_SYSTEM_TOKENS + extra_system_tokens(system_prompt) + AROUND + reply;
+    let beside: usize = beside.iter().map(|text| estimate_tokens(text)).sum();
+    context_tokens.saturating_sub(used + beside).max(LEAST)
+}
 /// Why the folder tools cannot be offered with a context this size, or `None`
 /// when they fit: the instructions, one result and the shortest reply must
 /// all be there at once, or the model never sees a result it can answer from.
 /// Text beyond the default system prompt is estimated at four characters a token.
 pub fn context_shortfall(context_tokens: usize, system_prompt: &str) -> Option<String> {
-    let extra = system_prompt
-        .len()
-        .saturating_sub(crate::store::defaults().system_prompt.len())
-        .div_ceil(4);
-    let reply = crate::runtime::NATIVE_REPLY_TOKENS
-        .iter()
-        .copied()
-        .min()
-        .unwrap_or(64);
-    let needed = TOOL_SYSTEM_TOKENS + extra + RESULT_ALLOWANCE_TOKENS + reply;
+    let extra = extra_system_tokens(system_prompt);
+    let needed = TOOL_SYSTEM_TOKENS + extra + RESULT_ALLOWANCE_TOKENS + shortest_reply();
     (needed > context_tokens).then(|| {
         format!(
             "Folder tools need about {needed} tokens of context for their instructions, one result and a short reply; this model has {context_tokens}. A shorter system prompt or a model with a larger context enables them."
@@ -667,7 +766,9 @@ fn compact(value: &Value) -> String {
             header.push_str(&format!(", from byte {offset}"));
         }
         if let Some(next) = value["nextOffset"].as_u64() {
-            header.push_str(&format!("; continues at offset {next}"));
+            header.push_str(&format!(
+                "; there is more: for the next part call read_file with \"offset\": {next}"
+            ));
         }
         format!("{header}):\n{}", text(value, "text"))
     } else if value["written"].as_bool() == Some(true) {
