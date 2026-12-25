@@ -1,6 +1,11 @@
+// The phone's side of phone access, which isn't finished: no release build
+// contains it, and nothing calls it before the phone's screens exist.
+#[cfg(any(test, all(mobile, debug_assertions)))]
+#[allow(dead_code)]
+mod companion;
 mod contract;
-// Records of paired phones and laptops. The phone client that uses
-// some of them comes later, and release builds have no gateway yet.
+// Records of paired phones and laptops. Release builds have no gateway and no
+// phone client yet.
 #[allow(dead_code)]
 mod devices;
 mod diagnostics;
@@ -13,8 +18,7 @@ mod gateway;
 mod host;
 #[cfg(test)]
 mod http_tests;
-// Keys for phone access. The phone client that uses some of them comes
-// later, and release builds have no gateway yet.
+// Keys for phone access, which release builds don't have yet.
 #[allow(dead_code)]
 mod keys;
 mod models;
@@ -22,8 +26,8 @@ mod models;
 // joins the model loop. Not called by the host yet.
 #[allow(dead_code)]
 mod phone_tools;
-// What a paired phone and its laptop exchange. The phone client that uses
-// some of it comes later, and release builds have no gateway yet.
+// What a paired phone and its laptop exchange. Release builds have no gateway
+// and no phone client yet.
 #[allow(dead_code)]
 mod remote;
 mod runtime;

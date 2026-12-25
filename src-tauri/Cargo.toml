@@ -35,6 +35,9 @@ flarellm-native = { git = "https://github.com/sauravpanda/flarellm", rev = "8c3e
 [dev-dependencies]
 # The engine's own tokenizer, to check what the model is sent token by token.
 flarellm-core = { git = "https://github.com/sauravpanda/flarellm", rev = "8c3e9158bb3e04e9ea7f8c507e54c7a670144c56" }
+# A laptop with a certificate, so the phone client is tested over real HTTPS.
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 
 # The server for paired phones, which only a laptop has. axum's own server can't
 # limit connections, headers or time, so hyper is used directly for that part.
