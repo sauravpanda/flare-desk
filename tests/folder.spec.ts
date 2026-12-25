@@ -23,6 +23,9 @@ class FakeHost {
   changesAfterApproval = false;
   /** The model proposed the note without reading any file (the card says so). */
   withoutReading = false;
+  /** What the host recorded about a proposed note. */
+  readFiles: string[] = [];
+  unrequested = false;
   /** A file the user named, when the host saw the task read nothing. */
   unreadFile: string | undefined;
   /** The model narrated a call, was nudged, and the task then failed. */
@@ -354,6 +357,8 @@ class FakeHost {
         createdAt: 1,
         decidedAt: null,
         ...(this.withoutReading ? { withoutReading: true } : {}),
+        ...(this.readFiles.length ? { readFiles: this.readFiles } : {}),
+        ...(this.unrequested ? { unrequested: true } : {}),
       });
     return task;
   }
@@ -906,6 +911,41 @@ test.describe("reviewing a proposed note", () => {
     await expect(page.getByText("Probably about opening day.")).toBeVisible();
     await expect(page.getByText(unread)).toBeVisible();
     await expect(page.getByText(noWrite)).toHaveCount(0);
+  });
+
+  test("a note nobody asked for says so, names the files read, and is not approved by a stray key", async ({
+    page,
+  }) => {
+    await host.attach(page);
+    await shareFolder(page);
+    host.readFiles = ["inbox.md"];
+    host.unrequested = true;
+    await composer(page).fill("What does inbox.md ask me to do?");
+    await composer(page).press("Enter");
+    await expect(card(page)).toContainText("You didn't ask for a note.");
+    await expect(card(page)).toContainText("Written after reading inbox.md.");
+    const approve = card(page).getByRole("button", {
+      name: "Approve and write",
+    });
+    await expect(approve).toBeEnabled();
+    await expect(approve).not.toBeFocused();
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Space");
+    await expect(card(page)).toBeVisible();
+    expect(host.sent("desk_approve")).toEqual([]);
+  });
+
+  test("a note the user asked for names many files briefly and has no warning", async ({
+    page,
+  }) => {
+    await host.attach(page);
+    await shareFolder(page);
+    host.readFiles = ["a.md", "b.md", "c.md", "d.md", "e.md"];
+    await ask(page, "Write a note about the plan");
+    await expect(card(page)).toContainText(
+      "Written after reading a.md, b.md, c.md and 2 more files.",
+    );
+    await expect(card(page)).not.toContainText("You didn't ask for a note");
   });
 
   test("denying writes nothing and says so", async ({ page }) => {

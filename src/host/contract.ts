@@ -105,6 +105,10 @@ export type Approval = {
   decidedAt: number | null;
   /** The model proposed this note without having read any file in the folder. */
   withoutReading?: boolean;
+  /** Files whose text the model had seen by then, newest first; recorded by the host. */
+  readFiles?: string[];
+  /** The user's latest message does not ask for a note. */
+  unrequested?: boolean;
 };
 export type TaskEvent = {
   id: string;
