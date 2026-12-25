@@ -123,7 +123,7 @@ Further reading:
 
 The full plan is in [issue #3](https://github.com/sauravpanda/flare-desk/issues/3).
 
-1. **M1, useful local agent (in progress).** Durable tasks, folder tools and in-app model setup have a first version. Still to come: a folder workflow proven with a real model, model quality checks, and a managed Flare server on desktop.
+1. **M1, useful local agent (in progress).** Durable tasks, folder tools and in-app model setup have a first version. For folders it covers looking up facts and **Save as note**; notes the model plans itself are a [known limit](docs/quality-gates.md#m1-scope-and-known-limits). Still to come: a full check of the packaged app, a person's review of the model results, and a managed Flare server on desktop.
 2. **M2, private phone companion.** The iOS app shell exists. Still to come: pairing a phone with your laptop over Tailscale, and syncing tasks and conversations.
 3. **M3, offline iPhone assistant.** On-device chat works. Still to come: an airplane-mode cold start on a physical iPhone, saved-note summaries, and measured speed, memory and heat.
 4. **M4, better personal context.** Opt-in document search, and memory you can inspect and edit.

@@ -240,7 +240,7 @@ export default function Onboarding({
                         <span className="model-label">{m.label}</span>
                       )}
                       {m.recommended && (
-                        <span className="model-badge">Recommended</span>
+                        <span className="model-badge">Default</span>
                       )}
                       <span className="model-size">
                         {formatBytes(modelBytes(m))}

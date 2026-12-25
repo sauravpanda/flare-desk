@@ -227,7 +227,7 @@ test.describe("first-run onboarding on a phone", () => {
     ).toBeVisible();
     const card = page.getByRole("radio", { name: /Qwen3 0\.6B/ });
     await expect(card).toBeChecked();
-    await expect(page.getByText("Recommended")).toBeVisible();
+    await expect(page.locator(".model-badge")).toHaveText("Default");
     await expect(card).toHaveAccessibleName(/Fast/);
     await expect(page.getByText(/Fastest replies/)).toBeVisible();
     await expect(
