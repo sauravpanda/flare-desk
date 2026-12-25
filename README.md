@@ -94,7 +94,7 @@ Deleting a conversation also removes its attachments and task records. It keeps 
 
 ```sh
 npm test                 # Unit tests
-npm run test:quality     # Tests for the quality gate checker
+npm run test:quality     # Tests for the quality gate checker and Serve probe
 npm run build            # Type checking and production frontend build
 npx playwright install chromium
 npm run test:e2e         # Browser flows with a simulated server and native bridge
