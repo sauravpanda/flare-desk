@@ -79,7 +79,7 @@ No secret goes into SQLite, settings, exports, diagnostics or logs. Public keys,
 
 **Why P-256.** It is the only curve the Secure Enclave supports ([Apple](https://developer.apple.com/documentation/security/protecting-keys-with-the-secure-enclave)). `ring`, already in `Cargo.lock` through `rustls`, verifies its signatures and can hold the laptop's key, so no new cryptography library is needed.
 
-**Phone.** `security-framework` 3.7 builds for iOS and exposes Secure Enclave key generation. Items marked `ThisDeviceOnly` do not migrate to a new phone, so a restored backup can't impersonate the old one; it has to pair again. Apple's pages don't say whether keychain items outlive an app deletion, so the first launch with an empty database deletes any leftover companion keys. Apple also doesn't document Secure Enclave support in the Simulator, so Simulator builds use a software key and say so in the interface.
+**Phone.** `security-framework` 3.7 builds for iOS and exposes Secure Enclave key generation. Its `GenerateKeyOptions` leaves out the private key's attributes on iOS, so the key would be neither stored nor tied to an unlocked phone. `keys.rs` therefore builds that request itself. There is no fallback on a real iPhone: if the Secure Enclave can't make a key, pairing fails and says so. Items marked `ThisDeviceOnly` do not migrate to a new phone, so a restored backup can't impersonate the old one; it has to pair again. Apple's pages don't say whether keychain items outlive an app deletion, so the first launch with an empty database deletes any leftover companion keys. Apple also doesn't document Secure Enclave support in the Simulator, so Simulator builds use a software key and say so in the interface.
 
 **Laptop.** macOS has two keychains. The newer data protection keychain needs entitlements authorized by a provisioning profile ([TN3137](https://developer.apple.com/documentation/technotes/tn3137-on-mac-keychains)). Desk has no signed release yet, so it uses the login keychain now and moves when signing exists. The key is read once per run, so greetings to strangers don't each become a keychain request. The keychain item is named after the app's identifier, which keeps a test copy of the app apart from the installed one. If the host key is missing or unreadable, the gateway stays off and says why. It never silently makes a new identity, because that would look like an impostor to every phone.
 
@@ -620,13 +620,17 @@ Each is one PR. Tasks 1 to 7 are the thin slice: pair, list tasks, watch one, ca
 
 **9. Hardware keys and rotation.** Files: `keys.rs`, `gateway.rs`, `companion.rs`, `src/PairedPhones.tsx`, `src/Companion.tsx`.
 
-- [ ] Checked on a real iPhone: Secure Enclave key, refused while locked, gone after a restore to another phone.
+- [ ] Checked on a real iPhone:
+  - A key is made, is still there after the app was closed, and signs a request that the laptop accepts.
+  - While the phone is locked, its use is refused, not reported as missing.
+  - `list` names the key, and deleting it works.
+  - After a restore to another phone it is gone. What happens to it when the app is deleted is written down here.
 - [x] A lost reply during rotation leaves the phone working.
 - [x] A request checked with the old key does nothing once the key is replaced: the key that verified it is passed to `still`, which compares it under the store lock.
 - [x] The laptop signs its `revoked` answer over the request's nonce, and the phone deletes nothing without that signature.
 - [x] A key left by an app that was killed in the middle of pairing is found and deleted. `delete_unused_keys` in `devices.rs` does it when the phone's app starts, before it can pair.
 - [x] "Reset phone access" gives the laptop a new key and removes every phone, also when the old key is missing.
-- [ ] Release builds for devices can't use the software key.
+- [x] Release builds for devices can't use the software key: naming it there doesn't compile.
 
 **10. Approve from the phone.** Files: `host.rs`, `keys.rs`, `gateway.rs`, `companion.rs`, `contract.rs`, `export.rs`, `src/Companion.tsx`, `project.yml`, `Info.plist`.
 
