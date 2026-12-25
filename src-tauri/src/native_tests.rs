@@ -838,6 +838,7 @@ async fn abort_during_a_reply() {
     }
 }
 #[tokio::test]
+#[ignore = "starts a process; run by scripts/test-alone.sh"]
 async fn an_abort_during_a_reply_keeps_the_chat_and_offers_a_retry_on_reopening() {
     let dir = Folder::new();
     let db = dir.0.join("desk.sqlite");

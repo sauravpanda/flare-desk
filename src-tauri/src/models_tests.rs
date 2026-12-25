@@ -1300,6 +1300,7 @@ async fn download_without_room() {
 /// The process then ends with the download unfinished, as when the app quits.
 #[cfg(unix)]
 #[tokio::test]
+#[ignore = "starts a process; run by scripts/test-alone.sh"]
 async fn a_download_that_runs_out_of_room_says_so_and_resumes_after_reopening() {
     let dir = TempDir::new();
     let root = dir.0.join("models");
