@@ -2542,8 +2542,12 @@ dialog.save-note textarea {
   border-radius: 8px;
   background: var(--warning-surface);
 }
-.companion-note p {
+.companion-note p,
+.companion-body .approval-warning {
   color: var(--warning-text);
+}
+.companion-body .approval-card p {
+  margin-bottom: 8px;
 }
 .companion-connection {
   display: grid;

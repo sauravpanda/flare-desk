@@ -238,7 +238,7 @@ async fn the_simulator_reaches_the_real_gateway_without_serve() {
 /// it. The folder holds what the phone needs, and files that ask for something:
 /// `code` missing makes a new code, `task` missing starts a task, `approval`
 /// missing makes one that waits for the laptop's user, `off` turns phone access
-/// off while it is there, and `end` ends it all.
+/// off while it is there, and `end` ends it all. Only one task runs at a time.
 #[tokio::test]
 #[ignore = "waits for a phone; see docs/device-pairing.md"]
 async fn a_laptop_for_the_simulator() {
@@ -274,10 +274,10 @@ async fn a_laptop_for_the_simulator() {
                 Err(_) => on = false,
             }
         }
-        if !there("approval") {
+        if !there("approval") && !real.host.busy() {
             write("approval", &waits_for_approval(&real).await);
         }
-        if !there("task") {
+        if !there("task") && !real.host.busy() {
             write("task", &real.submit("Count for me, please"));
         }
         words += 1;

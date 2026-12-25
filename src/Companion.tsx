@@ -680,7 +680,7 @@ function PendingApproval({
           {approval.unrequested && (
             <p className="approval-warning">
               <AlertTriangle size={13} aria-hidden="true" />
-              <span>You didn’t ask for a note.</span>
+              <span>The last message doesn’t clearly ask for a note.</span>
             </p>
           )}
           {!!approval.readFiles?.length && (
@@ -713,6 +713,11 @@ function Conversation({
   // By its state, not the connection: a task goes on while the phone is away,
   // and until it ends the laptop marks its answer as interrupted.
   const working = isActive(task.state);
+  // Nothing is being written while an approval waits for the user.
+  const paused = task.state === "waiting-for-approval" && !last?.text;
+  const messages = paused
+    ? task.messages.filter((m) => m !== last || m.role !== "assistant")
+    : task.messages;
   return (
     <>
       {/* Not a live region: a growing answer would be read out all the time. */}
@@ -721,7 +726,7 @@ function Conversation({
         aria-label={`Conversation on ${name}`}
         aria-busy={working}
       >
-        {task.messages.map((message) => (
+        {messages.map((message) => (
           <RemoteMessageItem
             key={message.id}
             message={message}
