@@ -162,7 +162,7 @@ In this order, so that the cheap checks run first:
 6. The time is within 60 seconds of the gateway's clock and not before this run of the gateway, and the nonce is new.
 7. The device has the capability this endpoint needs.
 
-No signed endpoint takes a body yet, so a signed request that has one is refused without reading it. When submitting arrives, only a couple of bodies may be read at once for one phone ID before the signature is checked, because anyone may know an ID.
+Only submitting takes a signed body, and any other signed request that has one is refused without reading it. The signature covers the body, so it can be checked only once all of it is there. Anyone may know a phone's ID, so at most two bodies are read at once for one ID, only for an ID that is paired, and a third cuts off the one that has been arriving the longest.
 
 The signature is checked without holding the store, which the laptop's window needs too. So each read or change asks again, under the same lock, whether phone access is on and the phone may still do this. A nonce is used up even when the rate limit then refuses the request, so a copy can't succeed after the phone was told that it failed.
 
@@ -198,9 +198,9 @@ The laptop's greeting is signed the same way, over its own first line (`flare-de
 | `GET /v1/tasks?before=`           | `view`           | A page of up to 50 task summaries, newest first, and whether the laptop is busy          |
 | `GET /v1/tasks/{id}`              | `view`           | The task and its conversation as a `RemoteTask`                                          |
 | `GET /v1/tasks/{id}/stream`       | `view`           | The same, live. See below                                                                |
-| `POST /v1/tasks`                  | `submit`         | New `Host::submit_remote`                                                                |
+| `POST /v1/tasks`                  | `view`, `submit` | `Host::submit_remote`, then the task as it now is                                        |
 | `POST /v1/tasks/{id}/cancel`      | `view`, `cancel` | `Host::cancel`, then the task as it now is                                               |
-| `GET /v1/operations/{id}`         | `submit`         | "Did my request arrive?" Returns the task, or 404                                        |
+| `GET /v1/operations/{id}`         | `view`, `submit` | "Did my request arrive?" Returns the task, 404, or `410 deleted`                         |
 | `POST /v1/approvals/{id}/approve` | `approve`        | New `Host::approve_remote`                                                               |
 | `POST /v1/approvals/{id}/deny`    | `cancel`         | `Host::deny`, recording which device decided                                             |
 | `POST /v1/device/keys`            | device key       | Rotation, and adding the approval key                                                    |
@@ -212,7 +212,7 @@ There is no endpoint for settings, models, files, folders to share, deletion, ex
 
 `src-tauri/src/remote.rs` defines separate types. A `Snapshot`, `Task` or `Settings` is never serialized to the phone, so a field added to them later can't leak by default.
 
-- **Task:** ID, conversation ID, state, sequence, error, cancellation, `needsReview`, model name, folder label, and who asked for it.
+- **Task:** ID, conversation ID, state, sequence, error, cancellation, `needsReview`, model name, folder label, and the name of the phone that asked for it. No name means the laptop.
 - **Messages:** user and assistant text in full. A tool result has its name, whether it failed and its `sources`, but **not its content**, so files the model read stay on the laptop. An answer that read nothing carries the name of the file the user asked about (`unreadFile`). A page attachment has its title and address only.
 - **Approval:** everything the laptop's card shows, including the full note, plus whether this phone may decide it and, if not, why.
 - **Left out:** absolute paths, grant roots, the endpoint, model paths and the system prompt.
@@ -223,19 +223,25 @@ There is no endpoint for settings, models, files, folders to share, deletion, ex
 { operationId, conversationId | null, after: <last message id> | null, text, folderId | null }
 ```
 
-`Host::submit_remote` takes the host's locks in the same order as `submit`, reads the stored conversation, appends one user message, and uses the laptop's own settings. The phone can't send history, settings or a model choice. If the conversation's last message isn't `after`, the laptop returns `409 conversation-changed` with the new one, and nothing runs. A conversation deleted on the laptop answers `410 deleted`. The checks for a busy host, budgets, waiting approvals and folder grants are shared with `submit`, so the two can't drift apart.
+`Host::submit_remote` takes the host's locks in the same order as `submit`, reads the stored conversation, appends one user message, and uses the laptop's own settings. The phone can't send history, settings or a model choice. If the conversation's last message isn't `after`, the laptop returns `409 conversation-changed` with the conversation as it is now, in a `task` field beside the code, and nothing runs. A conversation deleted on the laptop answers `410 deleted`. The checks for a busy host, budgets, waiting approvals and folder grants are shared with `submit`, so the two can't drift apart.
 
-Text is capped at 32 KiB. `folderId` is accepted only for a device with the `folders` capability and a live grant.
+Text is capped at 32 KiB. `folderId` is accepted only for a device with the `folders` capability and a live grant. Until task 11, any `folderId` is refused as `forbidden`, and a task from a phone has no tools.
 
-A busy laptop answers `409 busy`. The gateway doesn't queue, and a refused request is never started later.
+A busy laptop answers `409 busy`, and so does one where the conversation waits for the user's answer. A conversation that is too long for the model's input answers `413 too-large`. The gateway doesn't queue, and a refused request is never started later.
 
 ### Idempotency
 
-| Request         | What makes a repeat safe                                                                                                                                                                         |
-| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Submit          | `idempotencyKey` becomes `remote:<device>:<operationId>`, which is already unique. The task also stores a hash of the request, and the same ID with other contents gets `409 operation-mismatch` |
-| Cancel          | Cancelling a finished or cancelling task changes nothing                                                                                                                                         |
-| Approve or deny | The approval stores the deciding device and operation in the same commit as the decision. A repeat returns the current task; a different decision gets `409 already-decided`                     |
+| Request         | What makes a repeat safe                                                                                                                                                                              |
+| --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Submit          | `idempotencyKey` becomes `remote:<operationId>`, which is already unique. The task also stores the phone and a hash of the request, and the same ID with other contents gets `409 operation-mismatch` |
+| Cancel          | Cancelling a finished or cancelling task changes nothing                                                                                                                                              |
+| Approve or deny | The approval stores the deciding device and operation in the same commit as the decision. A repeat returns the current task; a different decision gets `409 already-decided`                          |
+
+The phone's own ID isn't part of the key. A phone that pairs again gets a new ID, and must still find what it sent before, or sending it again would start a second task. Operation IDs are random, and a phone that may ask about one may already see every task.
+
+A message's time is checked again under the lock that its task is stored under. The same lock is held to answer `GET /v1/operations/{id}`, so once a message is over 60 seconds old by the gateway's clock, that answer is final. If something fails after the task was stored, the laptop answers `503 unavailable`. Every other error means that this request stored nothing, though after `replayed` its copy may have.
+
+A new conversation's ID is made from the operation's key. So if the user deletes the conversation before the phone learns that its message arrived, sending it again meets the record of that deletion and gets `410 deleted`, not a second task.
 
 The phone saves an unanswered operation before sending it. If the app dies, on reopening it asks `GET /v1/operations/{id}` and shows either the task or "Not sent. Send again?" It never resends on its own, so an old request can't start by surprise. Losing the connection never cancels a laptop task.
 
@@ -258,7 +264,7 @@ When iOS suspends the app, the stream drops. On return the phone sends hello, re
 
 | Limit                  | Value                                                                                                                                                                                               |
 | ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Request body           | 4 KiB for a greeting or a pairing request, within 1.5 seconds. None elsewhere until submitting arrives, then 64 KiB                                                                                 |
+| Request body           | 4 KiB for a greeting or a pairing request, within 1.5 seconds. 64 KiB for submitting, within 10 seconds and 2 at once for one phone. None elsewhere                                                 |
 | Headers                | 16 KiB, read within 5 seconds                                                                                                                                                                       |
 | Connections            | 32 in total, one request each. 20 may be unverified: silent, still sending, or without a valid signature. The other 12 are for signed requests, at most 6 for one phone                             |
 | Requests being checked | 8 at once for the login of a paired phone, 4 for another login, 9 for all other logins together, 17 in all. So some places are always free for a connection that hasn't been read yet               |
@@ -366,7 +372,7 @@ There are two optional fields, so the contract version stays 1: `Task.remote { d
 | `src-tauri/src/companion.rs` (new)                | The phone's client: address rules, hello, signing, reconnecting, unanswered operations. Mobile and tests                                                                                       |
 | `src-tauri/src/host.rs`                           | `submit_remote` and `approve_remote`, and a shared inner submit. No change to the worker loop                                                                                                  |
 | `src-tauri/src/lib.rs`                            | `companion_*` commands on mobile, gateway start-up, and resume and suspend for the companion                                                                                                   |
-| `src-tauri/src/export.rs`, `diagnostics.rs`       | Drop `remote` and `decidedBy` from exports. Add the two diagnostic facts                                                                                                                       |
+| `src-tauri/src/export.rs`, `diagnostics.rs`       | Drop `remote`, `decidedBy` and keys that name a phone from exports, and from files being imported. Add the two diagnostic facts                                                                |
 | `src-tauri/Cargo.toml`                            | `axum` (`default-features = false`, with `http1`, `json`, `tokio`) and `hyper` for desktop, `ring`, `qrcode`, `security-framework` for Apple, `keyring-core` with stores for Windows and Linux |
 | `src-tauri/gen/apple/project.yml`, `Info.plist`   | `NSCameraUsageDescription` and `NSFaceIDUsageDescription`                                                                                                                                      |
 | `src-tauri/capabilities/companion.json` (new)     | `barcode-scanner:allow-scan` and `allow-cancel`, for iOS only                                                                                                                                  |
@@ -529,9 +535,9 @@ Each is one PR. Tasks 1 to 7 are the thin slice: pair, list tasks, watch one, ca
 
 **8. Submit from the phone.** Files: `host.rs`, `host_tests.rs`, `gateway.rs`, `companion.rs`, `contract.rs`, `export.rs`, `src/Companion.tsx`.
 
-- [ ] A reply lost after the commit, then a retry, gives one task.
-- [ ] A reused operation ID with other text, a changed conversation, a deleted conversation and a busy laptop are each refused.
-- [ ] The phone can't affect settings or earlier messages.
+- [x] A reply lost after the commit, then a retry, gives one task.
+- [x] A reused operation ID with other text, a changed conversation, a deleted conversation and a busy laptop are each refused.
+- [x] The phone can't affect settings or earlier messages.
 - [ ] An app killed while sending never resends by itself.
 
 **9. Hardware keys and rotation.** Files: `keys.rs`, `gateway.rs`, `companion.rs`, `src/PairedPhones.tsx`, `src/Companion.tsx`.

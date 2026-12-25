@@ -1,5 +1,5 @@
 use super::*;
-use crate::{host::Host, runtime::FakeRuntime, store::defaults};
+use crate::{host::Host, remote::operation_key, runtime::FakeRuntime, store::defaults};
 use serde_json::json;
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
@@ -63,6 +63,7 @@ fn task(c: &Conversation, state: Status) -> Task {
         note_refused: false,
         direct: false,
         review: None,
+        remote: None,
     }
 }
 fn approval(task: &Task, state: &str) -> Approval {
@@ -578,4 +579,37 @@ fn a_settled_review_survives_export_and_import() {
     let mut value = raw(&file);
     value["tasks"][0]["review"]["outcome"] = json!("maybe");
     assert!(parse_value(&value).is_err());
+}
+/// A task from a phone is exported like any other. That it came from one, and
+/// which, stays here, and nothing imported can answer a phone's request.
+#[test]
+fn which_phone_asked_for_a_task_stays_on_the_laptop() {
+    let (dir, other) = (Dir::new(), Dir::new());
+    let mut store = dir.store();
+    let c = conversation("From the phone");
+    let mut asked = task(&c, Status::Completed);
+    asked.idempotency_key = operation_key("operation-1");
+    asked.remote = Some(RemoteOrigin {
+        device: "phone-1".into(),
+        request_hash: "the-hash".into(),
+    });
+    store.save(&mut asked, Some(&c), "submitted").unwrap();
+    let file = export(&store).unwrap();
+    let text = raw(&file).to_string();
+    for private in ["phone-1", "operation-1", "the-hash", "remote"] {
+        assert!(!text.contains(private), "{private} in {text}");
+    }
+
+    // A crafted file claims an operation of a phone paired here.
+    let mut crafted = file.clone();
+    crafted.tasks[0].idempotency_key = asked.idempotency_key.clone();
+    crafted.tasks[0].remote = asked.remote.clone();
+    let mut store = other.store();
+    for file in [crafted, file] {
+        import(&mut store, file).unwrap();
+        let tasks = store.snapshot().unwrap().tasks;
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(tasks[0].remote, None);
+        assert!(!tasks[0].idempotency_key.starts_with(REMOTE_KEY));
+    }
 }

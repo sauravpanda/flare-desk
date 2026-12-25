@@ -74,7 +74,7 @@ Deletion removes the conversation and inline attachments, associated tasks/steps
 
 ### Export and import
 
-In the desktop app, Settings → **Your data** saves the history to a JSON file and restores it ([`export.rs`](../src-tauri/src/export.rs)). The file has `format: "flare-desk-export"` and an integer `version`, currently 1. It holds conversations with inline attachments, tasks with their owner device IDs, events, approvals and deletion tombstones. It is not encrypted, and is written so that only the user's account can read it. Folder grants, app settings, grant IDs and local model paths are left out.
+In the desktop app, Settings → **Your data** saves the history to a JSON file and restores it ([`export.rs`](../src-tauri/src/export.rs)). The file has `format: "flare-desk-export"` and an integer `version`, currently 1. It holds conversations with inline attachments, tasks with their owner device IDs, events, approvals and deletion tombstones. It is not encrypted, and is written so that only the user's account can read it. Folder grants, app settings, grant IDs, local model paths and which paired phone asked for a task are left out.
 
 - **Validation.** The whole file is checked before one atomic commit. A file with a higher `version` is refused without reading the rest. IDs must be present and unique, every record must belong to a conversation in the file, and event IDs must match their task and sequence.
 - **Existing records win.** A conversation is imported together with its tasks, events and approvals, and only if its ID is new to this device. One that is already here is never changed, even if the file differs; the result says how many were kept. Repeating an import adds nothing.

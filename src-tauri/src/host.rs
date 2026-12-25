@@ -1,5 +1,6 @@
 use crate::{
     contract::*,
+    remote::{conversation_of, operation_key, ErrorCode, RemoteSubmit},
     runtime::Runtime,
     store::{validate_conversation, Store, OUTCOME_UNKNOWN},
     tools::{self, Action, Folder},
@@ -39,6 +40,25 @@ impl Drop for Writing {
         self.0.lock().unwrap().remove(&self.1);
     }
 }
+/// Why a task wasn't started: in words for the user here, and as a code for a
+/// phone, which gets no words that could name something private.
+#[derive(Debug)]
+struct Refusal(ErrorCode, String);
+impl Refusal {
+    fn new(code: ErrorCode, message: &str) -> Self {
+        Self(code, message.into())
+    }
+}
+impl From<String> for Refusal {
+    fn from(message: String) -> Self {
+        Self(ErrorCode::Unavailable, message)
+    }
+}
+impl From<&str> for Refusal {
+    fn from(message: &str) -> Self {
+        Self::new(ErrorCode::Unavailable, message)
+    }
+}
 /// Whether a worker keeps going after a step, or the task has settled.
 enum Flow {
     Continue,
@@ -46,6 +66,7 @@ enum Flow {
 }
 const TOOLS_DISABLED: &str = "Unknown or unauthorized tool rejected; tools are disabled for this task. Share a folder to enable them.";
 const STILL_WRITING: &str = "Flare Desk is still trying to write a note. Try again in a moment. If this doesn't change, quit and reopen Flare Desk.";
+const OVER_BUDGET: &str = "Task exceeds the supported input or step budget.";
 const NEEDS_REVIEW: &str =
     "Say whether the last action was saved before continuing this conversation.";
 /// Told to the model when it proposes a note before reading anything.
@@ -100,6 +121,93 @@ impl Host {
         {
             return Ok(existing.clone());
         }
+        self.start(&mut cancel, &mut store, &snapshot, input, budget, None)
+            .map_err(|Refusal(_, message)| message)
+    }
+    /// Starts the task a paired phone asked for, or returns the one it already
+    /// started with this operation. The phone brings one message; the history
+    /// and the settings are this device's own, and no folder is reached.
+    /// `allowed` is asked under the locks that the task is stored under.
+    #[cfg_attr(any(mobile, not(debug_assertions)), allow(dead_code))] // For the gateway.
+    pub fn submit_remote(
+        self: &Arc<Self>,
+        device: &str,
+        request: &RemoteSubmit,
+        allowed: impl FnOnce(&Store) -> Result<(), ErrorCode>,
+    ) -> Result<Task, ErrorCode> {
+        let unavailable = |_: String| ErrorCode::Unavailable;
+        request.validate()?;
+        // Folders come with their own task. Until then none is reachable.
+        if request.folder_id.is_some() {
+            return Err(ErrorCode::Forbidden);
+        }
+        let mut cancel = self.cancel.lock().unwrap();
+        let mut store = self.store.lock().unwrap();
+        allowed(&store)?;
+        let snapshot = store.snapshot().map_err(unavailable)?;
+        let origin = RemoteOrigin {
+            device: device.into(),
+            request_hash: request.hash(),
+        };
+        let key = operation_key(&request.operation_id);
+        if let Some(existing) = snapshot.tasks.iter().find(|t| t.idempotency_key == key) {
+            // Whichever phone it is now: the one that asked may have paired again.
+            let asked = existing.remote.as_ref().map(|r| &r.request_hash);
+            return if asked == Some(&origin.request_hash) {
+                Ok(existing.clone())
+            } else {
+                Err(ErrorCode::OperationMismatch)
+            };
+        }
+        let id = match &request.conversation_id {
+            Some(id) => id.clone(),
+            None => conversation_of(&key),
+        };
+        if store.is_deleted(&id).map_err(unavailable)? {
+            return Err(ErrorCode::Deleted);
+        }
+        let stored = snapshot.conversations.iter().find(|c| c.id == id);
+        let mut conversation = match (stored, &request.conversation_id) {
+            (Some(stored), Some(_)) => stored.clone(),
+            (None, Some(_)) => return Err(ErrorCode::NotFound),
+            // Its task is gone, but this operation did start it.
+            (Some(_), None) => return Err(ErrorCode::OperationMismatch),
+            (None, None) => Conversation {
+                id,
+                title: request.text.trim().chars().take(48).collect(),
+                messages: Vec::new(),
+                updated_at: 0,
+            },
+        };
+        if conversation.messages.last().map(|m| &m.id) != request.after.as_ref() {
+            return Err(ErrorCode::ConversationChanged);
+        }
+        let message = Message::new("user", request.text.clone());
+        conversation.messages.push(message);
+        conversation.updated_at = now();
+        let input = Submit {
+            idempotency_key: key,
+            conversation,
+            settings: snapshot.settings.clone(),
+            retry_of: None,
+            grant_id: None,
+        };
+        let (budget, origin) = (Budget::default(), Some(origin));
+        self.start(&mut cancel, &mut store, &snapshot, input, budget, origin)
+            .map_err(|Refusal(code, _)| code)
+    }
+    /// The checks and the first commit of every task that a model works on,
+    /// whoever asked for it. The caller holds both locks and has looked for a
+    /// task with the same key.
+    fn start(
+        self: &Arc<Self>,
+        cancel: &mut Option<(String, watch::Sender<bool>)>,
+        store: &mut Store,
+        snapshot: &Snapshot,
+        input: Submit,
+        budget: Budget,
+        remote: Option<RemoteOrigin>,
+    ) -> Result<Task, Refusal> {
         if self.fault.lock().unwrap().is_some() {
             return Err(
                 "Storage failed. Restart after repairing storage before submitting more work."
@@ -107,7 +215,10 @@ impl Host {
             );
         }
         if cancel.is_some() || snapshot.tasks.iter().any(|t| t.state.active()) {
-            return Err("A task is already running on this device.".into());
+            return Err(Refusal::new(
+                ErrorCode::Busy,
+                "A task is already running on this device.",
+            ));
         }
         validate_conversation(&input.conversation)?;
         crate::runtime::endpoint(&input.settings.endpoint)?;
@@ -118,12 +229,12 @@ impl Host {
             || budget.model_steps == 0
             || budget.model_steps > MAX_MODEL_STEPS
             || budget.tool_calls > MAX_TOOL_CALLS
-            || serde_json::to_vec(&input)
-                .map_err(|_| "Invalid input")?
-                .len()
-                > budget.input_bytes
         {
-            return Err("Task exceeds the supported input or step budget.".into());
+            return Err(OVER_BUDGET.into());
+        }
+        let bytes = serde_json::to_vec(&input).map_err(|_| "Invalid input")?;
+        if bytes.len() > budget.input_bytes {
+            return Err(Refusal::new(ErrorCode::TooLarge, OVER_BUDGET));
         }
         if let Some(grant_id) = &input.grant_id {
             // The grant is checked here and again before every call: a
@@ -137,7 +248,8 @@ impl Host {
             if !capabilities.tools {
                 return Err(capabilities
                     .tools_note
-                    .unwrap_or_else(|| "The selected runtime does not support tools.".into()));
+                    .unwrap_or_else(|| "The selected runtime does not support tools.".into())
+                    .into());
             }
         }
         if snapshot
@@ -145,14 +257,15 @@ impl Host {
             .iter()
             .any(|t| t.conversation_id == input.conversation.id && t.needs_review)
         {
-            return Err(NEEDS_REVIEW.into());
+            return Err(Refusal::new(ErrorCode::Busy, NEEDS_REVIEW));
         }
         if snapshot.tasks.iter().any(|t| {
             t.conversation_id == input.conversation.id && t.state == Status::WaitingForApproval
         }) {
-            return Err(
-                "Approve or deny the pending action before continuing this conversation.".into(),
-            );
+            return Err(Refusal::new(
+                ErrorCode::Busy,
+                "Approve or deny the pending action before continuing this conversation.",
+            ));
         }
         let attempt = if let Some(previous) = &input.retry_of {
             let t = snapshot
@@ -210,10 +323,11 @@ impl Host {
             note_refused: false,
             direct: false,
             review: None,
+            remote,
         };
         conversation.messages.push(assistant);
         store.save(&mut task, Some(&conversation), "submitted")?;
-        let rx = self.register(&mut cancel, &task.id);
+        let rx = self.register(cancel, &task.id);
         let output = task.clone();
         self.spawn(task, conversation, rx, None);
         Ok(output)
@@ -443,6 +557,7 @@ impl Host {
             note_refused: false,
             direct: true,
             review: None,
+            remote: None,
         };
         // Validated before anything is stored: a bad path or a changed file
         // is an error to the user, not a task.

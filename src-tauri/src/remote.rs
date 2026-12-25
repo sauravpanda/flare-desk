@@ -88,7 +88,8 @@ pub struct RemoteSummary {
     pub model: String,
     /// The shared folder's name, never its path.
     pub folder: Option<String>,
-    /// The paired device that asked for the task; none means the laptop.
+    /// The name of the paired phone that asked for the task; none means the
+    /// laptop.
     pub requested_by: Option<String>,
 }
 /// One task with its conversation.
@@ -536,6 +537,26 @@ impl RemoteSubmit {
         }
         Ok(())
     }
+    /// The same for two requests only if they ask for the same.
+    pub(crate) fn hash(&self) -> String {
+        let text = serde_json::to_vec(self).expect("strings always serialize");
+        hex(&Sha256::digest(text))
+    }
+}
+/// The laptop's key for a phone's operation. The phone's ID isn't part of it:
+/// a phone that pairs again gets a new one, and has to find what it sent
+/// before. Operation IDs are random, and the request's hash tells two apart.
+pub(crate) fn operation_key(operation: &str) -> String {
+    format!("{REMOTE_KEY}{operation}")
+}
+/// What the keys of all tasks from phones begin with.
+pub(crate) const REMOTE_KEY: &str = "remote:";
+/// The ID of the conversation that an operation starts. It comes from the
+/// operation, so a repeat after the conversation was deleted meets the record
+/// of that and can't start it again.
+pub(crate) fn conversation_of(key: &str) -> String {
+    let hash = Sha256::digest(format!("flare-desk-conversation-v1\n{key}"));
+    hex(&hash[..16])
 }
 /// Every reason the laptop gives for refusing a request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -567,6 +588,15 @@ pub enum ErrorCode {
 pub struct RemoteError {
     pub code: ErrorCode,
     pub message: String,
+}
+/// The refusal of a message to a conversation that has changed since the phone
+/// saw it. It has the fields of a `RemoteError` too.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RemoteChanged {
+    pub code: ErrorCode,
+    pub message: String,
+    /// The conversation as it is now, with its newest task.
+    pub task: RemoteTask,
 }
 
 // ----------------------------------------------------------------- Signing

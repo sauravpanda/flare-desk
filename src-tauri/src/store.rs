@@ -164,6 +164,11 @@ impl Store {
             .map_err(err)?;
         serde_json::from_str(&raw).map_err(err)
     }
+    pub fn is_deleted(&self, conversation: &str) -> Result<bool, String> {
+        let sql = "SELECT EXISTS(SELECT 1 FROM tombstones WHERE id=?1)";
+        let row = self.db.query_row(sql, [conversation], |r| r.get(0));
+        row.map_err(err)
+    }
     pub fn grant(&self, id: &str) -> Result<Grant, String> {
         let raw: String = self
             .db

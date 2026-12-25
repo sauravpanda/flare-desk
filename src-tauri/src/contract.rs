@@ -268,6 +268,18 @@ pub struct Task {
     /// restart (`needs_review`). Absent until they give one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review: Option<Review>,
+    /// The paired phone that asked for this task; none means this device.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<RemoteOrigin>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteOrigin {
+    /// The phone's ID in this device's list of paired phones.
+    pub device: String,
+    /// SHA-256 of what it asked for, so that a repeated request is recognized
+    /// and another one under the same ID is refused.
+    pub request_hash: String,
 }
 /// What the user said about an action the host could not account for. The host
 /// never fills this in from its own look at the file.

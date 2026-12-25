@@ -92,6 +92,7 @@ fn planted() -> (Store, std::path::PathBuf) {
             note_refused: false,
             direct: false,
             review: None,
+            remote: None,
         };
         let approval = Approval {
             id: secret(&format!("approval {i}")),

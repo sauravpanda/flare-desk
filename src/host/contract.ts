@@ -48,6 +48,8 @@ export type Task = {
   direct?: boolean;
   /** What the user said about an action whose outcome was unknown. */
   review?: { outcome: ReviewOutcome; decidedAt: number } | null;
+  /** The paired phone that asked for this task; absent means this device. */
+  remote?: { device: string; requestHash: string } | null;
 };
 /** The user's answer for a write whose result was never recorded. */
 export type ReviewOutcome = "saved" | "not-saved";

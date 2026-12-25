@@ -4,6 +4,7 @@
 //! or reach a folder.
 use crate::{
     contract::*,
+    remote::REMOTE_KEY,
     store::{validate_conversation, Store},
 };
 use rusqlite::{params, Connection, OptionalExtension};
@@ -114,8 +115,14 @@ pub fn export(store: &Store) -> Result<Export, String> {
     Ok(file)
 }
 
-/// Removes what ties a task to this device's folders and files.
+/// Removes what ties a task to this device's folders, files and paired phones.
 fn detach(task: &mut Task) {
+    task.remote = None;
+    // It names the phone. The file still needs a key that no other task has,
+    // and one from a file must never answer a phone's request.
+    if task.idempotency_key.starts_with(REMOTE_KEY) {
+        task.idempotency_key = format!("exported:{}", task.id);
+    }
     task.grant_id = None;
     task.settings.model_path = None;
     task.settings.tokenizer_path = None;
