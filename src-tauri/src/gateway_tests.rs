@@ -1038,7 +1038,6 @@ async fn anything_that_is_not_an_endpoint_is_an_empty_404() {
         ("GET", &format!("/v1/approvals/{task}/approve")),
         ("POST", &format!("/v1/approvals/{task}")),
         ("POST", &format!("/v1/approvals/{task}/approved")),
-        ("GET", "/v1/device/approval-key"),
         ("DELETE", "/v1/device/approval-key"),
     ] {
         let reply = laptop.ask(&phone, method, target).await;
@@ -2438,6 +2437,8 @@ async fn a_message_that_does_not_fit_is_refused_and_starts_nothing() {
     let request = submission("Hello", None);
     let started: RemoteTask = laptop.submits(&phone, &request).await.read();
     let id = started.summary.id.clone();
+    // Nothing else is stored until the model says something.
+    eventually("it runs", || laptop.state(&id) == Status::Running).await;
     let refused = |request: RemoteSubmit, code: ErrorCode, status: u16| {
         let (laptop, phone) = (&laptop, &phone);
         async move {
