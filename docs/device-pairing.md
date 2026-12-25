@@ -256,19 +256,20 @@ When iOS suspends the app, the stream drops. On return the phone sends hello, re
 
 ### Limits
 
-| Limit              | Value                                                                                                                                  |
-| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------- |
-| Request body       | 4 KiB for a greeting or a pairing request, within 1.5 seconds. None elsewhere until submitting arrives, then 64 KiB                    |
-| Headers            | 16 KiB, read within 5 seconds                                                                                                          |
-| Connections        | 32 in total, one request each. 16 of them may be unverified: silent, still sending, or without a valid signature. One phone may have 6 |
-| Greetings          | 4 at once for logins of paired phones, 4 for all others, 2 for one login                                                               |
-| Pairing requests   | 4 at once, 2 for one login, and only for a code that is showing                                                                        |
-| Requests per phone | 10 a second, with bursts to 30                                                                                                         |
-| Streams per phone  | 2. A third replaces the oldest, which may be a lost connection                                                                         |
-| Paired phones      | 5                                                                                                                                      |
-| Pairing code       | One use, 5 minutes, 5 wrong proofs                                                                                                     |
+| Limit                  | Value                                                                                                                                                                                               |
+| ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Request body           | 4 KiB for a greeting or a pairing request, within 1.5 seconds. None elsewhere until submitting arrives, then 64 KiB                                                                                 |
+| Headers                | 16 KiB, read within 5 seconds                                                                                                                                                                       |
+| Connections            | 32 in total, one request each. 20 may be unverified: silent, still sending, or without a valid signature. The other 12 are for signed requests, at most 6 for one phone                             |
+| Requests being checked | 8 at once for the login of a paired phone, 4 for another login, 9 for all other logins together, 17 in all. So some places are always free for a connection that hasn't been read yet               |
+| Greetings              | 8 at once for logins of paired phones, 6 of them for one login. That lets two phones start a refresh, a stream and a cancel at once, with a greeting before each. 4 for all others, 2 for one login |
+| Pairing requests       | 4 at once, 2 for one login, and only for a code that is showing                                                                                                                                     |
+| Requests per phone     | 10 a second, with bursts to 30                                                                                                                                                                      |
+| Streams per phone      | 2. A third replaces the oldest, which may be a lost connection                                                                                                                                      |
+| Paired phones          | 5                                                                                                                                                                                                   |
+| Pairing code           | One use, 5 minutes, 5 wrong proofs                                                                                                                                                                  |
 
-Failures from strangers never lock out a paired phone. When a limit on silent or slow senders is reached, the one that has been stalling the longest is cut off to make room, because a real request arrives within moments.
+Failures from strangers never lock out a paired phone. When a limit on silent or slow senders is reached, the one that has been stalling the longest is cut off to make room, because a real request arrives within moments. If all of them are newer than a few milliseconds, a new connection waits until one isn't. The gateway never drops a connection it hasn't read because it is busy. Telling paired logins from others doesn't wait for the store.
 
 Errors are `{ code, message }` with a fixed list of codes. The gateway writes no logs today. If it ever does, they may hold the endpoint, code, device ID and duration, and never bodies, headers, keys, pairing codes or titles. The diagnostic report adds only whether phone access is on and how many phones are paired.
 

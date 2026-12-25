@@ -33,7 +33,7 @@ use axum::{
 use futures_util::{stream, StreamExt};
 use rusqlite::{params, OptionalExtension};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     convert::Infallible,
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -61,11 +61,26 @@ const MAX_WRONG_PROOFS: u8 = 5;
 const MAX_BODY: usize = 4 * 1024;
 /// Greetings being read or answered: for logins of paired phones, and for all
 /// others. The two don't share, so strangers can't use up what phones need.
-const PAIRED_GREETINGS: usize = 4;
+const PAIRED_GREETINGS: usize = 8;
 const OTHER_GREETINGS: usize = 4;
 const CLAIMS: usize = 4;
-/// The most of each kind for one login.
-const PER_LOGIN: usize = 2;
+/// The most of each kind for one login. A phone may send a greeting before
+/// every request, and two phones can share a login, each starting a refresh, a
+/// stream and a cancel at once.
+const PAIRED_PER_LOGIN: usize = 6;
+const OTHER_PER_LOGIN: usize = 2;
+/// Requests of any kind being checked, for one login, and for all logins
+/// without a paired phone. With two to spare for one paired login, because a
+/// connection that was answered takes a moment to close.
+const PAIRED_ASKING: usize = 8;
+const OTHERS_PER_LOGIN: usize = 4;
+const OTHERS_ASKING: usize = 9;
+/// Places out of `Limits::unverified` that requests being checked never take.
+/// The login is known only once a request was read, so every connection must
+/// get that far, however busy the laptop is.
+const ARRIVING: usize = 3;
+/// A connection may be silent this long before another can take its place.
+const GRACE: Duration = Duration::from_millis(20);
 const MAX_HEADERS: usize = 16 * 1024;
 const MAX_STREAMS: usize = 2;
 const PAGE: usize = 50;
@@ -76,6 +91,7 @@ const LOGIN: HeaderName = HeaderName::from_static("tailscale-user-login");
 /// The limits that depend on time or load, so that tests can shorten them.
 #[derive(Clone, Debug)]
 pub struct Limits {
+    /// All connections. What `unverified` leaves is for phones' signed requests.
     pub connections: usize,
     /// Connections that haven't carried a valid signature: idle ones, those
     /// still sending, and all strangers.
@@ -97,7 +113,7 @@ impl Default for Limits {
     fn default() -> Self {
         Self {
             connections: 32,
-            unverified: 16,
+            unverified: 20,
             per_phone: 6,
             header_time: Duration::from_secs(5),
             body_time: Duration::from_millis(1500),
@@ -239,12 +255,13 @@ impl PhoneAccess {
         })?;
         let host = self.host.clone();
         let options = self.options.clone();
-        let (host_id, changes, clock) = blocking(move || {
+        let (host_id, changes, clock, logins) = blocking(move || {
             let mut store = host.store.lock().unwrap();
             let clock = Clock::new(&options, store.gateway()?.reserved);
             gateway.reserved = clock.reserved();
             store.save_gateway(&gateway)?;
-            Ok::<_, String>((store.device.clone(), store.changes(), clock))
+            let logins = paired_logins(&store)?;
+            Ok::<_, String>((store.device.clone(), store.changes(), clock, logins))
         })
         .await??;
         let server = Arc::new(Server {
@@ -261,6 +278,7 @@ impl PhoneAccess {
             changes,
             options: self.options.clone(),
             open: Mutex::default(),
+            paired_logins: Mutex::new(logins),
             strangers: Mutex::default(),
             phones: Mutex::default(),
             pairing: Mutex::default(),
@@ -342,6 +360,11 @@ fn turn_off(store: &mut Store) -> Result<(), String> {
     let mut gateway = store.gateway()?;
     gateway.enabled = false;
     store.save_gateway(&gateway)
+}
+fn paired_logins(store: &Store) -> Result<HashSet<String>, String> {
+    let devices = store.devices()?.into_iter();
+    let live = devices.filter(|d| d.revoked_at.is_none());
+    Ok(live.map(|d| d.login).collect())
 }
 fn no_phones(store: &Store) -> Result<bool, String> {
     Ok(store.devices()?.iter().all(|d| d.revoked_at.is_some()))
@@ -550,6 +573,7 @@ impl Server {
                 return Err(OFF.into());
             }
             store.add_device(&device)?;
+            self.paired_logins.lock().unwrap().insert(device.login);
             *pairing = PairingState::Allowed;
         }
         Ok(())
@@ -618,10 +642,13 @@ struct Server {
     clock: Clock,
     changes: watch::Receiver<u64>,
     open: Mutex<Vec<Open>>,
+    /// Kept here so that telling phones from strangers never waits for the
+    /// store. It gives priority and nothing else.
+    paired_logins: Mutex<HashSet<String>>,
     strangers: Mutex<Vec<Stranger>>,
     phones: Mutex<HashMap<String, Phone>>,
     // Lock order: `pairing`, then the store. The others are held only for a
-    // moment, with nothing else locked after them.
+    // moment, with nothing locked after them but `open` after `strangers`.
     pairing: Mutex<Option<Pairing>>,
     /// The last phone was removed while another was being paired.
     last_left: AtomicBool,
@@ -645,14 +672,21 @@ struct Connection {
 }
 struct Open {
     connection: Arc<Connection>,
+    since: Instant,
     stage: Stage,
+}
+impl Open {
+    fn is_verified(&self) -> bool {
+        matches!(self.stage, Stage::Phone(_))
+    }
 }
 #[derive(PartialEq)]
 enum Stage {
-    /// It hasn't sent a whole request head.
+    /// It hasn't sent a whole request head, or its request was refused by one
+    /// of the limits here. Its place is free for another.
     Silent,
     /// Its request is being read or checked.
-    Asking,
+    Asking { login: String, paired: bool },
     /// This phone signed its request.
     Phone(String),
 }
@@ -662,6 +696,7 @@ struct Stranger {
     login: String,
     /// Still sending. Told to stop when another request needs the place.
     sending: Option<Arc<Notify>>,
+    connection: Arc<Connection>,
     id: u64,
 }
 #[derive(Clone, Copy, PartialEq)]
@@ -694,38 +729,81 @@ impl Server {
     fn now(&self) -> u64 {
         self.clock.now()
     }
-    /// Takes in a new connection if there is room. A full house makes room by
-    /// cutting the connection that has been silent the longest: a real request
-    /// arrives within moments, so whoever stalls loses.
-    fn welcome(&self, connection: &Arc<Connection>) -> bool {
-        let limits = &self.options.limits;
+    /// How long until a new connection can be taken in, or none if it can be
+    /// now. Until then it waits in the system's queue and isn't refused.
+    fn wait_for_room(&self) -> Option<Duration> {
+        let open = self.open.lock().unwrap();
+        let unverified = open.iter().filter(|o| !o.is_verified());
+        if unverified.count() < self.options.limits.unverified {
+            return None;
+        }
+        let mut silent = open.iter().filter(|o| o.stage == Stage::Silent);
+        // One may also end or be verified before the oldest has had its time.
+        let soon = Duration::from_millis(5);
+        let left = silent.next().map_or(soon, |oldest| {
+            GRACE.saturating_sub(oldest.since.elapsed()).min(soon)
+        });
+        (!left.is_zero()).then_some(left)
+    }
+    /// Takes in a new connection. A full house makes room by cutting the one
+    /// that has been silent the longest: a real request arrives within
+    /// moments, so whoever stalls loses.
+    fn welcome(&self, connection: &Arc<Connection>) {
         let mut open = self.open.lock().unwrap();
-        let unverified = open.iter().filter(|o| !matches!(o.stage, Stage::Phone(_)));
-        if open.len() >= limits.connections || unverified.count() >= limits.unverified {
-            let Some(silent) = open.iter().position(|o| o.stage == Stage::Silent) else {
-                return false;
-            };
-            open.remove(silent).connection.cut.notify_one();
+        let unverified = open.iter().filter(|o| !o.is_verified()).count();
+        if unverified >= self.options.limits.unverified {
+            // There is always one: see `ARRIVING`.
+            if let Some(silent) = open.iter().position(|o| o.stage == Stage::Silent) {
+                open.remove(silent).connection.cut.notify_one();
+            }
         }
         open.push(Open {
             connection: connection.clone(),
+            since: Instant::now(),
             stage: Stage::Silent,
         });
-        true
     }
-    /// The connection has sent a request head.
-    fn asks(&self, connection: &Arc<Connection>) {
+    /// The connection has sent a request, which may wait for the store while
+    /// it is checked. So a flood of them must not take every place.
+    fn asks(&self, connection: &Arc<Connection>, login: &str) -> Result<(), ErrorCode> {
+        let paired = self.is_paired(login);
         let mut open = self.open.lock().unwrap();
-        let mut entries = open.iter_mut();
-        if let Some(entry) = entries.find(|o| Arc::ptr_eq(&o.connection, connection)) {
-            entry.stage = Stage::Asking;
+        let (mut all, mut mine, mut others) = (0, 0, 0);
+        for entry in open.iter() {
+            if let Stage::Asking { login: l, paired } = &entry.stage {
+                all += 1;
+                mine += usize::from(l == login);
+                others += usize::from(!paired);
+            }
         }
+        let full = if paired {
+            mine >= PAIRED_ASKING
+        } else {
+            mine >= OTHERS_PER_LOGIN || others >= OTHERS_ASKING
+        };
+        if full || all + ARRIVING >= self.options.limits.unverified {
+            return Err(ErrorCode::TooManyRequests);
+        }
+        let mut entries = open.iter_mut();
+        let entry = entries.find(|o| Arc::ptr_eq(&o.connection, connection));
+        // Missing if it was cut to make room.
+        entry.ok_or(ErrorCode::TooManyRequests)?.stage = Stage::Asking {
+            login: login.into(),
+            paired,
+        };
+        Ok(())
+    }
+    fn is_paired(&self, login: &str) -> bool {
+        self.paired_logins.lock().unwrap().contains(login)
     }
     /// The connection now counts as this phone's, if it may have one more.
     fn verified(&self, connection: &Arc<Connection>, phone: &str) -> Result<(), ErrorCode> {
+        let limits = &self.options.limits;
         let stage = Stage::Phone(phone.into());
         let mut open = self.open.lock().unwrap();
-        if open.iter().filter(|o| o.stage == stage).count() >= self.options.limits.per_phone {
+        let all = open.iter().filter(|o| o.is_verified()).count();
+        let mine = open.iter().filter(|o| o.stage == stage).count();
+        if mine >= limits.per_phone || all + limits.unverified >= limits.connections {
             return Err(ErrorCode::TooManyRequests);
         }
         let mut entries = open.iter_mut();
@@ -737,16 +815,21 @@ impl Server {
     /// A place for a request without a key. Each login has few, and paired
     /// phones' logins don't share with others. Here too, the one that has been
     /// sending the longest makes room.
-    fn place(&self, kind: Kind, login: &str) -> Result<Place<'_>, ErrorCode> {
+    fn place(
+        &self,
+        kind: Kind,
+        login: &str,
+        connection: &Arc<Connection>,
+    ) -> Result<Place<'_>, ErrorCode> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
-        let most = match kind {
-            Kind::PairedGreeting => PAIRED_GREETINGS,
-            Kind::OtherGreeting => OTHER_GREETINGS,
-            Kind::Claim => CLAIMS,
+        let (most, per_login) = match kind {
+            Kind::PairedGreeting => (PAIRED_GREETINGS, PAIRED_PER_LOGIN),
+            Kind::OtherGreeting => (OTHER_GREETINGS, OTHER_PER_LOGIN),
+            Kind::Claim => (CLAIMS, OTHER_PER_LOGIN),
         };
         let mut strangers = self.strangers.lock().unwrap();
         let mine = |s: &Stranger| s.kind == kind && s.login == login;
-        let full = if strangers.iter().filter(|s| mine(s)).count() >= PER_LOGIN {
+        let full = if strangers.iter().filter(|s| mine(s)).count() >= per_login {
             Some(true)
         } else if strangers.iter().filter(|s| s.kind == kind).count() >= most {
             Some(false)
@@ -758,8 +841,15 @@ impl Server {
                 s.sending.is_some() && s.kind == kind && (!only_mine || s.login == login)
             });
             let stalled = stalled.ok_or(ErrorCode::TooManyRequests)?;
-            if let Some(stop) = strangers.remove(stalled).sending {
+            let stalled = strangers.remove(stalled);
+            if let Some(stop) = stalled.sending {
                 stop.notify_one();
+            }
+            // Its place is free at once, not when the connection has closed.
+            let mut open = self.open.lock().unwrap();
+            let mut entries = open.iter_mut();
+            if let Some(entry) = entries.find(|o| Arc::ptr_eq(&o.connection, &stalled.connection)) {
+                entry.stage = Stage::Silent;
             }
         }
         let (id, stop) = (NEXT.fetch_add(1, Ordering::SeqCst), Arc::new(Notify::new()));
@@ -767,6 +857,7 @@ impl Server {
             kind,
             login: login.into(),
             sending: Some(stop.clone()),
+            connection: connection.clone(),
             id,
         });
         Ok(Place {
@@ -786,17 +877,17 @@ impl Server {
         let housekeeping = self.clone().housekeeping();
         tokio::pin!(housekeeping);
         loop {
+            let wait = self.wait_for_room();
             tokio::select! {
                 _ = stop.changed() => return,
                 () = &mut housekeeping => return,
+                () = tokio::time::sleep(wait.unwrap_or_default()), if wait.is_some() => {}
                 Some(_) = open.join_next() => {}
-                accepted = listener.accept() => match accepted {
+                accepted = listener.accept(), if wait.is_none() => match accepted {
                     Ok((stream, _)) => {
-                        // With no room, the connection is simply closed.
                         let connection = Arc::new(Connection::default());
-                        if self.welcome(&connection) {
-                            open.spawn(self.clone().serve(stream, connection));
-                        }
+                        self.welcome(&connection);
+                        open.spawn(self.clone().serve(stream, connection));
                     }
                     // Out of file handles, most likely. Don't spin.
                     Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
@@ -837,6 +928,7 @@ impl Server {
         if !gateway.enabled {
             return Ok(true);
         }
+        *self.paired_logins.lock().unwrap() = paired_logins(&store)?;
         if !waits && self.last_left.swap(false, Ordering::SeqCst) && no_phones(&store)? {
             turn_off(&mut store)?;
             return Ok(true);
@@ -922,13 +1014,13 @@ impl Server {
         body: Body,
         connection: &Arc<Connection>,
     ) -> Result<Response, ErrorCode> {
-        self.asks(connection);
         let login = self.addressed(&parts)?;
+        self.asks(connection, &login)?;
         let Some(route) = Route::of(&parts.method, &parts.uri) else {
             return Ok(StatusCode::NOT_FOUND.into_response());
         };
         if let Route::Hello | Route::Claim(_) = route {
-            return self.stranger(route, login, body).await;
+            return self.stranger(route, login, body, connection).await;
         }
 
         // No signed endpoint takes a body yet. One that does must not let
@@ -971,29 +1063,22 @@ impl Server {
         route: Route,
         login: String,
         body: Body,
+        connection: &Arc<Connection>,
     ) -> Result<Response, ErrorCode> {
-        let server = self.clone();
-        let (pairing, named) = match &route {
-            Route::Claim(id) => (Some(id.clone()), login.clone()),
-            _ => (None, login.clone()),
-        };
-        let kind = blocking(move || {
-            if let Some(id) = pairing {
-                return server.takes_claims(&id).then_some(Kind::Claim);
+        let kind = match &route {
+            Route::Claim(id) => {
+                let (server, id) = (self.clone(), id.clone());
+                let takes = blocking(move || server.takes_claims(&id)).await;
+                if !takes.map_err(unavailable)? {
+                    return Err(ErrorCode::NotFound);
+                }
+                Kind::Claim
             }
-            let devices = server.host.store.lock().unwrap().devices();
-            let live = |d: &Device| d.revoked_at.is_none() && d.login == named;
-            Some(if devices.is_ok_and(|devices| devices.iter().any(live)) {
-                Kind::PairedGreeting
-            } else {
-                Kind::OtherGreeting
-            })
-        })
-        .await
-        .map_err(unavailable)?
-        .ok_or(ErrorCode::NotFound)?;
+            _ if self.is_paired(&login) => Kind::PairedGreeting,
+            _ => Kind::OtherGreeting,
+        };
 
-        let place = self.place(kind, &login)?;
+        let place = self.place(kind, &login, connection)?;
         let body = tokio::select! {
             body = self.read(body) => body?,
             () = place.stop.notified() => return Err(ErrorCode::TooManyRequests),

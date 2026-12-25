@@ -152,7 +152,14 @@ impl Laptop {
             last_seen: None,
             revoked_at: None,
         };
-        self.store().add_device(&device).unwrap();
+        let mut store = self.store();
+        store.add_device(&device).unwrap();
+        // The server would notice it a moment later.
+        if let Some(running) = self.access.running.try_lock().unwrap().as_ref() {
+            let mut logins = running.server.paired_logins.lock().unwrap();
+            logins.insert(LOGIN_NAME.into());
+        }
+        drop(store);
         phone
     }
     fn submit(&self, text: &str) -> Task {
@@ -1057,7 +1064,7 @@ async fn strangers_can_not_lock_out_a_paired_phone() {
         held.push(open(stalled("/v1/hello", LOGIN_NAME, "")).await);
     }
     eventually("the greetings use up their share", || {
-        greeting() == OTHER_GREETINGS + PER_LOGIN
+        greeting() == OTHER_GREETINGS + PAIRED_PER_LOGIN
     })
     .await;
     returns().await;
@@ -1127,25 +1134,24 @@ async fn one_phone_has_few_connections() {
 #[tokio::test]
 async fn silent_connections_make_room_and_busy_ones_do_not() {
     let limits = Limits {
-        connections: 2,
-        per_phone: 2,
+        connections: ARRIVING + 3,
+        unverified: ARRIVING + 1,
         ..Limits::default()
     };
     let laptop = Laptop::with(limits).await;
     let phone = laptop.phone();
     let server = laptop.server();
-    let mut oldest = TcpStream::connect(("127.0.0.1", laptop.port))
-        .await
-        .unwrap();
-    eventually("it is let in", || server.open.lock().unwrap().len() == 1).await;
-    let _second = TcpStream::connect(("127.0.0.1", laptop.port))
-        .await
-        .unwrap();
-    eventually("it is let in", || server.open.lock().unwrap().len() == 2).await;
+    let open = || server.open.lock().unwrap().len();
+    let mut silent = Vec::new();
+    for n in 1..=ARRIVING + 1 {
+        let stream = TcpStream::connect(("127.0.0.1", laptop.port)).await;
+        silent.push(stream.unwrap());
+        eventually("it is let in", || open() == n).await;
+    }
     laptop.hello().await.read::<Hello>();
     // The oldest was closed for it.
     let mut end = Vec::new();
-    let read = oldest.read_to_end(&mut end);
+    let read = silent[0].read_to_end(&mut end);
     let read = tokio::time::timeout(Duration::from_secs(20), read).await;
     let _ = read.expect("the connection stayed open");
 
@@ -1153,9 +1159,11 @@ async fn silent_connections_make_room_and_busy_ones_do_not() {
     let mut first = laptop.watch(&phone, &task).await;
     let mut second = laptop.watch(&phone, &task).await;
     let _ = (first.first().await, second.first().await);
-    // Accepted by the system, then closed without an answer.
-    let hello = head("/v1/hello", "Content-Length: 0\r\n");
-    assert_eq!(raw(laptop.port, &hello).await, "");
+    // Streams have taken every place for signed requests. That is an answer
+    // and not a dropped connection, and greetings have places of their own.
+    let more = laptop.ask(&phone, "GET", "/v1/tasks").await;
+    assert_eq!(more.error(), ErrorCode::TooManyRequests);
+    laptop.hello().await.read::<Hello>();
     laptop.say.as_ref().unwrap().send("Hi").unwrap();
     assert!(first.next().await.is_some() && second.next().await.is_some());
 }
@@ -1803,5 +1811,184 @@ async fn nothing_private_leaves_through_any_endpoint() {
         for private in ["PRIVATE", "127.0.0.1", &host_key, &phone.public_key()] {
             assert!(!text.contains(private), "{private} in {text}");
         }
+    }
+}
+
+/// A burst from many logins while the store is busy, so that whatever needs
+/// the store waits. A phone that connects then did nothing wrong, and its
+/// greeting needs no store, so it is read and answered.
+#[tokio::test]
+async fn a_phone_is_answered_during_a_burst_while_the_store_is_busy() {
+    let laptop = Laptop::on().await;
+    let phone = laptop.phone();
+    let burst: Vec<_> = (0..40)
+        .flat_map(|n| {
+            let login = format!("stranger-{n}@example.com");
+            let call = Phone::new().call(&laptop, "GET", "/v1/tasks");
+            let (_, header) = call.headers.last().unwrap();
+            let signed = head("/v1/tasks", &format!("Authorization: {header}\r\n"));
+            let signed = String::from_utf8(signed).unwrap().replace("POST", "GET");
+            let greeting = format!("{{\"nonce\":\"{}\"}}", "ab".repeat(16));
+            let length = format!("Content-Length: {}\r\n", greeting.len());
+            let greeting = String::from_utf8(head("/v1/hello", &length)).unwrap() + &greeting;
+            [signed, greeting].map(|r| r.replace(LOGIN_NAME, &login).into_bytes())
+        })
+        .collect();
+    let list = phone.call(&laptop, "GET", "/v1/tasks");
+
+    let store = laptop.store();
+    let mut held = Vec::new();
+    for request in burst {
+        let mut stream = TcpStream::connect(("127.0.0.1", laptop.port))
+            .await
+            .unwrap();
+        let _ = stream.write_all(&request).await;
+        held.push(stream);
+    }
+    let greeting = tokio::time::timeout(Duration::from_secs(20), laptop.hello()).await;
+    greeting
+        .expect("the greeting waited for the store")
+        .read::<Hello>();
+    // A request does need the store. It is let in, waits and is answered.
+    let port = laptop.port;
+    let listed = tokio::spawn(async move { list.send(port).await });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    drop(store);
+    listed.await.unwrap().read::<RemoteTasks>();
+}
+
+/// Quick, complete requests that all wait while the store is busy.
+#[tokio::test]
+async fn a_flood_of_requests_leaves_room_for_paired_phones() {
+    let laptop = Laptop::on().await;
+    let phone = laptop.phone();
+    let server = laptop.server();
+    let request = |login: &str| {
+        let call = Phone::new().call(&laptop, "GET", "/v1/tasks");
+        let (_, header) = call.headers.last().unwrap();
+        let head = head("/v1/tasks", &format!("Authorization: {header}\r\n"));
+        let head = String::from_utf8(head).unwrap().replace("POST", "GET");
+        head.replace(LOGIN_NAME, login).into_bytes()
+    };
+    let one: Vec<_> = (0..20).map(|_| request("one@example.com")).collect();
+    let many: Vec<_> = (0..60)
+        .map(|n| request(&format!("stranger-{n}@example.com")))
+        .collect();
+    let good = phone.call(&laptop, "GET", "/v1/tasks");
+    let port = laptop.port;
+    let asking = || {
+        let open = server.open.lock().unwrap();
+        let asking = open.iter();
+        asking
+            .filter(|o| matches!(o.stage, Stage::Asking { .. }))
+            .count()
+    };
+
+    let store = laptop.store();
+    let mut held = Vec::new();
+    for (requests, most) in [(one, OTHERS_PER_LOGIN), (many, OTHERS_ASKING)] {
+        for request in requests {
+            let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            stream.write_all(&request).await.unwrap();
+            held.push(stream);
+        }
+        eventually("the flood takes all it can get", || asking() == most).await;
+    }
+    // A paired phone's greeting is answered while the store is still busy, and
+    // its request as soon as the store is free.
+    let hello = tokio::time::timeout(Duration::from_secs(20), laptop.hello());
+    hello.await.expect("the greeting waited").read::<Hello>();
+    let answered = tokio::spawn(async move { good.send(port).await });
+    eventually("the request is let in", || asking() == OTHERS_ASKING + 1).await;
+    drop(store);
+    answered.await.unwrap().read::<RemoteTasks>();
+    drop(held);
+    eventually("every place is free again", || {
+        server.open.lock().unwrap().is_empty()
+    })
+    .await;
+}
+#[tokio::test]
+async fn a_new_phones_login_counts_as_paired_until_it_is_removed() {
+    let laptop = Laptop::on().await;
+    let server = laptop.server();
+    assert!(!server.is_paired(LOGIN_NAME));
+    let (code, mut asked) = code(&laptop).await;
+    let phone = Phone::new();
+    let _: PairingAnswer = laptop
+        .send(pair(&code, &phone.pairing(&code, "Phone")))
+        .await
+        .read();
+    asked.recv().await.unwrap();
+    let answer = laptop.access.answer_pairing(&code.id, ALLOW);
+    answer.await.unwrap();
+    assert!(server.is_paired(LOGIN_NAME));
+    laptop.store().revoke_device(&phone.id, 5).unwrap();
+    eventually("the removal is noticed", || !server.is_paired(LOGIN_NAME)).await;
+}
+/// Two phones of one person each list tasks and watch one, with a greeting
+/// before every request, while strangers send all they can.
+#[tokio::test]
+async fn two_phones_keep_working_through_a_flood() {
+    let laptop = Laptop::on().await;
+    let phones = [laptop.phone(), laptop.phone()];
+    let task = laptop.submit("numbers").id;
+    let strangers: Vec<_> = (0..40)
+        .map(|n| {
+            let login = format!("stranger-{n}@example.com");
+            let call = Phone::new().call(&laptop, "GET", "/v1/tasks");
+            let (_, header) = call.headers.last().unwrap();
+            let whole = head("/v1/tasks", &format!("Authorization: {header}\r\n"));
+            let slow = head("/v1/hello", "Content-Length: 50\r\n");
+            [whole, slow, b"POST /v1/hello".to_vec()].map(|request| {
+                let request = String::from_utf8(request).unwrap();
+                request.replace(LOGIN_NAME, &login).into_bytes()
+            })
+        })
+        .collect();
+    let sent = std::cell::Cell::new(0);
+    let flood = async {
+        let mut held = std::collections::VecDeque::new();
+        for request in strangers.iter().flatten().cycle() {
+            let mut stream = TcpStream::connect(("127.0.0.1", laptop.port))
+                .await
+                .unwrap();
+            // Refused ones may be closed already.
+            let _ = stream.write_all(request).await;
+            held.push_back(stream);
+            if held.len() > 60 {
+                held.pop_front();
+            }
+            sent.set(sent.get() + 1);
+            tokio::task::yield_now().await;
+        }
+    };
+    let list = |phone| {
+        let laptop = &laptop;
+        async move {
+            for _ in 0..12 {
+                laptop.hello().await.read::<Hello>();
+                let tasks = laptop.ask(phone, "GET", "/v1/tasks").await;
+                tasks.read::<RemoteTasks>();
+            }
+        }
+    };
+    let watch = |phone| {
+        let (laptop, task) = (&laptop, &task);
+        async move {
+            for _ in 0..12 {
+                laptop.hello().await.read::<Hello>();
+                laptop.watch(phone, task).await.first().await;
+            }
+        }
+    };
+    let [one, two] = &phones;
+    let work = async {
+        eventually("the flood is on", || sent.get() > 100).await;
+        tokio::join!(list(one), watch(one), list(two), watch(two));
+    };
+    tokio::select! {
+        () = flood => unreachable!(),
+        () = work => {}
     }
 }
