@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { isNearBottom, sameMessage, stickThreshold } from "./MessageList";
+import {
+  endsWithoutWrite,
+  isNearBottom,
+  sameMessage,
+  stickThreshold,
+} from "./MessageList";
 import type { Message } from "./types";
 
 const message = (overrides: Partial<Message> = {}): Message => ({
@@ -60,5 +65,73 @@ describe("isNearBottom", () => {
       isNearBottom({ ...view, scrollTop: 1500 - stickThreshold - 1 }),
     ).toBe(false);
     expect(isNearBottom({ ...view, scrollTop: 0 })).toBe(false);
+  });
+});
+
+describe("endsWithoutWrite", () => {
+  const user = (id: string) => message({ id, role: "user" });
+  const write = (id: string, name?: string) =>
+    message({
+      id,
+      ...(name ? { name } : {}),
+      toolCalls: [{ id: `${id}-call`, name: "write_note", arguments: {} }],
+    });
+  const result = (id: string, written?: boolean) =>
+    message({
+      id: `${id}-result`,
+      role: "tool",
+      name: "write_note",
+      toolCallId: `${id}-call`,
+      ...(written === undefined ? {} : { written }),
+    });
+  const claim = (id: string) =>
+    message({ id, content: "The note was successfully created." });
+  const ends = (...messages: Message[]) => [...endsWithoutWrite(messages)];
+
+  it("marks the end of a task whose writes all failed, whatever it says", () => {
+    expect(
+      ends(user("u"), write("a"), result("a", false), claim("end")),
+    ).toEqual(["end"]);
+    // Also when a later message starts another task.
+    expect(
+      ends(user("u"), write("a"), result("a", false), claim("end"), user("v")),
+    ).toEqual(["end"]);
+  });
+  it("says nothing when a write succeeded or none was tried", () => {
+    expect(ends(user("u"), claim("end"))).toEqual([]);
+    expect(
+      ends(
+        user("u"),
+        write("a"),
+        result("a", false),
+        write("b"),
+        result("b", true),
+        claim("end"),
+      ),
+    ).toEqual([]);
+  });
+  it("says nothing the host does not know", () => {
+    // Still open, or cut off.
+    expect(ends(user("u"), write("a"))).toEqual([]);
+    // Answered by the user, or recorded by an older version.
+    expect(ends(user("u"), write("a"), result("a"))).toEqual([]);
+  });
+  it("keeps the user's own save apart from the model's attempt", () => {
+    expect(
+      ends(
+        user("u"),
+        write("a"),
+        result("a", false),
+        claim("end"),
+        write("save", "host"),
+        result("save", true),
+      ),
+    ).toEqual(["end"]);
+  });
+  it("does not end a task at the host's note to the model", () => {
+    const nudge = message({ id: "n", role: "user", name: "host" });
+    expect(
+      ends(user("u"), write("a"), result("a", false), nudge, claim("end")),
+    ).toEqual(["end"]);
   });
 });

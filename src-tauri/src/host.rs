@@ -254,10 +254,10 @@ impl Host {
                 if approval.state == "pending" {
                     approval.state = "expired".into();
                     approval.decided_at = Some(now());
-                    c.messages.push(Message::tool_result(
+                    c.messages.push(Message::write_result(
                         &approval_call(&approval),
                         "The task was stopped before this action was approved; nothing was written.".into(),
-                        true,
+                        false,
                     ));
                     expired.push(approval);
                 }
@@ -520,10 +520,10 @@ impl Host {
         approval.state = "denied".into();
         approval.decided_at = Some(now());
         transition(&mut task, Status::Cancelled)?;
-        c.messages.push(Message::tool_result(
+        c.messages.push(Message::write_result(
             &approval_call(&approval),
             "The user denied this action; nothing was written.".into(),
-            true,
+            false,
         ));
         self.store.lock().unwrap().save_with_approval(
             &mut task,
@@ -847,7 +847,11 @@ impl Host {
             return Ok(Flow::Done);
         }
         let reject = |this: &Self, task: &mut Task, c: &mut Conversation, message: String| {
-            c.messages.push(Message::tool_result(call, message, true));
+            c.messages.push(if call.name == "write_note" {
+                Message::write_result(call, message, false)
+            } else {
+                Message::tool_result(call, message, true)
+            });
             this.persist(task, c, None, "tool-rejected")
         };
         let action = match tools::parse(call) {
@@ -973,7 +977,8 @@ impl Host {
             Ok(prepared) => prepared,
             Err(message) => {
                 approval.state = "failed".into();
-                c.messages.push(Message::tool_result(&call, message, true));
+                c.messages
+                    .push(Message::write_result(&call, message, false));
                 self.checkpoint(task, c, None, "action-failed", None, Some(&approval))?;
                 return Ok(Flow::Continue);
             }
@@ -1020,7 +1025,8 @@ impl Host {
         let (text, is_error) = tools::render(&result);
         let outcome: &str = if is_error { "failed" } else { "applied" };
         approval.state = outcome.into();
-        c.messages.push(Message::tool_result(&call, text, is_error));
+        c.messages
+            .push(Message::write_result(&call, text, !is_error));
         self.record_action(task, c, outcome, &approval)?;
         Ok(Flow::Continue)
     }

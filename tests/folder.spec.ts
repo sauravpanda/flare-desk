@@ -377,6 +377,7 @@ class FakeHost {
       name: "write_note",
       toolCallId: "write",
       isError: failed,
+      written: !failed,
       content: !approve
         ? denied
         : failed
@@ -393,6 +394,7 @@ class FakeHost {
   }
 }
 
+const noWrite = "No file was written in this task.";
 const card = (page: Page) =>
   page.getByRole("region", { name: "Action needs your approval" });
 const composer = (page: Page) =>
@@ -811,6 +813,7 @@ test.describe("reviewing a proposed note", () => {
 
     await card(page).getByRole("button", { name: "Approve and write" }).click();
     await expect(page.getByText("Saved summary.md.")).toBeVisible();
+    await expect(page.getByText(noWrite)).toHaveCount(0);
     await expect(card(page)).toHaveCount(0);
     await expect(page.getByLabel("Task progress")).toContainText("completed");
     await expect(composer(page)).toBeEnabled();
@@ -841,6 +844,7 @@ test.describe("reviewing a proposed note", () => {
     await card(page).getByRole("button", { name: "Deny" }).click();
     await expect(card(page)).toHaveCount(0);
     await expect(page.getByLabel("write_note result")).toContainText(denied);
+    await expect(page.getByText(noWrite)).toBeVisible();
     await expect(page.getByLabel("Task progress")).toContainText("cancelled");
     await expect(composer(page)).toBeEnabled();
     expect(host.sent("desk_deny")).toEqual([{ approvalId: "approval-1" }]);
@@ -861,6 +865,7 @@ test.describe("reviewing a proposed note", () => {
     );
     await card(page).getByRole("button", { name: "Approve and write" }).click();
     await expect(page.getByLabel("write_note result")).toContainText(changed);
+    await expect(page.getByText(noWrite)).toBeVisible();
     await expect(page.getByText("The note was not saved.")).toBeVisible();
     await expect(card(page)).toHaveCount(0);
   });

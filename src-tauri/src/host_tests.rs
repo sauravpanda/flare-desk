@@ -896,6 +896,7 @@ async fn write_note_waits_for_approval_and_an_approval_applies_exactly_once() {
     let results = tool_messages(&host, &request.conversation.id);
     assert_eq!(results.len(), 2);
     assert!(!results[1].is_error && results[1].content == "Wrote summary.md (17 bytes).");
+    assert_eq!((results[0].written, results[1].written), (None, Some(true)));
     // A settled task takes no further decisions.
     assert!(host
         .approve(&approval.id)
@@ -952,6 +953,7 @@ async fn a_file_changed_after_approval_is_not_overwritten() {
     assert_eq!(host.snapshot().unwrap().approvals[0].state, "failed");
     let results = tool_messages(&host, &request.conversation.id);
     assert!(results[1].is_error && results[1].content.contains("changed after"));
+    assert_eq!(results[1].written, Some(false));
 }
 
 #[tokio::test]
@@ -1019,6 +1021,11 @@ async fn denied_stopped_and_revoked_actions_never_write() {
     assert_eq!(done.state, Status::Completed, "{:?}", done.error);
     let results = tool_messages(&host, &third.conversation.id);
     assert!(results[1].is_error && results[1].content.contains("revoked"));
+    assert_eq!(results[1].written, Some(false));
+    for stopped in [&first, &second] {
+        let results = tool_messages(&host, &stopped.conversation.id);
+        assert_eq!(results.last().unwrap().written, Some(false));
+    }
     assert!(!shared.file("note.md").exists());
     // A revoked grant cannot start new tool tasks.
     let mut fourth = with_tools(&grant);
@@ -1268,6 +1275,7 @@ async fn a_note_proposed_before_any_read_is_refused_and_the_task_goes_on() {
     let results = tool_messages(&host, &request.conversation.id);
     assert_eq!(results.len(), 2);
     assert!(results[0].is_error && results[0].content == NOTE_NEEDS_READ);
+    assert_eq!(results[0].written, Some(false));
     assert!(!results[1].is_error && results[1].name.as_deref() == Some("read_file"));
     assert_eq!((waiting.model_steps_used, waiting.tool_calls_used), (2, 3));
     assert!(!shared.file("summary.md").exists());
@@ -2241,6 +2249,8 @@ async fn a_note_the_user_says_was_not_saved_is_only_written_after_a_new_approval
     assert_eq!(k.host.snapshot().unwrap().approvals[0].state, "failed");
     let told = tool_messages(&k.host, &task.conversation_id).pop().unwrap();
     assert!(told.is_error && told.content.contains("was not saved"));
+    // The user's word, not something the host knows.
+    assert_eq!(told.written, None);
     // Settling started nothing.
     assert!(k.runtime.seen.lock().unwrap().is_empty());
     assert!(!k.shared.file("note.md").exists());

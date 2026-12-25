@@ -1,12 +1,14 @@
 import {
+  Fragment,
   memo,
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   type RefObject,
 } from "react";
-import { FilePen, Flame } from "lucide-react";
+import { FilePen, FileX, Flame } from "lucide-react";
 import Markdown, { type Components } from "react-markdown";
 import { HostNote, ToolCalls, ToolResult } from "./ToolActivity";
 import type { Message } from "./types";
@@ -47,6 +49,41 @@ function sameCalls(a: Message, b: Message) {
   const x = a.toolCalls ?? [];
   const y = b.toolCalls ?? [];
   return x.length === y.length && x.at(-1)?.id === y.at(-1)?.id;
+}
+
+/**
+ * The last message of each task that tried to write a file and, by the host's
+ * own record, wrote none. A reply can claim a note was saved; this never reads
+ * the reply. A write still open, unknown or answered by the user is left out.
+ */
+export function endsWithoutWrite(messages: Message[]): Set<string> {
+  const ends = new Set<string>();
+  let task: Message[] = [];
+  const close = () => {
+    const calls = task
+      .flatMap((m) => m.toolCalls ?? [])
+      .filter((call) => call.name === "write_note");
+    const results = task.filter(
+      (m) => m.role === "tool" && m.name === "write_note",
+    );
+    // Every write was answered, and each answer says nothing was written.
+    if (
+      calls.length &&
+      calls.length === results.length &&
+      results.every((m) => m.written === false)
+    )
+      ends.add(task[task.length - 1].id);
+    task = [];
+  };
+  for (const m of messages) {
+    // A task starts with the user's message, or with the host's own request
+    // to save an answer ("Save as note").
+    if (m.role === "user" ? m.name !== "host" : m.role !== "tool" && m.name)
+      close();
+    task.push(m);
+  }
+  close();
+  return ends;
 }
 
 const markdownComponents: Components = {
@@ -175,6 +212,7 @@ export const MessageList = memo(function MessageList({
     return () => observer.disconnect();
   }, [scroller, follow]);
   const last = messages.at(-1);
+  const withoutWrite = useMemo(() => endsWithoutWrite(messages), [messages]);
   // Before paint, so a new token and its scroll land in the same frame.
   useLayoutEffect(() => {
     // Opening a conversation or sending a message always shows the end.
@@ -187,12 +225,15 @@ export const MessageList = memo(function MessageList({
   return (
     <section className="messages" aria-label="Chat messages" aria-busy={busy}>
       {messages.map((m) => (
-        <MessageItem
-          key={m.id}
-          message={m}
-          busy={busy}
-          onSaveNote={onSaveNote}
-        />
+        <Fragment key={m.id}>
+          <MessageItem message={m} busy={busy} onSaveNote={onSaveNote} />
+          {withoutWrite.has(m.id) && !(busy && m === last) && (
+            <p className="no-write">
+              <FileX size={12} aria-hidden="true" />
+              <span>No file was written in this task.</span>
+            </p>
+          )}
+        </Fragment>
       ))}
     </section>
   );
