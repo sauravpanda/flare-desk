@@ -857,6 +857,9 @@ async fn an_abort_during_a_reply_keeps_the_chat_and_offers_a_retry_on_reopening(
     let snapshot = host.snapshot().unwrap();
     let task = &snapshot.tasks[0];
     assert_eq!(task.state, Status::Interrupted);
+    // What the interface goes by to say the app closed (src/host/closed.ts).
+    assert_eq!(task.cancellation, "unknown-after-restart");
+    assert_eq!(task.settings.runtime, RuntimeKind::Native);
     assert_eq!(
         task.error.as_deref(),
         Some("Host restarted. Retry explicitly to start a new attempt.")

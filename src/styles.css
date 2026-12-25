@@ -836,7 +836,8 @@ footer button {
   font-size: 10px;
   color: var(--warning-text);
 }
-.error-banner {
+.error-banner,
+.closed-note {
   display: flex;
   align-items: center;
   gap: 15px;
@@ -850,7 +851,9 @@ footer button {
   margin-bottom: 12px;
   line-height: 1.5;
 }
-.error-banner button {
+.error-banner button,
+.closed-note button {
+  flex: none;
   border: 0;
   background: transparent;
   text-decoration: underline;
@@ -1647,6 +1650,7 @@ details code {
   padding: 0 4px;
 }
 .phone-shell .error-banner button,
+.phone-shell .closed-note button,
 .phone-shell .task-status button {
   min-height: 44px;
   padding: 0 8px;

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi, afterEach } from "vitest";
 import {
   chat,
-  checkModelLoaded,
+  checkServer,
   consumeStream,
   getModels,
   normalizeEndpoint,
@@ -146,6 +146,13 @@ describe("a server that can't be used", () => {
   const answer = (body: string | null, init: ResponseInit) =>
     vi.stubGlobal("fetch", async () => new Response(body, init));
   const json = { headers: { "Content-Type": "application/json" } };
+  /** A server that lists a model whatever its health report says. */
+  const health = (body: string | null, init: ResponseInit) =>
+    vi.stubGlobal("fetch", async (url: string) =>
+      url.endsWith("/health")
+        ? new Response(body, init)
+        : new Response('{"data":[{"id":"flare-local"}]}', json),
+    );
   const ask = () => chat(defaults, [], new AbortController().signal, () => {});
 
   it.each([
@@ -168,8 +175,8 @@ describe("a server that can't be used", () => {
   it("is explained when it has no model", async () => {
     answer('{"data":[]}', json);
     await expect(getModels(defaults.endpoint)).rejects.toThrow("--model");
-    answer('{"status":"ok","model":null}', json);
-    await expect(checkModelLoaded(defaults.endpoint)).rejects.toThrow(
+    health('{"status":"ok","model":null}', json);
+    await expect(checkServer(defaults.endpoint)).rejects.toThrow(
       "no model loaded",
     );
   });
@@ -180,8 +187,8 @@ describe("a server that can't be used", () => {
       ["<html>", {}],
       [null, { status: 404 }],
     ] as const) {
-      answer(body, init);
-      await checkModelLoaded(defaults.endpoint);
+      health(body, init);
+      expect(await checkServer(defaults.endpoint)).toEqual(["flare-local"]);
     }
   });
   it("is explained when it can't be reached or is too slow", async () => {
