@@ -47,12 +47,13 @@ import { SaveNoteDialog } from "./SaveNote";
 import { defaults } from "./types";
 import type { Conversation, Message, Settings, PageContext } from "./types";
 import { isExtension } from "./browser-context";
+import Companion, { PlaceSwitch, type Place } from "./Companion";
 import ContextAttachment from "./ContextAttachment";
 import Onboarding from "./Onboarding";
 import ModelManager from "./ModelManager";
 import PairedPhones from "./PairedPhones";
 import PhoneDev from "./PhoneDev";
-import { pairedPhones } from "./host/companion";
+import { pairedLaptop, pairedPhones } from "./host/companion";
 import { phoneControl } from "./phone-control";
 import SharedFolders from "./SharedFolders";
 import YourData from "./YourData";
@@ -92,6 +93,8 @@ export default function App() {
   const runningTask = host.snapshot?.tasks.find(isActive);
   const busy = !!runningTask || !host.snapshot || !!host.error;
   const [activeId, setActiveId] = useState<string | null>(null);
+  // Whose work the main area shows. A laptop's never mixes with this phone's.
+  const [place, setPlace] = useState<Place>("phone");
   const [draft, setDraft] = useState("");
   const [query, setQuery] = useState("");
   // `unsent` is set only when a message could not be sent, so that no other
@@ -354,6 +357,7 @@ export default function App() {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "n") {
         event.preventDefault();
         if (!busy) {
+          setPlace("phone");
           setActiveId(null);
           setPickedGrant(null);
           setContext(null);
@@ -396,6 +400,7 @@ export default function App() {
 
   function newChat() {
     if (busy) return;
+    setPlace("phone");
     setActiveId(null);
     setPickedGrant(null);
     setContext(null);
@@ -528,6 +533,7 @@ export default function App() {
                 <button
                   disabled={busy}
                   onClick={() => {
+                    setPlace("phone");
                     setActiveId(c.id);
                     setPickedGrant(null);
                     setContext(null);
@@ -632,337 +638,349 @@ export default function App() {
             <span /> LOCAL FIRST
           </span>
         </header>
-        <div className="main-content" ref={scroller}>
-          {!messages.length ? (
-            <section className="welcome">
-              <div className="welcome-symbol">
-                <Flame size={37} strokeWidth={1.3} />
-                <span className="spark spark-one" />
-                <span className="spark spark-two" />
-              </div>
-              <div className="eyebrow">A CLEAR SPACE. A LITTLE SPARK.</div>
-              <h1>What’s on your mind?</h1>
-              {offerSetup ? (
-                <SetupChoices
-                  onModel={() => setOnboarding(true)}
-                  onServer={() => {
-                    closeOnboarding();
-                    setShowSettings(true);
-                  }}
-                  onSkip={closeOnboarding}
-                />
-              ) : (
-                <>
-                  <p>
-                    A thought to explore. A problem to untangle.
-                    <br />
-                    {isExtension
-                      ? "Your own AI, alongside the web."
-                      : isPhone
-                        ? "Your own AI, right here on your phone."
-                        : "Your own AI, right here on your desktop."}
-                  </p>
-                  <div className="suggestions">
-                    {suggestions.map(
-                      ({ icon: Icon, label, detail, prompt }) => (
-                        <button
-                          key={label}
-                          onClick={() => {
-                            setDraft(prompt);
-                            textarea.current?.focus();
-                          }}
-                        >
-                          <Icon size={20} />
-                          <ArrowUpRight
-                            className="suggestion-arrow"
-                            size={15}
-                          />
-                          <strong>{label}</strong>
-                          <span>{detail}</span>
-                        </button>
-                      ),
-                    )}
+        {pairedLaptop && <PlaceSwitch place={place} onChange={setPlace} />}
+        {place === "laptop" ? (
+          <Companion />
+        ) : (
+          <>
+            <div className="main-content" ref={scroller}>
+              {!messages.length ? (
+                <section className="welcome">
+                  <div className="welcome-symbol">
+                    <Flame size={37} strokeWidth={1.3} />
+                    <span className="spark spark-one" />
+                    <span className="spark spark-two" />
                   </div>
-                </>
-              )}
-            </section>
-          ) : (
-            <MessageList
-              conversationId={activeId}
-              messages={messages}
-              busy={busy || waiting}
-              scroller={scroller}
-              phones={host.snapshot?.phones}
-              onSaveNote={
-                grantId && !busy && !waiting && !activeTask?.needsReview
-                  ? openSaveNote
-                  : undefined
-              }
-            />
-          )}
-        </div>
-        <div className="composer-area">
-          {isExtension && (
-            <ContextAttachment
-              value={context}
-              onChange={setContext}
-              busy={busy}
-            />
-          )}
-          {pendingApproval && (
-            <ApprovalCard
-              approval={pendingApproval}
-              folder={grant?.label ?? "the shared folder"}
-              busy={busy}
-              onApprove={() => void decide("approve")}
-              onDeny={() => void decide("deny")}
-            />
-          )}
-          {reviewTask && reviewLater !== reviewTask.id && (
-            <ReviewCard
-              key={reviewTask.id}
-              task={reviewTask}
-              approval={host.snapshot?.approvals?.find(
-                (a) => a.taskId === reviewTask.id && a.state === "approved",
-              )}
-              folder={
-                host.snapshot?.grants?.find((g) => g.id === reviewTask.grantId)
-                  ?.label ?? "the shared folder"
-              }
-              sharedFolders={grants.map((g) => g.id).join()}
-              busy={busy}
-              onSettle={(outcome) => void settle(outcome)}
-              onLater={() => setReviewLater(reviewTask.id)}
-            />
-          )}
-          {(error || taskError || storageError) && (
-            <div role="alert" className="error-banner">
-              <span>{error || taskError || storageError}</span>
-              {error && (!problem.unsent || activeTask?.needsReview) ? (
-                <button onClick={() => setError("")}>Dismiss</button>
+                  <div className="eyebrow">A CLEAR SPACE. A LITTLE SPARK.</div>
+                  <h1>What’s on your mind?</h1>
+                  {offerSetup ? (
+                    <SetupChoices
+                      onModel={() => setOnboarding(true)}
+                      onServer={() => {
+                        closeOnboarding();
+                        setShowSettings(true);
+                      }}
+                      onSkip={closeOnboarding}
+                    />
+                  ) : (
+                    <>
+                      <p>
+                        A thought to explore. A problem to untangle.
+                        <br />
+                        {isExtension
+                          ? "Your own AI, alongside the web."
+                          : isPhone
+                            ? "Your own AI, right here on your phone."
+                            : "Your own AI, right here on your desktop."}
+                      </p>
+                      <div className="suggestions">
+                        {suggestions.map(
+                          ({ icon: Icon, label, detail, prompt }) => (
+                            <button
+                              key={label}
+                              onClick={() => {
+                                setDraft(prompt);
+                                textarea.current?.focus();
+                              }}
+                            >
+                              <Icon size={20} />
+                              <ArrowUpRight
+                                className="suggestion-arrow"
+                                size={15}
+                              />
+                              <strong>{label}</strong>
+                              <span>{detail}</span>
+                            </button>
+                          ),
+                        )}
+                      </div>
+                    </>
+                  )}
+                </section>
               ) : (
-                (error || taskError) &&
-                !activeTask?.needsReview &&
-                !activeTask?.direct && (
-                  <button
-                    onClick={() =>
-                      problem.unsent
-                        ? send(
-                            problem.unsent.retry,
-                            draft.trim() ? draft : problem.unsent.text,
-                          )
-                        : send(true)
-                    }
-                    disabled={busy}
-                  >
-                    Retry
-                  </button>
-                )
+                <MessageList
+                  conversationId={activeId}
+                  messages={messages}
+                  busy={busy || waiting}
+                  scroller={scroller}
+                  phones={host.snapshot?.phones}
+                  onSaveNote={
+                    grantId && !busy && !waiting && !activeTask?.needsReview
+                      ? openSaveNote
+                      : undefined
+                  }
+                />
               )}
             </div>
-          )}
-          {activeTask &&
-            closedTwice(host.snapshot!.tasks, activeTask, settings) && (
-              <div role="note" className="closed-note">
-                <span>
-                  Flare Desk closed during the last two replies from this model.
-                  If you didn’t close it yourself, the model may need more
-                  memory than this device has. You can still retry, or choose a
-                  smaller model{isPhone ? "" : " or a server"} in Settings.
-                </span>
-                <button onClick={() => setShowSettings(true)}>
-                  Open Settings
-                </button>
-              </div>
-            )}
-          {activeTask && (
-            <div className="task-status" aria-label="Task progress">
-              Task {activeTask.id.slice(0, 8)} · {activeTask.state} · Device{" "}
-              {activeTask.ownerDevice.slice(0, 8)} · Attempt{" "}
-              {activeTask.attempt}
-              {activeTask.cancellation ===
-                "client-disconnected-backend-unconfirmed" && (
-                <span>
-                  {" "}
-                  · Request closed; backend cancellation unconfirmed.
-                </span>
+            <div className="composer-area">
+              {isExtension && (
+                <ContextAttachment
+                  value={context}
+                  onChange={setContext}
+                  busy={busy}
+                />
               )}
-              {activeTask.needsReview && (
-                <span> · Action outcome unknown; review required.</span>
+              {pendingApproval && (
+                <ApprovalCard
+                  approval={pendingApproval}
+                  folder={grant?.label ?? "the shared folder"}
+                  busy={busy}
+                  onApprove={() => void decide("approve")}
+                  onDeny={() => void decide("deny")}
+                />
               )}
-              {reviewTask && reviewLater === reviewTask.id && (
-                <button onClick={() => setReviewLater(null)}>Review</button>
+              {reviewTask && reviewLater !== reviewTask.id && (
+                <ReviewCard
+                  key={reviewTask.id}
+                  task={reviewTask}
+                  approval={host.snapshot?.approvals?.find(
+                    (a) => a.taskId === reviewTask.id && a.state === "approved",
+                  )}
+                  folder={
+                    host.snapshot?.grants?.find(
+                      (g) => g.id === reviewTask.grantId,
+                    )?.label ?? "the shared folder"
+                  }
+                  sharedFolders={grants.map((g) => g.id).join()}
+                  busy={busy}
+                  onSettle={(outcome) => void settle(outcome)}
+                  onLater={() => setReviewLater(reviewTask.id)}
+                />
               )}
-              {activeTask.review && (
-                <span>
-                  {" "}
-                  · You said the note was{" "}
-                  {activeTask.review.outcome === "saved" ? "" : "not "}saved.
-                </span>
+              {(error || taskError || storageError) && (
+                <div role="alert" className="error-banner">
+                  <span>{error || taskError || storageError}</span>
+                  {error && (!problem.unsent || activeTask?.needsReview) ? (
+                    <button onClick={() => setError("")}>Dismiss</button>
+                  ) : (
+                    (error || taskError) &&
+                    !activeTask?.needsReview &&
+                    !activeTask?.direct && (
+                      <button
+                        onClick={() =>
+                          problem.unsent
+                            ? send(
+                                problem.unsent.retry,
+                                draft.trim() ? draft : problem.unsent.text,
+                              )
+                            : send(true)
+                        }
+                        disabled={busy}
+                      >
+                        Retry
+                      </button>
+                    )
+                  )}
+                </div>
               )}
-              {waiting && <span> · Waiting for your decision above.</span>}
-              {!!activeTask.toolCallsUsed && (
-                <span>
-                  {" "}
-                  · {activeTask.toolCallsUsed}/{activeTask.budget.toolCalls}{" "}
-                  tool calls
-                </span>
-              )}
-              {["interrupted", "cancelled"].includes(activeTask.state) &&
-                !taskError &&
-                !activeTask.needsReview &&
-                // "Save as note" is repeated from the answer, not by asking
-                // the question again.
-                !activeTask.direct && (
-                  <button disabled={busy} onClick={() => void send(true)}>
-                    Retry
-                  </button>
+              {activeTask &&
+                closedTwice(host.snapshot!.tasks, activeTask, settings) && (
+                  <div role="note" className="closed-note">
+                    <span>
+                      Flare Desk closed during the last two replies from this
+                      model. If you didn’t close it yourself, the model may need
+                      more memory than this device has. You can still retry, or
+                      choose a smaller model{isPhone ? "" : " or a server"} in
+                      Settings.
+                    </span>
+                    <button onClick={() => setShowSettings(true)}>
+                      Open Settings
+                    </button>
+                  </div>
                 )}
-            </div>
-          )}
-          <form
-            className="composer"
-            onSubmit={(e) => {
-              e.preventDefault();
-              void send();
-            }}
-          >
-            <textarea
-              ref={textarea}
-              aria-label="Message Flare"
-              placeholder={
-                waiting
-                  ? "Approve or deny the proposed note to continue…"
-                  : reviewTask
-                    ? "Say whether the note was saved to continue…"
-                    : grant
-                      ? `Ask about the files in ${grant.label}…`
-                      : "Let’s start with a thought…"
-              }
-              disabled={waiting || !!reviewTask}
-              value={draft}
-              onChange={(e) => setDraft(e.target.value)}
-              onKeyDown={(e) => {
-                if (
-                  e.key === "Enter" &&
-                  !e.shiftKey &&
-                  !e.nativeEvent.isComposing
-                ) {
+              {activeTask && (
+                <div className="task-status" aria-label="Task progress">
+                  Task {activeTask.id.slice(0, 8)} · {activeTask.state} · Device{" "}
+                  {activeTask.ownerDevice.slice(0, 8)} · Attempt{" "}
+                  {activeTask.attempt}
+                  {activeTask.cancellation ===
+                    "client-disconnected-backend-unconfirmed" && (
+                    <span>
+                      {" "}
+                      · Request closed; backend cancellation unconfirmed.
+                    </span>
+                  )}
+                  {activeTask.needsReview && (
+                    <span> · Action outcome unknown; review required.</span>
+                  )}
+                  {reviewTask && reviewLater === reviewTask.id && (
+                    <button onClick={() => setReviewLater(null)}>Review</button>
+                  )}
+                  {activeTask.review && (
+                    <span>
+                      {" "}
+                      · You said the note was{" "}
+                      {activeTask.review.outcome === "saved" ? "" : "not "}
+                      saved.
+                    </span>
+                  )}
+                  {waiting && <span> · Waiting for your decision above.</span>}
+                  {!!activeTask.toolCallsUsed && (
+                    <span>
+                      {" "}
+                      · {activeTask.toolCallsUsed}/{activeTask.budget.toolCalls}{" "}
+                      tool calls
+                    </span>
+                  )}
+                  {["interrupted", "cancelled"].includes(activeTask.state) &&
+                    !taskError &&
+                    !activeTask.needsReview &&
+                    // "Save as note" is repeated from the answer, not by asking
+                    // the question again.
+                    !activeTask.direct && (
+                      <button disabled={busy} onClick={() => void send(true)}>
+                        Retry
+                      </button>
+                    )}
+                </div>
+              )}
+              <form
+                className="composer"
+                onSubmit={(e) => {
                   e.preventDefault();
                   void send();
-                }
-              }}
-              rows={2}
-            />
-            <div className="composer-toolbar">
-              <button
-                type="button"
-                className="model-select"
-                onClick={() => setShowSettings(true)}
-                disabled={busy}
+                }}
               >
-                <Zap size={14} />
-                <span>{settings.model}</span>
-                <ChevronDown size={12} />
-              </button>
-              {desktopTools &&
-                (grant ? (
-                  <span className="folder-chip" title={grant.root}>
-                    <FolderOpen size={13} aria-hidden="true" />
-                    <span>{grant.label}</span>
-                    <button
-                      type="button"
-                      aria-label={`Stop sharing ${grant.label}`}
-                      disabled={busy || waiting}
-                      onClick={() => {
-                        // A revoked grant drops out of the snapshot. Until
-                        // then the folder is still shared, so keep showing it.
-                        void desk
-                          .revokeGrant(grant.id)
-                          .catch((e) => setError(String(e)));
-                      }}
-                    >
-                      <X size={12} />
-                    </button>
-                  </span>
-                ) : (
+                <textarea
+                  ref={textarea}
+                  aria-label="Message Flare"
+                  placeholder={
+                    waiting
+                      ? "Approve or deny the proposed note to continue…"
+                      : reviewTask
+                        ? "Say whether the note was saved to continue…"
+                        : grant
+                          ? `Ask about the files in ${grant.label}…`
+                          : "Let’s start with a thought…"
+                  }
+                  disabled={waiting || !!reviewTask}
+                  value={draft}
+                  onChange={(e) => setDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (
+                      e.key === "Enter" &&
+                      !e.shiftKey &&
+                      !e.nativeEvent.isComposing
+                    ) {
+                      e.preventDefault();
+                      void send();
+                    }
+                  }}
+                  rows={2}
+                />
+                <div className="composer-toolbar">
                   <button
                     type="button"
-                    className="folder-share"
-                    disabled={busy || waiting}
-                    onClick={() => void shareFolder()}
+                    className="model-select"
+                    onClick={() => setShowSettings(true)}
+                    disabled={busy}
                   >
-                    <FolderOpen size={13} aria-hidden="true" />
-                    <span>Share folder</span>
+                    <Zap size={14} />
+                    <span>{settings.model}</span>
+                    <ChevronDown size={12} />
                   </button>
-                ))}
-              <span className="composer-hint">
-                {runningTask
-                  ? activeTask?.toolCallsUsed
-                    ? "Working in your folder"
-                    : "Generating on your device"
-                  : toolsNote
-                    ? toolsNote
-                    : grant
-                      ? "Reads run in the folder; notes wait for approval"
-                      : "Shift + Enter for a new line"}
-              </span>
-              {runningTask ? (
-                <button
-                  type="button"
-                  className="send"
-                  aria-label="Stop response"
-                  onClick={() => {
-                    if (runningTask)
-                      void desk
-                        .cancel(runningTask.id)
-                        .catch((e) => setError(String(e)));
-                  }}
-                >
-                  <Square size={15} fill="currentColor" />
-                </button>
-              ) : (
-                <button
-                  type="submit"
-                  className="send"
-                  aria-label="Send message"
-                  disabled={busy || waiting || !!reviewTask || !draft.trim()}
-                >
-                  <ArrowUp size={19} />
-                </button>
-              )}
+                  {desktopTools &&
+                    (grant ? (
+                      <span className="folder-chip" title={grant.root}>
+                        <FolderOpen size={13} aria-hidden="true" />
+                        <span>{grant.label}</span>
+                        <button
+                          type="button"
+                          aria-label={`Stop sharing ${grant.label}`}
+                          disabled={busy || waiting}
+                          onClick={() => {
+                            // A revoked grant drops out of the snapshot. Until
+                            // then the folder is still shared, so keep showing it.
+                            void desk
+                              .revokeGrant(grant.id)
+                              .catch((e) => setError(String(e)));
+                          }}
+                        >
+                          <X size={12} />
+                        </button>
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        className="folder-share"
+                        disabled={busy || waiting}
+                        onClick={() => void shareFolder()}
+                      >
+                        <FolderOpen size={13} aria-hidden="true" />
+                        <span>Share folder</span>
+                      </button>
+                    ))}
+                  <span className="composer-hint">
+                    {runningTask
+                      ? activeTask?.toolCallsUsed
+                        ? "Working in your folder"
+                        : "Generating on your device"
+                      : toolsNote
+                        ? toolsNote
+                        : grant
+                          ? "Reads run in the folder; notes wait for approval"
+                          : "Shift + Enter for a new line"}
+                  </span>
+                  {runningTask ? (
+                    <button
+                      type="button"
+                      className="send"
+                      aria-label="Stop response"
+                      onClick={() => {
+                        if (runningTask)
+                          void desk
+                            .cancel(runningTask.id)
+                            .catch((e) => setError(String(e)));
+                      }}
+                    >
+                      <Square size={15} fill="currentColor" />
+                    </button>
+                  ) : (
+                    <button
+                      type="submit"
+                      className="send"
+                      aria-label="Send message"
+                      disabled={
+                        busy || waiting || !!reviewTask || !draft.trim()
+                      }
+                    >
+                      <ArrowUp size={19} />
+                    </button>
+                  )}
+                </div>
+              </form>
+              <footer>
+                <span>
+                  <span className={`status-dot ${status}`} />
+                  {onDevice
+                    ? status === "online"
+                      ? "Model runs on this device"
+                      : "No model chosen"
+                    : status === "online"
+                      ? "Local server connected"
+                      : status === "checking"
+                        ? "Connecting to Flare…"
+                        : status === "no-model"
+                          ? "Local server has no model loaded"
+                          : "Local server offline"}
+                  {(status === "offline" || status === "no-model") && (
+                    <button
+                      onClick={() =>
+                        onDevice && modelStore
+                          ? setOnboarding(true)
+                          : setShowSettings(true)
+                      }
+                    >
+                      {onDevice ? "Choose a model" : "Set up Flare"}{" "}
+                      <ArrowUpRight size={11} />
+                    </button>
+                  )}
+                </span>
+                <span>Made for your train of thought.</span>
+              </footer>
             </div>
-          </form>
-          <footer>
-            <span>
-              <span className={`status-dot ${status}`} />
-              {onDevice
-                ? status === "online"
-                  ? "Model runs on this device"
-                  : "No model chosen"
-                : status === "online"
-                  ? "Local server connected"
-                  : status === "checking"
-                    ? "Connecting to Flare…"
-                    : status === "no-model"
-                      ? "Local server has no model loaded"
-                      : "Local server offline"}
-              {(status === "offline" || status === "no-model") && (
-                <button
-                  onClick={() =>
-                    onDevice && modelStore
-                      ? setOnboarding(true)
-                      : setShowSettings(true)
-                  }
-                >
-                  {onDevice ? "Choose a model" : "Set up Flare"}{" "}
-                  <ArrowUpRight size={11} />
-                </button>
-              )}
-            </span>
-            <span>Made for your train of thought.</span>
-          </footer>
-        </div>
+          </>
+        )}
       </main>
       {onboarding && (
         <Onboarding
