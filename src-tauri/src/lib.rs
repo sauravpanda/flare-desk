@@ -1,15 +1,20 @@
 mod contract;
-// Records of paired phones and laptops. The gateway and the phone client that
-// use them come later.
+// Records of paired phones and laptops. The phone client that uses
+// some of them comes later, and release builds have no gateway yet.
 #[allow(dead_code)]
 mod devices;
 mod diagnostics;
 mod export;
+// Phone access isn't finished, so release builds don't contain its server. In a
+// debug build it also needs the developer switch below.
+#[cfg(all(desktop, any(test, debug_assertions)))]
+#[allow(dead_code)]
+mod gateway;
 mod host;
 #[cfg(test)]
 mod http_tests;
-// Keys for phone access. The gateway and the phone client that use them come
-// later.
+// Keys for phone access. The phone client that uses some of them comes
+// later, and release builds have no gateway yet.
 #[allow(dead_code)]
 mod keys;
 mod models;
@@ -17,8 +22,8 @@ mod models;
 // joins the model loop. Not called by the host yet.
 #[allow(dead_code)]
 mod phone_tools;
-// What a paired phone and its laptop exchange. The gateway and the phone client
-// that use it come later.
+// What a paired phone and its laptop exchange. The phone client that uses
+// some of it comes later, and release builds have no gateway yet.
 #[allow(dead_code)]
 mod remote;
 mod runtime;
@@ -444,6 +449,10 @@ pub fn run() {
                     }),
                 )
             })();
+            #[cfg(all(desktop, debug_assertions, not(test)))]
+            if let Ok(host) = &initialized {
+                phone_access(app, host.clone());
+            }
             app.manage(ManagedHost(initialized));
             #[cfg(target_os = "ios")]
             edge_to_edge(app);
@@ -484,6 +493,27 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("failed to run Flare Desk");
+}
+
+/// Listens for paired phones again if phone access was turned on, but only in a
+/// debug build started with this variable set to 1.
+#[cfg(all(desktop, debug_assertions, not(test)))]
+fn phone_access(app: &tauri::App, host: Arc<Host>) {
+    if std::env::var("FLARE_DESK_PHONE_ACCESS").as_deref() != Ok("1") {
+        return;
+    }
+    let Ok(data) = app.path().app_data_dir() else {
+        return;
+    };
+    let keys = keys::platform(&app.config().identifier, &data);
+    let access = gateway::PhoneAccess::new(host, keys, gateway::Options::default());
+    let access = Arc::new(access);
+    app.manage(access.clone());
+    tauri::async_runtime::spawn(async move {
+        if let Err(error) = access.resume().await {
+            eprintln!("Phone access is off: {error}");
+        }
+    });
 }
 
 /// Whether the host is carrying out a task, which closing the window (and so

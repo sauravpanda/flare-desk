@@ -115,14 +115,14 @@ impl Default for Gateway {
 
 /// The name is shown in a system dialog, so it is one short line, without the
 /// invisible characters that reorder or break the text around them.
-fn valid_name(name: &str) -> bool {
+pub(crate) fn valid_name(name: &str) -> bool {
     let unsafe_to_show = |c: char| {
         c.is_control()
             || matches!(c, '\u{61c}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
     };
     !name.trim().is_empty() && name.chars().count() <= 64 && !name.chars().any(unsafe_to_show)
 }
-fn valid_key(key: &str) -> bool {
+pub(crate) fn valid_key(key: &str) -> bool {
     unhex(key).is_some_and(|bytes| bytes.len() == 65 && bytes[0] == 4)
 }
 const INVALID: &str = "This phone's details are not valid.";
@@ -162,9 +162,9 @@ impl Store {
         self.changed();
         Ok(())
     }
-    /// Changes a paired phone's name, capabilities or keys. Who it is, when it
-    /// was paired and whether it is removed can't be changed here, and nothing
-    /// about a removed phone can.
+    /// Changes a paired phone's name, capabilities or keys. Who it is, its
+    /// Tailscale login, when it was paired or last seen and whether it is
+    /// removed can't be changed here, and nothing about a removed phone can.
     pub fn change_device(
         &mut self,
         id: &str,
@@ -174,7 +174,9 @@ impl Store {
         let mut after = before.clone();
         change(&mut after);
         after.id = before.id;
+        after.login = before.login;
         after.paired_at = before.paired_at;
+        after.last_seen = before.last_seen;
         after.revoked_at = None;
         validate(&after)?;
         let others: Vec<_> = self.devices()?.into_iter().filter(|d| d.id != id).collect();

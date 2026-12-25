@@ -256,6 +256,7 @@ fn a_phone_is_added_changed_and_removed() {
     let database = Database::new();
     let mut store = database.open();
     store.add_device(&device(1)).unwrap();
+    store.touch_device("device-1", 300).unwrap();
     let changed = store
         .change_device("device-1", |d| {
             d.name = "Work phone".into();
@@ -263,12 +264,16 @@ fn a_phone_is_added_changed_and_removed() {
             d.approval_key = Some(key(11));
             // None of these can be changed this way.
             d.id = "device-7".into();
+            d.login = "sam@example.com".into();
             d.paired_at = 0;
+            d.last_seen = Some(1);
             d.revoked_at = Some(1);
         })
         .unwrap();
     assert_eq!(changed.id, "device-1");
+    assert_eq!(changed.login, "alex@example.com");
     assert_eq!(changed.paired_at, 100);
+    assert_eq!(changed.last_seen, Some(300));
     assert_eq!(changed.revoked_at, None);
     assert!(changed.may(Capability::Approve) && !changed.may(Capability::Folders));
 

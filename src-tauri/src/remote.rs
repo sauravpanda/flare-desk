@@ -238,6 +238,94 @@ impl RemoteTask {
     }
 }
 
+// ------------------------------------------------------- Lists and updates
+
+/// A page of the phone's list, newest first.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RemoteTasks {
+    pub tasks: Vec<RemoteSummary>,
+    /// There are older ones: ask again with the last one's ID.
+    pub more: bool,
+    /// The laptop is working, so it would refuse a new task.
+    pub busy: bool,
+}
+/// One event of a task's stream. The first is always a whole task, and they
+/// arrive in order, so applying each to the last gives what the laptop has.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum RemoteUpdate {
+    /// Replaces everything shown.
+    Task(RemoteTask),
+    /// Adds text to one message.
+    Text {
+        sequence: u64,
+        message: String,
+        /// How many bytes of UTF-8 the message must already have.
+        offset: usize,
+        text: String,
+    },
+    #[serde(other)]
+    Unknown,
+}
+impl RemoteTask {
+    /// What to send a phone that shows `self` once the task is `next`. Nothing
+    /// when only the sequence moved.
+    pub fn update_to(&self, next: &Self) -> Option<RemoteUpdate> {
+        let whole = || Some(RemoteUpdate::Task(next.clone()));
+        let mut summary = self.summary.clone();
+        summary.sequence = next.summary.sequence;
+        if summary != next.summary
+            || self.approvals != next.approvals
+            || self.messages.len() != next.messages.len()
+        {
+            return whole();
+        }
+        let both = self.messages.iter().zip(&next.messages);
+        let mut changed = both.filter(|(old, new)| old != new);
+        let (old, new) = changed.next()?;
+        let grown = RemoteMessage {
+            text: new.text.clone(),
+            ..old.clone()
+        };
+        match new.text.strip_prefix(old.text.as_str()) {
+            Some(added) if grown == *new && changed.next().is_none() => Some(RemoteUpdate::Text {
+                sequence: next.summary.sequence,
+                message: new.id.clone(),
+                offset: old.text.len(),
+                text: added.into(),
+            }),
+            _ => whole(),
+        }
+    }
+    /// Applies an update on the phone. False means that this view and the
+    /// laptop's no longer match, so the phone has to open the stream again.
+    pub fn apply(&mut self, update: RemoteUpdate) -> bool {
+        match update {
+            RemoteUpdate::Task(task) => {
+                if task.summary.id != self.summary.id {
+                    return false;
+                }
+                *self = task;
+            }
+            RemoteUpdate::Text {
+                sequence,
+                message,
+                offset,
+                text,
+            } => {
+                let shown = self.messages.iter_mut().find(|m| m.id == message);
+                let Some(shown) = shown.filter(|m| m.text.len() == offset) else {
+                    return false;
+                };
+                shown.text.push_str(&text);
+                self.summary.sequence = sequence;
+            }
+            RemoteUpdate::Unknown => {}
+        }
+        true
+    }
+}
+
 // -------------------------------------------------------------- Projection
 
 /// What the projection needs besides the task itself.
@@ -249,11 +337,11 @@ pub struct ViewContext<'a> {
     /// The phone was given the right to approve.
     pub may_approve: bool,
 }
-pub fn summary(task: &Task, conversation: &Conversation, context: ViewContext) -> RemoteSummary {
+pub fn summary(task: &Task, title: &str, context: ViewContext) -> RemoteSummary {
     RemoteSummary {
         id: task.id.clone(),
         conversation_id: task.conversation_id.clone(),
-        title: conversation.title.clone(),
+        title: title.into(),
         state: task.state.into(),
         sequence: task.sequence,
         error: task
@@ -274,7 +362,7 @@ pub fn view(
     context: ViewContext,
 ) -> RemoteTask {
     RemoteTask {
-        summary: summary(task, conversation, context),
+        summary: summary(task, &conversation.title, context),
         messages: conversation.messages.iter().map(message).collect(),
         approvals: approvals
             .iter()
@@ -460,6 +548,8 @@ pub enum ErrorCode {
     ConversationChanged,
     OperationMismatch,
     AlreadyDecided,
+    /// Another phone used this pairing code first.
+    PairingUsed,
     VersionUnsupported,
     Unavailable,
     #[serde(other)]
@@ -483,6 +573,9 @@ pub struct RemoteError {
 
 const REQUEST: &str = "flare-desk-request-v1";
 const HELLO: &str = "flare-desk-hello-v1";
+const PAIRING: &str = "flare-desk-pairing-v1";
+const PAIRING_ANSWER: &str = "flare-desk-pairing-answer-v1";
+const PAIRING_DIGITS: &str = "flare-desk-pairing-digits-v1";
 const SCHEME: &str = "FlareDesk ";
 /// Longest single field of a signed text, which bounds a request's path.
 const MAX_FIELD: usize = 2048;
@@ -677,11 +770,169 @@ impl Hello {
         )
     }
 }
+
+// ----------------------------------------------------------------- Pairing
+
+/// What the laptop's QR code holds. It has no `Debug`, because of the secret.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PairingCode {
+    pub version: u32,
+    pub address: String,
+    pub host_id: String,
+    /// The laptop's key, which the phone pins.
+    pub public_key: String,
+    /// The pairing's own ID, and 32 random bytes that prove the phone saw this.
+    pub id: String,
+    pub secret: String,
+}
+/// The phone's answer to the code. It holds a proof made with the secret, not
+/// the secret itself.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PairingRequest {
+    /// The ID the phone chose for itself, so that it can still ask how the
+    /// pairing went if the reply is lost.
+    pub device: String,
+    pub public_key: String,
+    pub name: String,
+    pub nonce: String,
+    pub proof: String,
+}
+impl PairingRequest {
+    pub fn new(
+        code: &PairingCode,
+        device: &str,
+        public_key: &[u8],
+        name: &str,
+        nonce: [u8; 16],
+    ) -> Result<Self, AuthError> {
+        let mut request = Self {
+            device: device.into(),
+            public_key: hex(public_key),
+            name: name.into(),
+            nonce: hex(&nonce),
+            proof: String::new(),
+        };
+        let secret = unhex(&code.secret).ok_or(AuthError::Malformed)?;
+        let text = request.text(&code.host_id, &code.id)?;
+        request.proof = hex(ring::hmac::sign(&Self::key(&secret), text.as_bytes()).as_ref());
+        Ok(request)
+    }
+    /// Checks that the sender had the secret and nothing was changed on the way.
+    pub fn verify(&self, secret: &[u8], host: &str, pairing: &str) -> Result<(), AuthError> {
+        let proof = unhex(&self.proof).ok_or(AuthError::Malformed)?;
+        let text = self.text(host, pairing)?;
+        ring::hmac::verify(&Self::key(secret), text.as_bytes(), &proof)
+            .map_err(|_| AuthError::BadSignature)
+    }
+    fn key(secret: &[u8]) -> ring::hmac::Key {
+        ring::hmac::Key::new(ring::hmac::HMAC_SHA256, secret)
+    }
+    fn text(&self, host: &str, pairing: &str) -> Result<String, AuthError> {
+        if !is_id(&self.device) || unhex(&self.nonce).is_none_or(|bytes| bytes.len() != 16) {
+            return Err(AuthError::Malformed);
+        }
+        // A name can hold spaces and any script, so it is signed as hex.
+        let name = hex(self.name.as_bytes());
+        let fields = [
+            host,
+            pairing,
+            &self.device,
+            &self.public_key,
+            &name,
+            &self.nonce,
+        ];
+        signed_text(PAIRING, &fields)
+    }
+}
+/// The laptop's reply. It is signed over the key the laptop received: whoever
+/// passes messages between the two could otherwise pair a key of their own and
+/// search for a nonce that makes both devices show the same digits.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PairingAnswer {
+    pub nonce: String,
+    pub signature: String,
+}
+impl PairingAnswer {
+    pub fn sign<E: From<AuthError>>(
+        request: &PairingRequest,
+        host: &str,
+        pairing: &str,
+        nonce: [u8; 16],
+        sign: impl FnOnce(&[u8]) -> Result<Vec<u8>, E>,
+    ) -> Result<Self, E> {
+        let mut answer = Self {
+            nonce: hex(&nonce),
+            signature: String::new(),
+        };
+        let text = answer.text(PAIRING_ANSWER, request, host, pairing)?;
+        answer.signature = hex(&sign(text.as_bytes())?);
+        Ok(answer)
+    }
+    /// Checks the laptop's reply to `request` against its pinned key.
+    pub fn verify(
+        &self,
+        request: &PairingRequest,
+        host: &str,
+        pairing: &str,
+        public_key: &[u8],
+    ) -> Result<(), AuthError> {
+        let signature = unhex(&self.signature).ok_or(AuthError::Malformed)?;
+        let text = self.text(PAIRING_ANSWER, request, host, pairing)?;
+        verify(&text, &signature, public_key)
+    }
+    /// The six digits both devices show. `host_key` is the laptop's, in hex.
+    pub fn digits(
+        &self,
+        request: &PairingRequest,
+        host: &str,
+        pairing: &str,
+        host_key: &str,
+    ) -> Result<String, AuthError> {
+        let text = self.text(PAIRING_DIGITS, request, host, pairing)?;
+        let hash = Sha256::digest(format!("{text}\n{host_key}"));
+        let number = hash[..8].iter().fold(0, |n, b| n << 8 | u64::from(*b));
+        Ok(format!("{:06}", number % 1_000_000))
+    }
+    fn text(
+        &self,
+        purpose: &str,
+        request: &PairingRequest,
+        host: &str,
+        pairing: &str,
+    ) -> Result<String, AuthError> {
+        let fields = [
+            host,
+            pairing,
+            &request.device,
+            &request.public_key,
+            &request.nonce,
+            &self.nonce,
+        ];
+        signed_text(purpose, &fields)
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PairingState {
+    /// The user hasn't answered on the laptop yet.
+    Waiting,
+    Allowed,
+    Refused,
+    Expired,
+    #[serde(other)]
+    Unknown,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairingStatus {
+    pub state: PairingState,
+}
 /// Letters, digits and dashes, as in the UUIDs both apps make.
-fn is_id(id: &str) -> bool {
+pub(crate) fn is_id(id: &str) -> bool {
     (1..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 /// Lowercase only, so bytes have one spelling.

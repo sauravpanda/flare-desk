@@ -67,10 +67,13 @@ impl Host {
         }))
     }
     pub fn snapshot(&self) -> Result<Snapshot, String> {
-        if let Some(error) = self.fault.lock().unwrap().as_ref() {
-            return Err(error.clone());
-        }
+        self.healthy()?;
         self.store.lock().unwrap().snapshot()
+    }
+    /// Fails once storage has failed: what it holds may then be behind what
+    /// really happened.
+    pub fn healthy(&self) -> Result<(), String> {
+        self.fault.lock().unwrap().clone().map_or(Ok(()), Err)
     }
     /// Capabilities of the runtime the saved settings select.
     pub fn capabilities(&self) -> Result<Capabilities, String> {

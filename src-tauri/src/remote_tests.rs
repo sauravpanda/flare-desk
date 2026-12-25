@@ -748,7 +748,7 @@ fn errors_with_a_location_or_the_servers_words_stay_on_the_laptop() {
     let shown = |error: &str| {
         let mut task = task();
         task.error = Some(error.into());
-        summary(&task, &conversation(), allowed(&grant()))
+        summary(&task, &conversation().title, allowed(&grant()))
             .error
             .unwrap()
     };
@@ -968,4 +968,62 @@ fn the_two_apps_pick_the_newest_protocol_both_speak() {
     assert_eq!(range(1, 1).shared(range(2, 3)), Err(UpdateNeeded::Ours));
     assert_eq!(range(2, 3).shared(range(1, 1)), Err(UpdateNeeded::Theirs));
     assert_eq!(range(1, 3).shared(range(3, 2)), Err(UpdateNeeded::Theirs));
+}
+
+// ------------------------------------------------------------------ Updates
+
+#[test]
+fn applying_each_update_gives_what_the_laptop_has() {
+    let first = seen(&task(), &approval());
+    let mut grown = first.clone();
+    grown.summary.sequence += 1;
+    grown.messages[1].text.push_str(" Één moment…");
+    let mut rewritten = grown.clone();
+    rewritten.messages[1].text = "Sorry.".into();
+    let mut two = rewritten.clone();
+    two.messages[0].text.push('?');
+    two.messages[1].text.push('!');
+    let mut flagged = two.clone();
+    flagged.messages[1].text.push_str(" More");
+    flagged.messages[1].interrupted = true;
+    let mut decided = flagged.clone();
+    decided.approvals[0].laptop_only = Some(LaptopOnly::FolderNotShared);
+    let mut longer = decided.clone();
+    longer.messages.push(longer.messages[1].clone());
+    longer.messages[2].id = "another".into();
+
+    let mut shown = first.clone();
+    let steps = [grown, rewritten, two, flagged, decided, longer];
+    for (n, next) in steps.iter().enumerate() {
+        let update = shown.update_to(next).unwrap();
+        // Only text that was added to one message is sent on its own.
+        assert_eq!(matches!(update, RemoteUpdate::Text { .. }), n == 0, "{n}");
+        let sent = serde_json::to_string(&update).unwrap();
+        assert!(shown.apply(serde_json::from_str(&sent).unwrap()));
+        assert_eq!(&shown, next, "{n}");
+    }
+    let mut later = shown.clone();
+    later.summary.sequence += 1;
+    assert_eq!(shown.update_to(&later), None);
+}
+#[test]
+fn an_update_that_does_not_fit_is_noticed() {
+    let mut shown = seen(&task(), &approval());
+    let before = shown.clone();
+    let text = |message: &str, offset| RemoteUpdate::Text {
+        sequence: 8,
+        message: message.into(),
+        offset,
+        text: "x".into(),
+    };
+    let first = shown.messages[0].id.clone();
+    assert!(!shown.apply(text(&first, 1)));
+    assert!(!shown.apply(text("unknown", 0)));
+    let mut other = before.clone();
+    other.summary.id = "task-2".into();
+    assert!(!shown.apply(RemoteUpdate::Task(other)));
+    // A kind of update that a newer laptop might send.
+    let newer = serde_json::from_str(r#"{"kind":"applause","count":3}"#).unwrap();
+    assert!(shown.apply(newer));
+    assert_eq!(shown, before);
 }
