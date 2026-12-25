@@ -32,3 +32,42 @@ jobs:
       - run: cargo fmt --check --manifest-path src-tauri/Cargo.toml
       - run: cargo test --locked --manifest-path src-tauri/Cargo.toml
       - run: cargo check --locked --manifest-path src-tauri/Cargo.toml
+      # The plugin is a crate of its own, so the app's tests do not run its
+      # tests. It has no lockfile: use the app's, and stay offline so nothing
+      # newer than it is picked up.
+      - run: cp src-tauri/Cargo.lock plugins/tauri-plugin-phone/Cargo.lock
+      - run: cargo fmt --check --manifest-path plugins/tauri-plugin-phone/Cargo.toml
+      - run: cargo test --offline --manifest-path plugins/tauri-plugin-phone/Cargo.toml --target-dir src-tauri/target
+  # Compiles the Kotlin and the Android-only Rust, which no other job sees.
+  # Slow, so a branch with a pull request builds once and not for its push too.
+  android:
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      NDK_VERSION: 27.2.12479018
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+          cache: gradle
+      - uses: dtolnay/rust-toolchain@1.92.0
+        with:
+          targets: aarch64-linux-android
+      - name: Install the Android SDK packages
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install \
+            "platforms;android-36" "platforms;android-37.0" \
+            "build-tools;36.0.0" "build-tools;37.0.0" "ndk;$NDK_VERSION" > /dev/null
+          echo "NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+      - run: npm ci
+      - run: npm run tauri android build -- --debug --target aarch64 --apk
+      # Needs the Gradle settings the build above generates.
+      - run: ./gradlew :tauri-plugin-phone:testDebugUnitTest
+        working-directory: src-tauri/gen/android
