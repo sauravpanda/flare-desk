@@ -20,7 +20,7 @@ Keep a copy of the [results table](#results) open and fill it in as you go. For 
 
 ### A1. Record what is there
 
-1. Note the date, the commit (`git rev-parse HEAD`), and the versions of macOS, iOS, Xcode and Tailscale on both devices.
+1. Use an up-to-date `main` that includes [#87](https://github.com/sauravpanda/flare-desk/pull/87), sending from the phone. Note the date, the commit (`git rev-parse HEAD`), and the versions of macOS, iOS, Xcode and Tailscale on both devices.
 2. Run these and keep the output, privately. Part H compares with it.
 
    ```sh
@@ -169,10 +169,12 @@ Give the laptop a task that takes a while, such as "Write a long story about a l
 
 1. **Watch.** Open the task on the phone. **Expect** the text to grow as on the laptop.
 2. **Stop.** Press **Stop on studio**. **Expect** "Stopped" on both. This also shows that a request without a body gets through Serve.
-3. **Control Center.** During a task, open and close it. **Expect** that nothing is lost.
-4. **Close the app.** Swipe it away in the app switcher and open it again. **Expect** "Connecting to studio…", then "Connected to studio", and no pairing form. This is the proof that the key was stored in the Secure Enclave.
-5. **VoiceOver, if you use it or can turn it on.** Open a task and stop it, by ear alone. **Write down** anything it doesn't say.
-6. **Large text.** **⚠ Changes something:** set the iPhone's text size to the largest. **Expect** that everything can still be read and reached. Set it back.
+3. **Send from the phone.** In the box "Ask studio…", write a short question and press the arrow. **Expect** the new task to open on the phone and its answer to appear on both. Then ask something about it in "Reply on studio…". **Expect** an answer that fits the conversation, and that the keyboard never covers the box or the arrow.
+4. **Send while the laptop is busy.** Start a long task on the laptop, then send a message from the phone's task list. **Expect** "studio is working on another task", and your text still in the box. When the task is done, send it again. **Expect** one task.
+5. **Control Center.** During a task, open and close it. **Expect** that nothing is lost.
+6. **Close the app.** Swipe it away in the app switcher and open it again. **Expect** "Connecting to studio…", then "Connected to studio", and no pairing form. This is the proof that the key was stored in the Secure Enclave.
+7. **VoiceOver, if you use it or can turn it on.** **⚠ Changes something:** turn it on, and off afterwards. Send a message, open its task and stop it, by ear alone. **Write down** anything it doesn't say.
+8. **Large text.** **⚠ Changes something:** set the iPhone's text size to the largest. **Expect** that everything can still be read and reached. Set it back.
 
 ## E. Break the connection
 
@@ -183,7 +185,11 @@ Keep a task running on the laptop, and open on the phone.
 3. **Tailscale off on the phone.** **⚠ Changes something:** turn it off and look, then go back to **Tasks on studio** and look again. Turn it on and press **Try again**. **Expect** "Connection lost" in the running task, "Can’t reach studio. Check that it is awake, Flare Desk is open, and Tailscale is on for both." in the list, then "Connected to studio".
 4. **Laptop asleep.** Close the lid or choose **Sleep** for five minutes, then wake it. **Expect** the phone to connect again without pairing. **Write down** how long it took and whether you had to press **Try again**.
 
-After each, check on the laptop that the task went on or finished there. Losing the phone must not stop it.
+After each of these, check on the laptop that the task went on or finished there. Losing the phone must not stop it.
+
+5. **Airplane mode right after sending.** **⚠ Changes something:** wait until the laptop is idle. Send a message from the phone and turn on airplane mode at once, then turn it off after a few seconds.
+   **Expect** "Checking whether studio got your message…", for up to 75 seconds. Then either the task opens, or the phone says "studio didn’t get your message. Send it again?".
+   **Write down** which one, and count the tasks with this message on the laptop: **never two**, also after sending it again. If the message got through before the connection was lost, try once or twice more. Turn airplane mode off, and check that Wi-Fi and Tailscale are on.
 
 ## F. End a pairing
 
@@ -235,7 +241,7 @@ In this order. Leave out what you want to keep.
 | A4         | Developer Mode                   | **Settings → Privacy & Security → Developer Mode** on the phone                                                                                                                     |
 | A4         | The registered phone             | Your Apple developer account keeps it on its device list, where paid teams can disable it                                                                                           |
 | A3         | The Rust version                 | `rustup override unset` in this folder, and `rustup target remove aarch64-apple-ios --toolchain 1.100.1` if you don't need it                                                       |
-| B, D–F     | Text size, Wi-Fi, Tailscale      | On the phone: your text size, and Wi-Fi and Tailscale on                                                                                                                            |
+| B, D–F     | Text size, Wi-Fi, Tailscale      | On the phone: your text size, VoiceOver and airplane mode off, Wi-Fi and Tailscale on                                                                                               |
 | A2         | HTTPS for the tailnet            | **Disable HTTPS** on the [DNS page](https://console.tailscale.com/admin/dns). It breaks HTTPS links to every machine on the tailnet, so skip it if you used it before               |
 | A2         | The laptop's name                | Can be changed on the [Machines page](https://console.tailscale.com/admin/machines). With HTTPS on, going back to a personal name can publish that name                             |
 | A2         | The name in the public log       | **Can't be undone**                                                                                                                                                                 |
@@ -266,14 +272,18 @@ Copy this, fill it in, and check it for names, addresses and logins before it go
 | C3 Same digits, paired              |                                       |
 | D1 Text grows live                  |                                       |
 | D2 Stop                             |                                       |
-| D3 Control Center                   |                                       |
-| D4 Still paired after closing       |                                       |
-| D5 VoiceOver                        |                                       |
-| D6 Largest text                     |                                       |
+| D3 Sent, answered, replied          |                                       |
+| D3 Keyboard and message box         |                                       |
+| D4 Refused while busy, sent later   |                                       |
+| D5 Control Center                   |                                       |
+| D6 Still paired after closing       |                                       |
+| D7 VoiceOver                        |                                       |
+| D8 Largest text                     |                                       |
 | E1 Locked for five minutes          |                                       |
 | E2 Wi-Fi and cellular, seconds      |                                       |
 | E3 Tailscale off and on             |                                       |
 | E4 Laptop asleep, seconds           |                                       |
+| E5 Airplane mode, never two tasks   |                                       |
 | E Tasks went on without the phone   |                                       |
 | F1 Forgotten while offline          |                                       |
 | F2 Removed while offline            |                                       |
@@ -286,7 +296,6 @@ Copy this, fill it in, and check it for names, addresses and logins before it go
 
 These need code that isn't finished, or a second iPhone. They stay open on the [task list](device-pairing.md#tasks).
 
-- **Sending a message** (the phone's part of task 8): send one, and send one just before airplane mode. It must never start two tasks. Also the keyboard over the message box.
 - **Renewing the key** (the phone's part of task 9), and again with the answer lost.
 - **F2 once more,** when the phone checks the laptop's signature before it deletes anything.
 - **Leftover keys** (the phone's part of task 9): whether iOS keeps the key when the app is deleted, and that the next start removes it.
