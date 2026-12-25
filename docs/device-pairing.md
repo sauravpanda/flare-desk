@@ -622,7 +622,7 @@ Each is one PR. Tasks 1 to 7 are the thin slice: pair, list tasks, watch one, ca
 
 - [ ] Checked on a real iPhone:
   - A key is made, is still there after the app was closed, and signs a request that the laptop accepts.
-  - While the phone is locked, its use is refused, not reported as missing.
+  - While the phone is locked, its use is refused, not reported as missing. `lock_test.rs`, which only debug builds for iOS have, tries that and shows the result.
   - `list` names the key, and deleting it works.
   - After a restore to another phone it is gone. What happens to it when the app is deleted is written down here.
 - [x] A lost reply during rotation leaves the phone working.

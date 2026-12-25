@@ -102,7 +102,7 @@ class Phone {
       if (this.refuse[command]) throw this.refuse[command];
       return this.status;
     }
-    if (!/^(companion_|plugin:barcode)/.test(command)) return;
+    if (!/^(companion_|lock_test_|plugin:barcode)/.test(command)) return;
     this.calls.push({ command, args });
     if (this.refuse[command]) throw this.refuse[command];
     if (command === "companion_watch") {
@@ -616,6 +616,8 @@ test("losing the laptop closes the open task, and forgetting it says what is lef
   });
   await expect(page.getByText(/still lists this phone/)).toBeVisible();
   await expect(button(page, "Pair with this code")).toBeVisible();
+  // Only a debug app on an iPhone answers that call.
+  await expect(page.getByRole("button", { name: /^Debug/ })).toHaveCount(0);
 });
 
 test("the phone's key is renewed, and a lost answer asks nothing of the user", async ({
@@ -647,6 +649,42 @@ test("the phone's key is renewed, and a lost answer asks nothing of the user", a
   expect(phone.commands("companion_renew")).toHaveLength(3);
   await phone.change((s) => (s.laptop.connection = "unreachable"));
   await expect(renew).toBeDisabled();
+});
+
+test("a debug app shows what became of the key while the phone was locked", async ({
+  page,
+}) => {
+  const phone = new Phone(page);
+  phone.answers.lock_test_report = {
+    verdict: "ready",
+    whileLocked: 0,
+    error: null,
+  };
+  await phone.openLaptop();
+  const report = (
+    verdict: string,
+    whileLocked: number,
+    error: string | null = null,
+  ) => (phone.answers.lock_test_report = { verdict, whileLocked, error });
+  const start = button(page, "Debug: test the key while locked");
+  report("running", 0);
+  await start.click();
+  await expect(page.getByText(/Lock the phone now/)).toBeVisible();
+  await expect(start).toBeDisabled();
+  report("refused", 12);
+  await expect(page.getByText(/As it should be: .*12 tries/)).toBeVisible();
+  for (const [verdict, text] of [
+    ["signed", /Wrong: the key could be used .*1 try /],
+    ["failed", /Wrong: The key is missing/],
+    ["not-locked", /Not tested/],
+  ] as const) {
+    report("running", 0);
+    await start.click();
+    await expect(start).toBeDisabled();
+    report(verdict, 1, verdict === "failed" ? "The key is missing." : null);
+    await expect(page.getByText(text)).toBeVisible();
+  }
+  expect(phone.commands("lock_test_start")).toHaveLength(4);
 });
 
 test("work on the phone stays apart, and the background lets go", async ({

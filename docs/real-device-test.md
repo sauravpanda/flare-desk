@@ -176,6 +176,7 @@ Give the laptop a task that takes a while, such as "Write a long story about a l
 7. **VoiceOver, if you use it or can turn it on.** **⚠ Changes something:** turn it on, and off afterwards. Send a message, open its task and stop it, by ear alone. **Write down** anything it doesn't say.
 8. **Large text.** **⚠ Changes something:** set the iPhone's text size to the largest. **Expect** that everything can still be read and reached. Set it back.
 9. **Renew the key.** In the phone's task list, press **Renew this phone’s key**. **Expect** "This phone has a new key.", and that the list, a message and a stop still work. Close the app as in step 6 and open it again. **Expect** "Connected to studio", and no pairing form.
+10. **The key while the phone is locked.** The phone needs a passcode. In a debug build, press **Debug: test the key while locked** at the bottom of the laptop's page. Lock the phone with the side button at once, wait 30 seconds, and unlock it. **Expect** "As it should be: iOS refused the key while the phone was locked, and it works again now", with the number of tries. Some seconds after locking, iOS still allows the key; those don't count. If the phone never counted as locked, it says "Not tested" after about two minutes: wait a little longer the next time. **Write down** the whole text. "Wrong" is a bug: report it. The test uses a key of its own and sends nothing.
 
 ## E. Break the connection
 
@@ -287,6 +288,7 @@ Copy this, fill it in, and check it for names, addresses and logins before it go
 | D7 VoiceOver                        |                                       |
 | D8 Largest text                     |                                       |
 | D9 New key                          |                                       |
+| D10 Key refused while locked        |                                       |
 | E1 Locked for five minutes          |                                       |
 | E2 Wi-Fi and cellular, seconds      |                                       |
 | E3 Tailscale off and on             |                                       |
@@ -307,6 +309,5 @@ Copy this, fill it in, and check it for names, addresses and logins before it go
 These need code that isn't finished, or a second iPhone. They stay open on the [task list](device-pairing.md#tasks).
 
 - **Leftover keys.** If iOS keeps the key when the app is deleted, the next start removes it. No screen shows this, so it needs a small test in debug builds that lists the keys.
-- **The key is refused while the phone is locked.** The app stops asking as soon as it leaves the screen, so nobody can see this by hand. It needs a small test in debug builds that signs shortly after locking and shows the result later.
 - **The key doesn't survive a restore to another phone.** This needs a second iPhone that can be erased.
 - **Approving with Face ID** (task 10) and **folders** (task 11).
