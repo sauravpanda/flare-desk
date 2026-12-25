@@ -208,3 +208,20 @@ test("deleting a damaged model stops pointing at it", async ({ page }) => {
   await expect.poll(() => host.calls).toContain("desk_delete_model");
   expect(host.settings.modelPath).toBeNull();
 });
+
+test("deleting a model keeps the user's own file selected", async ({
+  page,
+}) => {
+  const host = new FakeHost(page);
+  const own = {
+    modelPath: "/Users/test/own.gguf",
+    tokenizerPath: "/Users/test/tokenizer.json",
+  };
+  Object.assign(host.settings, own);
+  await host.open();
+  await button(page, "Delete Qwen3 0.6B").click();
+  await button(page, "Delete").click();
+  await expect.poll(() => host.calls).toContain("desk_delete_model");
+  expect(host.settings).toMatchObject(own);
+  expect(host.calls).not.toContain("desk_settings");
+});

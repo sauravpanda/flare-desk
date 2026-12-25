@@ -901,6 +901,100 @@ async fn delete_removes_an_installed_model() {
     assert!(f.downloads.delete("missing").is_err());
 }
 
+/// Deleting `tiny` succeeds, removes its own files and keeps `own` as it was.
+fn delete_keeps(f: &Fixture, own: &Path, content: &[u8]) {
+    f.downloads.delete("tiny").unwrap();
+    assert_eq!(std::fs::read(own).unwrap(), content, "{own:?}");
+    let left = listed(f);
+    assert!(left.installed.is_none() && left.damaged.is_none() && left.download.is_none());
+    assert!(partials(f).is_empty());
+}
+
+#[tokio::test]
+async fn delete_keeps_a_model_the_user_chose_elsewhere() {
+    let (f, _server, model) = installed(Behavior::default()).await;
+    // The very same model, under the same name, outside the models folder.
+    let elsewhere = TempDir::new();
+    let own = elsewhere.0.join(&f.model.model.file);
+    std::fs::write(&own, &model).unwrap();
+    delete_keeps(&f, &own, &model);
+    assert!(!f.downloads.model_dir("tiny").exists());
+}
+
+#[tokio::test]
+async fn delete_keeps_what_the_user_put_in_the_models_folder() {
+    let (f, _server, _) = installed(Behavior::default()).await;
+    let dir = f.downloads.model_dir("tiny");
+    let own = dir.join("my-model.gguf");
+    std::fs::write(&own, b"mine").unwrap();
+    std::fs::create_dir(dir.join("more")).unwrap();
+    std::fs::write(dir.join("more/notes.txt"), b"notes").unwrap();
+    // A damage marker is Desk's own, so it goes too.
+    f.downloads
+        .record_damage(&f.model, vec![f.model.model.file.clone()]);
+    assert!(dir.join(DAMAGED_FILE).exists());
+    delete_keeps(&f, &own, b"mine");
+    assert_eq!(std::fs::read(dir.join("more/notes.txt")).unwrap(), b"notes");
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+    // The model can be downloaded and deleted again around them.
+    assert_eq!(run(&f).await, DownloadState::Installed);
+    delete_keeps(&f, &own, b"mine");
+}
+
+#[tokio::test]
+async fn delete_keeps_the_model_selected_in_settings() {
+    let (f, _server, _) = installed(Behavior::default()).await;
+    // Phones copy a chosen file beside the catalog models' folders, and
+    // Settings then points at the copy.
+    let selected = ModelFiles {
+        model: f.downloads.root.join("own.gguf"),
+        tokenizer: f.downloads.root.join("tokenizer.json"),
+    };
+    std::fs::write(&selected.model, b"selected").unwrap();
+    std::fs::write(&selected.tokenizer, b"{}").unwrap();
+    delete_keeps(&f, &selected.model, b"selected");
+    assert_eq!(std::fs::read(&selected.tokenizer).unwrap(), b"{}");
+    // It can still be loaded: nothing marks it missing or damaged.
+    use crate::runtime::LoadGuard;
+    assert_eq!(CatalogGuard(f.downloads.clone()).refuse(&selected), None);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn delete_and_repair_never_follow_a_link_out_of_the_models_folder() {
+    use std::os::unix::fs::symlink;
+    let outside = TempDir::new();
+    // One file is a link.
+    let (f, _server, model) = installed(Behavior::default()).await;
+    let own = outside.0.join("tiny.gguf");
+    std::fs::write(&own, &model).unwrap();
+    let path = f.downloads.final_path(&f.model, &f.model.model);
+    std::fs::remove_file(&path).unwrap();
+    symlink(&own, &path).unwrap();
+    delete_keeps(&f, &own, &model);
+    assert!(!f.downloads.model_dir("tiny").exists());
+
+    // The model's whole folder is a link, holding files with the same names.
+    let dir = f.downloads.model_dir("tiny");
+    let kept = outside.0.join("tokenizer.json");
+    std::fs::write(&kept, b"mine").unwrap();
+    symlink(&outside.0, &dir).unwrap();
+    delete_keeps(&f, &own, &model);
+    assert_eq!(std::fs::read(&kept).unwrap(), b"mine");
+    assert!(std::fs::symlink_metadata(&dir).is_err(), "the link is gone");
+
+    // A repair deletes files as well; the wrong-size tokenizer makes one due.
+    symlink(&outside.0, &dir).unwrap();
+    f.downloads.repair("tiny").unwrap();
+    while f.downloads.control("tiny").is_some() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(std::fs::read(&kept).unwrap(), b"mine");
+    assert_eq!(std::fs::read(&own).unwrap(), model);
+    assert!(f.downloads.installed("tiny").is_some());
+    assert!(!std::fs::symlink_metadata(&dir).unwrap().is_symlink());
+}
+
 // Verification and repair of installed models.
 
 /// An installed model, the server it came from, and its two files' contents.

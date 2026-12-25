@@ -608,14 +608,12 @@ impl Downloads {
             if bad.is_empty() {
                 return Err(format!("{} isn't damaged.", model.name));
             }
-            for file in bad {
-                match std::fs::remove_file(self.final_path(&model, file)) {
-                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                        return Err("Flare couldn't replace the damaged file.".into())
-                    }
-                    _ => {}
-                }
-            }
+            self.unlink_dir(&model)
+                .and_then(|()| {
+                    bad.iter()
+                        .try_for_each(|file| remove_if_there(&self.final_path(&model, file)))
+                })
+                .map_err(|_| "Flare couldn't replace the damaged file.")?;
             self.record_damage(&model, Vec::new());
             self.intact.lock().unwrap().remove(id);
         }
@@ -1055,7 +1053,18 @@ impl Downloads {
         }
     }
 
-    /// Deletes an installed model and anything partial for it.
+    /// If the model's folder is a link, removes the link. Desk never makes one,
+    /// so the files behind it are the user's.
+    fn unlink_dir(&self, model: &CatalogModel) -> std::io::Result<()> {
+        let dir = self.model_dir(&model.id);
+        match std::fs::symlink_metadata(&dir) {
+            // Windows removes a link to a folder as a folder.
+            Ok(m) if m.is_symlink() && cfg!(windows) => std::fs::remove_dir(dir),
+            Ok(m) if m.is_symlink() => std::fs::remove_file(dir),
+            _ => Ok(()),
+        }
+    }
+    /// Deletes the files Desk downloaded for a model, and nothing else.
     pub fn delete(&self, id: &str) -> Result<(), String> {
         let model = self.model(id)?.clone();
         // Held to the end, so no download or check starts on vanishing files.
@@ -1066,11 +1075,18 @@ impl Downloads {
         }
         self.not_checking(id)?;
         self.discard_partials(&model);
-        match std::fs::remove_dir_all(self.model_dir(id)) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(_) => return Err("Flare couldn't delete the model files.".into()),
-        }
+        let dir = self.model_dir(id);
+        self.unlink_dir(&model)
+            .and_then(|()| {
+                // By name, never the whole folder: the user may keep files there.
+                for file in model.files() {
+                    remove_if_there(&dir.join(&file.file))?;
+                }
+                remove_if_there(&dir.join(DAMAGED_FILE))
+            })
+            .map_err(|_| "Flare couldn't delete the model files.")?;
+        // Fails, as it should, when something else is left in it.
+        let _ = std::fs::remove_dir(&dir);
         self.status.lock().unwrap().remove(id);
         self.damaged.lock().unwrap().remove(id);
         self.intact.lock().unwrap().remove(id);
@@ -1189,6 +1205,13 @@ fn parse_content_range(value: &str) -> Option<(u64, u64)> {
     (end + 1 == total && start <= end).then_some((start, total))
 }
 
+/// Deletes a file, or a link without touching what it points to.
+fn remove_if_there(path: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        done => done,
+    }
+}
 /// SHA-256 of a file. `step` gets the size of each chunk read and returns
 /// whether to go on; `None` means it stopped.
 fn hash_file(path: &Path, mut step: impl FnMut(u64) -> bool) -> std::io::Result<Option<String>> {
