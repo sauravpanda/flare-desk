@@ -23,6 +23,8 @@ class FakeHost {
   changesAfterApproval = false;
   /** The model proposed the note without reading any file (the card says so). */
   withoutReading = false;
+  /** A file the user named, when the host saw the task read nothing. */
+  unreadFile: string | undefined;
   /** The model narrated a call, was nudged, and the task then failed. */
   nudgedFailure = false;
   /** With a grant, the model reads plan.md and answers; nothing is proposed. */
@@ -272,18 +274,19 @@ class FakeHost {
       ];
       return task;
     }
+    const proposes = grant && !this.unreadFile;
     const task = {
       id: `task-${n}`,
       ownerDevice: "desktop",
       conversationId: input.conversation.id,
-      state: grant ? "waiting-for-approval" : "completed",
+      state: proposes ? "waiting-for-approval" : "completed",
       attempt: 1,
       error: null,
       cancellation: "none",
       needsReview: false,
       grantId: input.grantId,
       budget: { toolCalls: 8 },
-      toolCallsUsed: grant ? 2 : 0,
+      toolCallsUsed: proposes ? 2 : 0,
     };
     this.snapshot.tasks.push(task);
     const reply = { id: `reply-${n}`, role: "assistant", content: "" };
@@ -292,7 +295,7 @@ class FakeHost {
         ...input.conversation,
         messages: [
           ...input.conversation.messages,
-          ...(grant
+          ...(proposes
             ? [
                 {
                   ...reply,
@@ -324,11 +327,19 @@ class FakeHost {
                   ],
                 },
               ]
-            : [{ ...reply, content: "Answered without the folder." }]),
+            : [
+                {
+                  ...reply,
+                  content: grant
+                    ? "Probably about opening day."
+                    : "Answered without the folder.",
+                  ...(grant ? { unreadFile: this.unreadFile } : {}),
+                },
+              ]),
         ],
       },
     ];
-    if (grant)
+    if (proposes)
       this.snapshot.approvals.push({
         id: `approval-${n}`,
         taskId: task.id,
@@ -882,6 +893,19 @@ test.describe("reviewing a proposed note", () => {
     await card(page).getByRole("button", { name: "Approve and write" }).click();
     await expect(page.getByText("Saved summary.md.")).toBeVisible();
     expect(host.sent("desk_approve")).toEqual([{ approvalId: "approval-1" }]);
+  });
+
+  test("an answer that read nothing says so when the user named a file", async ({
+    page,
+  }) => {
+    const unread = "No file was read for this answer, not even plan.md.";
+    await host.attach(page);
+    await shareFolder(page);
+    host.unreadFile = "plan.md";
+    await ask(page, "What does plan.md say?");
+    await expect(page.getByText("Probably about opening day.")).toBeVisible();
+    await expect(page.getByText(unread)).toBeVisible();
+    await expect(page.getByText(noWrite)).toHaveCount(0);
   });
 
   test("denying writes nothing and says so", async ({ page }) => {

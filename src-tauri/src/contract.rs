@@ -99,6 +99,11 @@ pub struct Message {
     /// Absent when it can't know, and in results from older versions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub written: Option<bool>,
+    /// Assistant only: a file the user named, when the task finished without
+    /// reading or searching any file. Recorded by the host, never taken from
+    /// the reply.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unread_file: Option<String>,
 }
 impl Message {
     pub fn new(role: &str, content: String) -> Self {
@@ -111,6 +116,7 @@ impl Message {
             tool_calls: None,
             sources: Vec::new(),
             written: None,
+            unread_file: None,
             tool_call_id: None,
             name: None,
             is_error: false,
