@@ -193,6 +193,11 @@ impl Store {
         after.paired_at = before.paired_at;
         after.last_seen = before.last_seen;
         after.revoked_at = None;
+        // A key lasts as long as the right it is for. So if the user takes the
+        // right away and gives it again, the phone can register a new one.
+        if !after.capabilities.contains(&Capability::Approve) {
+            after.approval_key = None;
+        }
         validate(&after)?;
         let others: Vec<_> = self.devices()?.into_iter().filter(|d| d.id != id).collect();
         no_shared_key(&after, &others)?;

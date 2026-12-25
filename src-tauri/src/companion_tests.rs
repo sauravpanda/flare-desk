@@ -1949,7 +1949,7 @@ impl Real {
         let question = blocking(move || asked.recv().unwrap()).await.unwrap();
         assert_eq!(question.digits, pairing.digits);
         assert_eq!(question.name, PHONE);
-        let allow = Answer::Allow { may_approve: false };
+        let allow = Answer::Allow;
         let answered = self.access.answer_pairing(&question.pairing, allow);
         answered.await.unwrap();
         pairing

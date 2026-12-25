@@ -626,6 +626,7 @@ fn approval() -> Approval {
         state: "pending".into(),
         created_at: 5,
         decided_at: None,
+        decided_by: None,
         without_reading: true,
         read_files: vec!["team.md".into()],
         unrequested: true,
@@ -666,6 +667,7 @@ fn allowed(grant: &Grant) -> ViewContext<'_> {
         grant: Some(grant),
         requested_by: Some("phone-1"),
         may_approve: true,
+        has_approval_key: true,
     }
 }
 fn seen(task: &Task, approval: &Approval) -> RemoteTask {
@@ -840,6 +842,11 @@ fn a_phone_is_offered_an_approval_only_when_every_rule_holds() {
         reason(&task(), &approval(), not_allowed),
         LaptopOnly::NotAllowed
     );
+    let no_key = ViewContext {
+        has_approval_key: false,
+        ..allowed(&live)
+    };
+    assert_eq!(reason(&task(), &approval(), no_key), LaptopOnly::NeedsKey);
     let mut review = task();
     review.needs_review = true;
     let mut running = task();

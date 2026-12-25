@@ -539,7 +539,7 @@ fn pair(code: &PairingCode, request: &PairingRequest) -> Call {
     let target = format!("/v1/pairings/{}", code.id);
     Call::new("POST", &target, serde_json::to_vec(request).unwrap())
 }
-const ALLOW: Answer = Answer::Allow { may_approve: false };
+const ALLOW: Answer = Answer::Allow;
 
 #[tokio::test]
 async fn a_phone_pairs_after_the_laptop_confirms() {
@@ -608,17 +608,13 @@ async fn a_code_works_for_one_phone() {
     let other = laptop.ask(&second, "GET", &poll).await;
     assert_eq!(other.error(), ErrorCode::Unauthorized);
 
-    let approve = Answer::Allow { may_approve: true };
-    laptop
-        .access
-        .answer_pairing(&code.id, approve)
-        .await
-        .unwrap();
+    laptop.access.answer_pairing(&code.id, ALLOW).await.unwrap();
     // It was asked once, however often the phone sent its request.
     assert!(asked.recv().await.is_none());
     let devices = laptop.store().devices().unwrap();
     assert_eq!(devices.len(), 1);
-    assert!(devices[0].may(Capability::Approve));
+    // Pairing never gives the right to approve.
+    assert!(!devices[0].may(Capability::Approve));
 }
 #[tokio::test]
 async fn a_phone_is_not_paired_if_the_laptop_refuses_or_is_too_late() {
@@ -1037,7 +1033,11 @@ async fn anything_that_is_not_an_endpoint_is_an_empty_404() {
         ("GET", &format!("/v1/tasks/{task}/cancel")),
         ("GET", &format!("/v1/tasks/{task}?x=1")),
         ("POST", &format!("/v1/tasks/{task}/stream")),
-        ("POST", &format!("/v1/approvals/{task}/approve")),
+        ("GET", &format!("/v1/approvals/{task}/approve")),
+        ("POST", &format!("/v1/approvals/{task}")),
+        ("POST", &format!("/v1/approvals/{task}/approved")),
+        ("GET", "/v1/device/approval-key"),
+        ("DELETE", "/v1/device/approval-key"),
     ] {
         let reply = laptop.ask(&phone, method, target).await;
         assert_eq!(
@@ -1856,6 +1856,7 @@ async fn nothing_private_leaves_through_any_endpoint() {
             state: "pending".into(),
             created_at: 5,
             decided_at: None,
+            decided_by: None,
             without_reading: false,
             read_files: Vec::new(),
             unrequested: false,
@@ -2879,7 +2880,10 @@ async fn a_new_key_needs_the_current_one_and_a_proof() {
         let reply = laptop.send(phone.changing(&laptop, &bad)).await;
         assert_eq!(reply.error(), ErrorCode::Invalid, "{what}");
     }
-    let approves = |d: &mut Device| d.approval_key = Some(second.public_key());
+    let approves = |d: &mut Device| {
+        d.capabilities.push(Capability::Approve);
+        d.approval_key = Some(second.public_key());
+    };
     laptop.store().change_device(&phone.id, approves).unwrap();
     let reply = laptop.send(phone.changing(&laptop, &good)).await;
     assert_eq!(reply.error(), ErrorCode::Invalid);
@@ -2991,3 +2995,6 @@ async fn a_reset_works_without_the_old_key_and_the_next_start_tidies_up() {
     let name = laptop.store().gateway().unwrap().key_name.unwrap();
     assert_eq!(keys, [key(&name)]);
 }
+
+#[path = "approving_tests.rs"]
+mod approving;

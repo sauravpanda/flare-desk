@@ -1,7 +1,11 @@
 use crate::{
     contract::*,
+    devices::Capability,
     note_request::asks_for_note,
-    remote::{conversation_of, operation_key, withhold, ErrorCode, RemoteSubmit, WITHHELD},
+    remote::{
+        approval_view, conversation_of, is_id, operation_key, unhex, withhold, ErrorCode,
+        RemoteApprove, RemoteDeny, RemoteSubmit, ViewContext, WITHHELD,
+    },
     runtime::Runtime,
     store::{defaults, validate_conversation, Store, OUTCOME_UNKNOWN},
     tools::{self, Action, Folder},
@@ -40,6 +44,21 @@ impl Drop for Writing {
     fn drop(&mut self) {
         self.0.lock().unwrap().remove(&self.1);
     }
+}
+/// What a phone's decision finds.
+enum Open {
+    Pending(Approval, Task),
+    /// This very decision was stored before; the task it was about.
+    Repeated(String),
+}
+fn decided_by(device: &str, operation: &str) -> Result<DecidedBy, ErrorCode> {
+    if !is_id(operation) {
+        return Err(ErrorCode::Invalid);
+    }
+    Ok(DecidedBy {
+        device: device.into(),
+        operation: operation.into(),
+    })
 }
 /// Why a task wasn't started: in words for the user here, and as a code for a
 /// phone, which gets no words that could name something private.
@@ -634,10 +653,10 @@ impl Host {
         }
         Ok(())
     }
-    /// Takes a pending approval and its waiting task under the host locks, so
+    /// Takes a pending approval and its waiting task. The caller holds the host
+    /// locks until the decision is stored, so
     /// a decision is made once, on the owning device, with no worker running.
-    fn decide(&self, approval_id: &str) -> Result<(Approval, Task, Conversation), String> {
-        let store = self.store.lock().unwrap();
+    fn decide(store: &Store, approval_id: &str) -> Result<(Approval, Task, Conversation), String> {
         let approval = store.approval(approval_id)?;
         let task = store.task(&approval.task_id)?;
         if task.state != Status::WaitingForApproval || task.needs_review {
@@ -663,15 +682,23 @@ impl Host {
         if !self.writing.lock().unwrap().is_empty() {
             return Err(STILL_WRITING.into());
         }
-        let (mut approval, mut task, c) = self.decide(approval_id)?;
+        let mut store = self.store.lock().unwrap();
+        let decided = Self::decide(&store, approval_id)?;
+        self.carry_out(&mut cancel, &mut store, decided, None)
+    }
+    fn carry_out(
+        self: &Arc<Self>,
+        cancel: &mut Option<(String, watch::Sender<bool>)>,
+        store: &mut Store,
+        (mut approval, mut task, c): (Approval, Task, Conversation),
+        by: Option<DecidedBy>,
+    ) -> Result<(), String> {
         approval.state = "approved".into();
         approval.decided_at = Some(now());
+        approval.decided_by = by;
         transition(&mut task, Status::Running)?;
-        self.store
-            .lock()
-            .unwrap()
-            .save_with_approval(&mut task, None, "approved", None, &approval)?;
-        let rx = self.register(&mut cancel, &task.id);
+        store.save_with_approval(&mut task, None, "approved", None, &approval)?;
+        let rx = self.register(cancel, &task.id);
         self.spawn(task, c, rx, Some(approval));
         Ok(())
     }
@@ -679,22 +706,132 @@ impl Host {
     /// is told why in the conversation record.
     pub fn deny(&self, approval_id: &str) -> Result<(), String> {
         let _cancel = self.cancel.lock().unwrap();
-        let (mut approval, mut task, mut c) = self.decide(approval_id)?;
+        let mut store = self.store.lock().unwrap();
+        let decided = Self::decide(&store, approval_id)?;
+        Self::turn_down(&mut store, decided, None)
+    }
+    fn turn_down(
+        store: &mut Store,
+        (mut approval, mut task, mut c): (Approval, Task, Conversation),
+        by: Option<DecidedBy>,
+    ) -> Result<(), String> {
         approval.state = "denied".into();
         approval.decided_at = Some(now());
+        approval.decided_by = by;
         transition(&mut task, Status::Cancelled)?;
         c.messages.push(Message::write_result(
             &approval_call(&approval),
             "The user denied this action; nothing was written.".into(),
             false,
         ));
-        self.store.lock().unwrap().save_with_approval(
-            &mut task,
-            Some(&c),
-            "denied",
-            None,
-            &approval,
-        )
+        store.save_with_approval(&mut task, Some(&c), "denied", None, &approval)
+    }
+    /// Approves a new note for a paired phone, and returns the task. Every rule
+    /// about what a phone may approve is checked here, under the locks that the
+    /// decision is stored under, so nothing it depends on can change in between.
+    /// `allowed` is asked first, under the same locks.
+    #[cfg_attr(any(mobile, not(debug_assertions)), allow(dead_code))] // For the gateway.
+    pub fn approve_remote(
+        self: &Arc<Self>,
+        device: &str,
+        approval_id: &str,
+        request: &RemoteApprove,
+        allowed: impl FnOnce(&Store) -> Result<(), ErrorCode>,
+    ) -> Result<String, ErrorCode> {
+        let unavailable = |_: String| ErrorCode::Unavailable;
+        let by = decided_by(device, &request.operation_id)?;
+        let mut cancel = self.cancel.lock().unwrap();
+        let mut store = self.store.lock().unwrap();
+        allowed(&store)?;
+        let phone = store.device_record(device).map_err(unavailable)?;
+        let phone = phone.filter(|phone| phone.may(Capability::Approve));
+        let phone = phone.ok_or(ErrorCode::Forbidden)?;
+        let (approval, task) = match Self::open_approval(&store, approval_id, &by, true)? {
+            Open::Repeated(task) => return Ok(task),
+            Open::Pending(approval, task) => (approval, task),
+        };
+        let grant = task.grant_id.as_ref().map(|id| store.grant(id));
+        let grant = grant.transpose().map_err(unavailable)?;
+        // There is no other key that could do instead.
+        let key = phone.approval_key.as_deref().and_then(unhex);
+        let context = ViewContext {
+            grant: grant.as_ref(),
+            may_approve: true,
+            has_approval_key: key.is_some(),
+            ..ViewContext::default()
+        };
+        let stored = approval_view(&approval, &task, context);
+        let (None, Some(key), Some(grant)) = (stored.laptop_only, key, &grant) else {
+            return Err(ErrorCode::Forbidden);
+        };
+        if request.binding != approval.binding {
+            return Err(ErrorCode::ApprovalChanged);
+        }
+        request
+            .verify(&store.device, device, &grant.label, &stored, &key)
+            .map_err(|_| ErrorCode::Invalid)?;
+        self.healthy().map_err(unavailable)?;
+        if cancel.is_some() || !self.writing.lock().unwrap().is_empty() {
+            return Err(ErrorCode::Busy);
+        }
+        let decided = Self::decide(&store, approval_id).map_err(|_| ErrorCode::Forbidden)?;
+        self.carry_out(&mut cancel, &mut store, decided, Some(by))
+            .map_err(unavailable)?;
+        Ok(task.id)
+    }
+    /// Denies an action for a paired phone, and returns the task. Nothing is
+    /// written, so any phone that may stop the task may do this.
+    #[cfg_attr(any(mobile, not(debug_assertions)), allow(dead_code))] // For the gateway.
+    pub fn deny_remote(
+        &self,
+        device: &str,
+        approval_id: &str,
+        request: &RemoteDeny,
+        allowed: impl FnOnce(&Store) -> Result<(), ErrorCode>,
+    ) -> Result<String, ErrorCode> {
+        let unavailable = |_: String| ErrorCode::Unavailable;
+        let by = decided_by(device, &request.operation_id)?;
+        let _cancel = self.cancel.lock().unwrap();
+        let mut store = self.store.lock().unwrap();
+        allowed(&store)?;
+        let (approval, task) = match Self::open_approval(&store, approval_id, &by, false)? {
+            Open::Repeated(task) => return Ok(task),
+            Open::Pending(approval, task) => (approval, task),
+        };
+        if request.binding != approval.binding {
+            return Err(ErrorCode::ApprovalChanged);
+        }
+        let decided = Self::decide(&store, approval_id).map_err(|_| ErrorCode::Forbidden)?;
+        Self::turn_down(&mut store, decided, Some(by)).map_err(unavailable)?;
+        Ok(task.id)
+    }
+    /// The approval a phone wants to decide, unless it already did. A decision
+    /// counts as repeated only from the same phone, with the same operation and
+    /// the same answer.
+    fn open_approval(
+        store: &Store,
+        id: &str,
+        by: &DecidedBy,
+        approve: bool,
+    ) -> Result<Open, ErrorCode> {
+        let unavailable = |_: String| ErrorCode::Unavailable;
+        let approval = store.find_approval(id).map_err(unavailable)?;
+        let approval = approval.ok_or(ErrorCode::NotFound)?;
+        if approval.state == "pending" {
+            let task = store.task(&approval.task_id).map_err(unavailable)?;
+            return Ok(Open::Pending(approval, task));
+        }
+        let approved = matches!(&*approval.state, "approved" | "applied" | "failed");
+        let same = if approve {
+            approved
+        } else {
+            approval.state == "denied"
+        };
+        if same && approval.decided_by.as_ref() == Some(by) {
+            Ok(Open::Repeated(approval.task_id))
+        } else {
+            Err(ErrorCode::AlreadyDecided)
+        }
     }
     /// Looks at the file of an action whose outcome is unknown and says what is
     /// there. Reads only, and only inside a live grant, through the same path
@@ -1525,6 +1662,7 @@ fn proposal(
         state: "pending".into(),
         created_at: now(),
         decided_at: None,
+        decided_by: None,
         without_reading: false,
         read_files: Vec::new(),
         unrequested: false,
