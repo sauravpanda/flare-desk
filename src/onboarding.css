@@ -18,6 +18,9 @@
   inset: 0;
   z-index: 40;
   display: grid;
+  /* The row is the window's height, never its content's: a long step scrolls
+     inside the panel instead of pushing the buttons off screen. */
+  grid-template-rows: minmax(0, 1fr);
   place-items: center;
   background: var(--ob-bg);
   color: var(--ob-text);
@@ -100,7 +103,8 @@
   overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
-  justify-content: center;
+  /* Centred only while it fits, so the top stays reachable by scrolling. */
+  justify-content: safe center;
   /* Room for the tilted tile, which the scroll box would otherwise clip. */
   padding: 16px 8px;
   margin: 0 -8px;

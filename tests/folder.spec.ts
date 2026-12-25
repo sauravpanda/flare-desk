@@ -1,4 +1,4 @@
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type Locator, type Page } from "@playwright/test";
 
 const root = "/Users/test/Garden";
 const answer = "The plan opens Saturday (plan.md).";
@@ -416,6 +416,15 @@ async function openSettings(page: Page) {
   return page.getByRole("dialog");
 }
 
+/** Distance from a box's left edge to its title's, in pixels. */
+async function titleOffset(box: Locator, title: Locator) {
+  return (await title.boundingBox())!.x - (await box.boundingBox())!.x;
+}
+/** 1200x820 is the app's default window; 600 is its smallest height. */
+const windows = [820, 600].flatMap((height) =>
+  (["light", "dark"] as const).map((colorScheme) => ({ height, colorScheme })),
+);
+
 let host: FakeHost;
 test.beforeEach(() => {
   host = new FakeHost();
@@ -709,6 +718,44 @@ test.describe("saving an answer as a note", () => {
     await expect(page.getByRole("button", { name: "Retry" })).toHaveCount(0);
   });
 
+  for (const { height, colorScheme } of windows) {
+    test(`the dialog and the card keep their titles left at 1200x${height} (${colorScheme})`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 1200, height });
+      await page.emulateMedia({ colorScheme });
+      await answered(page);
+      await page.getByRole("button", { name: "Save as note" }).click();
+      const dialog = noteDialog(page);
+      const title = dialog.getByRole("heading", { name: "Save as note" });
+      expect(await titleOffset(dialog, title)).toBeLessThan(80);
+      // Cancel is a real button, right beside the one that saves.
+      const cancel = dialog.getByRole("button", { name: "Cancel" });
+      const save = dialog.getByRole("button", { name: "Review and save" });
+      await save.scrollIntoViewIfNeeded();
+      await expect(save).toBeInViewport({ ratio: 1 });
+      await expect(cancel).toBeInViewport({ ratio: 1 });
+      await expect(cancel).toHaveCSS("border-top-style", "solid");
+      await expect(cancel).toHaveCSS("border-radius", "6px");
+      const [left, right] = [
+        (await cancel.boundingBox())!,
+        (await save.boundingBox())!,
+      ];
+      expect(right.x - (left.x + left.width)).toBeLessThan(16);
+      expect(Math.abs(right.height - left.height)).toBeLessThan(4);
+
+      await save.click();
+      const heading = card(page).locator("header");
+      expect(
+        await titleOffset(card(page), heading.locator("strong")),
+      ).toBeLessThan(60);
+      // No empty space between the title and the note's text.
+      const text = (await heading.locator("small").boundingBox())!;
+      const pre = (await card(page).locator("pre").boundingBox())!;
+      expect(pre.y - (text.y + text.height)).toBeLessThan(20);
+    });
+  }
+
   test("a refused save is explained inside the dialog and keeps the edits", async ({
     page,
   }) => {
@@ -946,6 +993,27 @@ test.describe("a write whose result was never recorded", () => {
     );
     expect(host.sent("desk_settle_action")).toEqual([]);
   });
+
+  for (const { height, colorScheme } of windows) {
+    test(`keeps its title left and its choices reachable at 1200x${height} (${colorScheme})`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 1200, height });
+      await page.emulateMedia({ colorScheme });
+      await reopenAfterCrash(page);
+      expect(
+        await titleOffset(
+          review(page),
+          review(page).getByText("Was this note saved?"),
+        ),
+      ).toBeLessThan(60);
+      for (const name of ["It was saved", "It was not saved", "Decide later"]) {
+        const choice = review(page).getByRole("button", { name });
+        await choice.scrollIntoViewIfNeeded();
+        await expect(choice).toBeInViewport({ ratio: 1 });
+      }
+    });
+  }
 
   test("a saved note clears the warning, stays in the history and can't be retried", async ({
     page,

@@ -274,6 +274,22 @@ test("a second panel cannot recover the first panel's live task", async ({
   await second.close();
 });
 
+test("the page header keeps its size at each width", async ({ page }) => {
+  await page.goto("/");
+  const header = page.locator("main > header");
+  for (const [width, height] of [
+    [1200, 78],
+    [720, 64],
+    [390, 56],
+  ]) {
+    await page.setViewportSize({ width, height: 820 });
+    await page.reload();
+    await expect
+      .poll(async () => (await header.boundingBox())!.height)
+      .toBeCloseTo(height, 0);
+  }
+});
+
 test.describe("phone layout", () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
 

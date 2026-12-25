@@ -87,7 +87,7 @@ export function SaveNoteDialog({
               ? `Read for this answer: ${draft.sources.join(", ")}`
               : "No file in the folder was read for this answer."}
           </span>
-          <button type="button" onClick={onCancel}>
+          <button type="button" className="secondary" onClick={onCancel}>
             Cancel
           </button>
           <button
