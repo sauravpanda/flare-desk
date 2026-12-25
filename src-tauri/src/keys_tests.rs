@@ -146,6 +146,15 @@ fn a_platform_without_a_store_refuses_everything() {
     assert_eq!(NoStore.list(KeyRole::Host), Err(KeyError::Unsupported));
     assert_eq!(NoStore.protection(), Protection::None);
 }
+/// A locked device says -25308. Taken for a missing key, that could make the
+/// phone think it isn't paired.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_locked_device_is_not_a_missing_key() {
+    assert_eq!(apple_error(-25308), KeyError::Refused);
+    assert_eq!(apple_error(-25300), KeyError::Missing);
+    assert_eq!(apple_error(-34018), KeyError::Unavailable(-34018));
+}
 #[test]
 fn key_names_are_plain() {
     let long = "a".repeat(65);
