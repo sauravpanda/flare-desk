@@ -2,6 +2,7 @@
 //
 //   npm run probe:folder -- --models DIR --out DIR   run every model in DIR
 //   npm run probe:check -- REPORT.json               check a saved report
+//   npm run probe:compare -- BEFORE.json AFTER.json  two reports, by case
 //
 // The Rust probe (src-tauri/src/probe_tests.rs) runs the models and writes down
 // what happened. This script adds what it ran on, scores the transcripts and
@@ -326,6 +327,80 @@ export function summary(report) {
   return out.join("\n");
 }
 
+/**
+ * Two reports side by side, case by case, from their transcripts: what got
+ * worse first, then what got better, then the rest. Cases that only one of them
+ * has, or that asked something else, are left out and named.
+ */
+export function compare(before, after) {
+  const verdicts = (report) =>
+    new Map(
+      report.runs.flatMap((run) =>
+        run.cases.map((result) => {
+          const fixture = casesOf(report.fixture.workflow).find(
+            (c) => c.id === result.id,
+          );
+          const key = `${run.model.sha256} ${result.id}`;
+          const { passed, reasons } = verdict(fixture, result);
+          const { text } = evidence(result);
+          return [
+            key,
+            {
+              model: run.model.file,
+              id: result.id,
+              prompt: result.prompt,
+              passed,
+              reasons,
+              text,
+            },
+          ];
+        }),
+      ),
+    );
+  const [old, now] = [verdicts(before), verdicts(after)];
+  const both = [...now].filter(([key, c]) => old.get(key)?.prompt === c.prompt);
+  const pairs = both.map(([key, c]) => ({ was: old.get(key), is: c }));
+  const groups = {
+    Worse: pairs.filter((p) => p.was.passed && !p.is.passed),
+    Better: pairs.filter((p) => !p.was.passed && p.is.passed),
+    "Failed both times": pairs.filter((p) => !p.was.passed && !p.is.passed),
+    "Passed both times": pairs.filter((p) => p.was.passed && p.is.passed),
+  };
+  const only = [...new Set([...old, ...now].map(([key]) => key))]
+    .filter((key) => !both.some(([k]) => k === key))
+    .map((key) => (now.get(key) ?? old.get(key)).id);
+  const out = [
+    `Before: \`${before.app.commit}\`. After: \`${after.app.commit}\`.`,
+    "",
+    "| Model | Worse | Better | Failed both times | Passed both times |",
+    "| --- | --- | --- | --- | --- |",
+    ...after.runs.map(({ model }) => {
+      const counts = Object.values(groups).map(
+        (group) => group.filter((p) => p.is.model === model.file).length,
+      );
+      return `| ${model.file} | ${counts.join(" | ")} |`;
+    }),
+    "",
+  ];
+  for (const [name, group] of Object.entries(groups)) {
+    out.push(`## ${name}`, "");
+    if (!group.length) out.push("None.", "");
+    for (const { was, is } of group) {
+      out.push(`- ${is.model}, **${is.id}**`);
+      if (name === "Passed both times") continue;
+      const say = (c) => (c.passed ? "passed" : c.reasons.join("; "));
+      out.push(
+        `  - Before: ${say(was)}: ${quote(was.text)}`,
+        `  - After: ${say(is)}: ${quote(is.text)}`,
+      );
+    }
+    if (group.length) out.push("");
+  }
+  if (only.length)
+    out.push(`Not compared: ${[...new Set(only)].join(", ")}`, "");
+  return out.join("\n");
+}
+
 /** The report from the raw output of each run and what the script measured. */
 export function assemble({ runs, workflow, ...about }) {
   return {
@@ -522,9 +597,14 @@ if (
   if (args.includes("--models") && args.includes("--out"))
     await run(resolve(option("--models")), resolve(option("--out")));
   else if (args[0] === "check" && args[1]) await check(resolve(args[1]));
-  else {
+  else if (args[0] === "compare" && args[2]) {
+    const [before, after] = await Promise.all(
+      args.slice(1, 3).map(async (path) => JSON.parse(await readFile(path))),
+    );
+    console.log(compare(before, after));
+  } else {
     console.error(
-      "Usage: folder-probe.mjs --models DIR --out DIR | check REPORT.json",
+      "Usage: folder-probe.mjs --models DIR --out DIR | check REPORT.json | compare BEFORE.json AFTER.json",
     );
     process.exitCode = 2;
   }

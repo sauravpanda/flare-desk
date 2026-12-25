@@ -70,6 +70,7 @@ const STILL_WRITING: &str = "Flare Desk is still trying to write a note. Try aga
 const OVER_BUDGET: &str = "Task exceeds the supported input or step budget.";
 const NEEDS_REVIEW: &str =
     "Say whether the last action was saved before continuing this conversation.";
+const NO_TOOLS_OFFERED: &str = "The model asked for a tool instead of answering. Flare Desk had already read the file you named, so no tools were offered and nothing was run.";
 /// Told to the model when it proposes a note before reading anything.
 pub const NOTE_NEEDS_READ: &str = "No note was proposed: nothing has been read in this conversation. Read or search the files first, then write the note from what you read. If the user gave you the note's content themselves, propose it again as it is.";
 /// The host's one nudge when a reply describes a call but makes none.
@@ -476,6 +477,8 @@ impl Host {
         let store = self.store.lock().unwrap();
         let c = store.conversation(conversation_id)?;
         let (answer, question, sources) = answer_in(&c, message_id)?;
+        let answered = c.messages.iter().find(|m| m.id == message_id);
+        let partly = answered.and_then(|m| m.partly_read.as_deref());
         let grant = source_grant(&store, &c, message_id, grant_id, &sources)?;
         let folder = Folder::open(&grant)?;
         let path = default_note_path(&question);
@@ -484,7 +487,7 @@ impl Host {
             grant_id: grant.id,
             folder: grant.label,
             path,
-            content: note_text(&answer, &sources),
+            content: note_text(&answer, &sources, partly),
             sources,
         })
     }
@@ -905,6 +908,7 @@ impl Host {
         match approval {
             None => {
                 self.persist(&mut task, &c, Some(Status::Running), "started")?;
+                self.open_named_file(&mut task, &mut c).await?;
                 task.model_steps_used = 1;
                 if let Flow::Done = self.step(&mut task, &mut c, &mut cancel).await? {
                     return Ok(());
@@ -938,6 +942,7 @@ impl Host {
             }
             let Some(call) = outstanding_calls(&c).into_iter().next() else {
                 let unread = self.unread_file(&task, &c).await;
+                let opened = opened_by_host(&c);
                 let last = c.messages.last_mut().expect("conversation has messages");
                 if last.role == "assistant" {
                     last.interrupted = false;
@@ -947,6 +952,7 @@ impl Host {
                     // models that were told to read it followed instructions
                     // planted in it (docs/quality-gates.md).
                     let nudge = task.grant_id.is_some()
+                        && !opened
                         && !task.nudged
                         && task.model_steps_used < task.budget.model_steps
                         && narrates_call(&last.content);
@@ -992,6 +998,91 @@ impl Host {
             }
         }
     }
+    /// When the user's message names one file in the shared folder and doesn't
+    /// ask for a note, reads that file for the model, before its first step. The
+    /// model then gets no tools: the user has said which file they mean, small
+    /// models mostly didn't open it, and without tools nothing planted in the
+    /// file can make it write a note or read another. Recorded as the host's own
+    /// call, never as the model's.
+    ///
+    /// A document that isn't there is said to be missing, in the host's own
+    /// words, and the task goes on as usual. So does every other task.
+    async fn open_named_file(&self, task: &mut Task, c: &mut Conversation) -> Result<(), String> {
+        // Never for a phone's message, nor for a retry of one on this device.
+        if task.limited {
+            return Ok(());
+        }
+        let (Some(grant_id), Some(asked)) = (&task.grant_id, typed_question(c)) else {
+            return Ok(());
+        };
+        let Ok(grant) = self.store.lock().unwrap().grant(grant_id) else {
+            return Ok(());
+        };
+        let text = asked.to_string();
+        let named = in_time(move || Ok(Folder::open(&grant)?.named_files(&text)))
+            .await
+            .unwrap_or_default();
+        let wanted = |file: &String| !asks_for_note(asked, file);
+        let mut before = Vec::new();
+        let mut partly = None;
+        if let Some(missing) = named.missing.iter().find(|file| wanted(file)) {
+            before.push(Message::host_note(&format!(
+                "There is no file called \"{missing}\" in the shared folder."
+            )));
+        } else if let Some(file) = named.only().map(str::to_string).filter(wanted) {
+            let limit = self.part_limit(task, c, &file);
+            let grant = self.store.lock().unwrap().grant(grant_id)?;
+            let path = file.clone();
+            let read = in_time(move || Folder::open(&grant)?.read(&path, 0, limit)).await;
+            // One that can't be read is left to the model's tools, as before.
+            if let Ok(part) = read {
+                if part["truncated"].as_bool() == Some(true) {
+                    partly = Some(file.clone());
+                }
+                let call = ToolCall {
+                    id: id(),
+                    name: "read_file".into(),
+                    arguments: serde_json::json!({ "path": file }),
+                };
+                let result = Ok(tools::without_next(part));
+                let mut request = Message::new(
+                    "assistant",
+                    format!("Flare Desk read {file}, because your message names it. For this answer the model can't open or write any file."),
+                );
+                request.name = Some(HOST_NOTE.into());
+                request.tool_calls = Some(vec![call.clone()]);
+                let mut answer = Message::tool_result(&call, tools::render(&result).0, false);
+                answer.sources = tools::sources(&result);
+                before.extend([request, answer]);
+            }
+        }
+        if before.is_empty() {
+            return Ok(());
+        }
+        // Between the question and the reply that is about to be written.
+        let at = c.messages.len() - 1;
+        c.messages[at].partly_read = partly;
+        c.messages.splice(at..at, before);
+        self.persist(task, c, None, "file-opened")
+    }
+    /// About how many tokens a file part may take, so that it fits beside the
+    /// question, or the next step could not be asked. Without a known context
+    /// (an HTTP server) only the byte limit applies.
+    fn part_limit(&self, task: &Task, c: &Conversation, path: &str) -> Option<usize> {
+        let context = self
+            .runtime
+            .capabilities_for(&task.settings)
+            .context_tokens?;
+        let asked = question(c).map(|i| &c.messages[i]);
+        let text = asked.map_or("", |m| &m.content);
+        let page = asked
+            .and_then(|m| m.context.as_ref())
+            .map(|page| page.to_string())
+            .unwrap_or_default();
+        let beside = [text, &page, path];
+        let prompt = &task.settings.system_prompt;
+        Some(tools::part_tokens(context as usize, prompt, &beside))
+    }
     /// The file in the shared folder that the user's message names, when this
     /// task has neither read nor searched anything. `None` once a card was
     /// shown (the task was about a note), or when an earlier turn read the file.
@@ -1017,7 +1108,10 @@ impl Host {
         let text = c.messages[asked].content.clone();
         let file = tokio::time::timeout(
             std::time::Duration::from_millis(tools::TOOL_TIMEOUT_MS),
-            tokio::task::spawn_blocking(move || Folder::open(&grant).ok()?.named_file(&text)),
+            tokio::task::spawn_blocking(move || {
+                let named = Folder::open(&grant).ok()?.named_files(&text);
+                named.files.into_iter().next()
+            }),
         )
         .await
         .ok()?
@@ -1038,6 +1132,12 @@ impl Host {
             self.persist(task, c, Some(Status::Failed), "tool-rejected")?;
             return Ok(Flow::Done);
         };
+        if opened_by_host(c) {
+            // None were offered, so none is carried out.
+            task.error = Some(NO_TOOLS_OFFERED.into());
+            self.persist(task, c, Some(Status::Failed), "tool-rejected")?;
+            return Ok(Flow::Done);
+        }
         task.tool_calls_used += 1;
         if task.tool_calls_used > task.budget.tool_calls {
             task.error = Some(
@@ -1116,40 +1216,17 @@ impl Host {
                 })
             }
             read => {
-                // A file part has to fit beside the question, or the next step
-                // could not be asked. Without a known context (an HTTP server)
-                // only the byte limit applies.
                 let limit = match &read {
-                    Action::Read { path, .. } => self
-                        .runtime
-                        .capabilities_for(&task.settings)
-                        .context_tokens
-                        .map(|context| {
-                            let asked = question(c).map(|i| &c.messages[i]);
-                            let text = asked.map_or("", |m| &m.content);
-                            let page = asked
-                                .and_then(|m| m.context.as_ref())
-                                .map(|page| page.to_string())
-                                .unwrap_or_default();
-                            let beside = [text, &page, path];
-                            let prompt = &task.settings.system_prompt;
-                            tools::part_tokens(context as usize, prompt, &beside)
-                        }),
+                    Action::Read { path, .. } => self.part_limit(task, c, path),
                     _ => None,
                 };
-                let result = tokio::time::timeout(
-                    std::time::Duration::from_millis(tools::TOOL_TIMEOUT_MS),
-                    tokio::task::spawn_blocking(move || match read {
-                        Action::List { path } => folder.list(&path),
-                        Action::Search { query, path } => folder.search(&query, &path),
-                        Action::Read { path, offset } => folder.read(&path, offset, limit),
-                        Action::WriteNote { .. } => unreachable!("handled above"),
-                    }),
-                )
-                .await
-                .map_err(|_| "The tool took too long and was abandoned.".to_string())
-                .and_then(|joined| joined.map_err(|_| "The tool stopped unexpectedly.".to_string()))
-                .and_then(|result| result);
+                let result = in_time(move || match read {
+                    Action::List { path } => folder.list(&path),
+                    Action::Search { query, path } => folder.search(&query, &path),
+                    Action::Read { path, offset } => folder.read(&path, offset, limit),
+                    Action::WriteNote { .. } => unreachable!("handled above"),
+                })
+                .await;
                 let (text, is_error) = tools::render(&result);
                 let mut message = Message::tool_result(call, text, is_error);
                 message.sources = tools::sources(&result);
@@ -1273,15 +1350,20 @@ impl Host {
                 c.messages.last_mut().unwrap().withheld = true;
             }
         }
+        let opened = opened_by_host(c);
+        if opened {
+            settings.system_prompt.push('\n');
+            settings.system_prompt.push_str(tools::OPENED);
+        }
         let tools = match &task.grant_id {
-            Some(grant_id) => {
+            Some(grant_id) if !opened => {
                 let grant = self.store.lock().unwrap().grant(grant_id)?;
                 Some(ToolContext {
                     folder: grant.label,
                     tools: tools::registry(),
                 })
             }
-            None => None,
+            _ => None,
         };
         let (tx, mut rx) = mpsc::channel(8);
         let future = self.runtime.generate(settings, messages, tools, tx);
@@ -1346,6 +1428,27 @@ impl Host {
             }
         }
     }
+}
+/// Runs file work off the async threads, for as long as a tool may take.
+async fn in_time<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let limit = std::time::Duration::from_millis(tools::TOOL_TIMEOUT_MS);
+    match tokio::time::timeout(limit, tokio::task::spawn_blocking(work)).await {
+        Err(_) => Err("The tool took too long and was abandoned.".into()),
+        Ok(Err(_)) => Err("The tool stopped unexpectedly.".into()),
+        Ok(Ok(result)) => result,
+    }
+}
+/// Whether the host opened a file for the user's latest message, so that the
+/// model works without tools.
+fn opened_by_host(c: &Conversation) -> bool {
+    let from = question(c).unwrap_or(c.messages.len());
+    c.messages[from..].iter().any(|m| {
+        m.role == "assistant"
+            && m.name.as_deref() == Some(HOST_NOTE)
+            && m.tool_calls.iter().flatten().any(|t| t.name == "read_file")
+    })
 }
 /// Whether any file has really been read anywhere in the conversation (a
 /// note in a later turn may rest on what an earlier turn read): a result
@@ -1613,14 +1716,20 @@ fn active_grant_for(store: &Store, root: &str) -> Result<Option<Grant>, String> 
         .find(|g| g.device == store.device && g.revoked_at.is_none() && g.root == root))
 }
 /// The note: the answer, then the files it rests on.
-pub fn note_text(answer: &str, sources: &[String]) -> String {
+/// `partly` is one of them that was only read in part.
+pub fn note_text(answer: &str, sources: &[String], partly: Option<&str>) -> String {
     let mut out = answer.trim_end().to_string();
     out.push_str("\n\nSources:\n");
     if sources.is_empty() {
         out.push_str("No file in the shared folder was read for this answer.\n");
     } else {
         for path in sources {
-            out.push_str(&format!("- {path}\n"));
+            let part = if partly == Some(path) {
+                " (only the first part was read)"
+            } else {
+                ""
+            };
+            out.push_str(&format!("- {path}{part}\n"));
         }
     }
     out

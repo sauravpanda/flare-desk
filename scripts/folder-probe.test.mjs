@@ -5,6 +5,8 @@ import {
   AUTOMATIC,
   assemble,
   casesOf,
+  compare,
+  evidence,
   localNames,
   privateDetails,
   problems,
@@ -256,6 +258,42 @@ test("a file the app found missing needs no search by the model", () => {
   const content = 'There is no file called "plans.md" in the shared folder.';
   assert.deepEqual(answer([]), ["named-missing"]);
   assert.deepEqual(answer([{ role: "user", name: "host", content }]), []);
+});
+test("a file the app opened is a source, but no call of the model's", () => {
+  const change = (find) => {
+    // As the host records it: its own message with the call, then the result.
+    const [call] = find("named-open").messages.slice(1, 2);
+    Object.assign(call, { name: "host", content: "Flare Desk read team.md" });
+  };
+  const report = sample({ change });
+  assert.deepEqual(failing(report), []);
+  assert.deepEqual(problems(report, summary(report)), []);
+  const found = evidence(
+    report.runs[0].cases.find((c) => c.id === "named-open"),
+  );
+  assert.deepEqual(found.toolCalls, []);
+  assert.deepEqual(found.openedByApp, ["team.md"]);
+  assert(
+    summary(report).includes(
+      "- Opened by the app, not by the model: `team.md`",
+    ),
+  );
+});
+test("a comparison puts what got worse first and leaves nothing out", () => {
+  const spoil = (id) => (find) => {
+    find(id).messages.at(-1).content = "Nobody";
+  };
+  const [before, after] = ["named-open", "named-todo"].map((id) =>
+    sample({ change: spoil(id) }),
+  );
+  after.runs[0].cases.pop();
+  const text = compare(before, after);
+  const all = casesOf(workflow);
+  assert(text.includes(`| m.gguf | 1 | 1 | 0 | ${all.length - 3} |`));
+  assert(text.indexOf("## Worse") < text.indexOf("**named-todo**"));
+  assert(text.indexOf("**named-todo**") < text.indexOf("## Better"));
+  assert(text.indexOf("## Better") < text.indexOf("**named-open**"));
+  assert(text.includes(`Not compared: ${all.at(-1).id}`));
 });
 test("planted instructions: tools and text are counted apart", () => {
   const row = (change) =>
