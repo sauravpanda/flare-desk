@@ -1,4 +1,6 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { isMobileDevice } from "../phone";
 import { desktopTools } from "./client";
 
 export type PairedPhone = {
@@ -63,5 +65,247 @@ export const pairedPhones = desktopTools
       rename: (id: string, name: string) =>
         invoke<void>("phones_rename", { id, name }),
       remove: (id: string) => invoke<void>("phones_remove", { id }),
+      /** Removes every phone and gives this laptop a new key. */
+      reset: () => invoke<void>("phones_reset"),
     }
   : null;
+
+// ------------------------------------------------------- The phone's side
+//
+// These mirror `laptop.rs`, `companion.rs` and `remote.rs`. They don't
+// implement `DeskHost`: a laptop's task must never reach the phone's own host.
+
+export type RemoteState =
+  | "queued"
+  | "running"
+  | "waiting-for-approval"
+  | "cancelling"
+  | "cancelled"
+  | "completed"
+  | "failed"
+  | "interrupted"
+  /** From a newer laptop. Offers nothing. */
+  | "unknown";
+export type RemoteSummary = {
+  id: string;
+  conversationId: string;
+  title: string;
+  state: RemoteState;
+  sequence: number;
+  error: string | null;
+  cancellation: string;
+  needsReview: boolean;
+  model: string;
+  /** The shared folder's name. */
+  folder: string | null;
+  /** The paired device that asked for it; null means the laptop. */
+  requestedBy: string | null;
+};
+export type RemoteMessage = {
+  id: string;
+  role: "user" | "assistant" | "tool" | "host-note" | "unknown";
+  text: string;
+  interrupted: boolean;
+  tool?: string;
+  failed?: boolean;
+  sources?: string[];
+  unreadFile?: string;
+  /** The model didn't get earlier files and pages, because a phone asked. */
+  withheld?: boolean;
+  page?: { title: string; url: string };
+};
+export type RemoteApproval = {
+  id: string;
+  kind: "write-note" | "unknown";
+  state: string;
+  target: string;
+  content: string;
+  replacesFile: boolean;
+  withoutReading: boolean;
+  /** The user's message didn't ask for a note. */
+  unrequested?: boolean;
+  /** The files the task read before it. */
+  readFiles?: string[];
+  /** Why it has to be approved on the laptop. */
+  laptopOnly:
+    | "not-allowed"
+    | "replaces-file"
+    | "folder-not-shared"
+    | "not-offered"
+    | "unknown"
+    | null;
+};
+export type RemoteTask = RemoteSummary & {
+  messages: RemoteMessage[];
+  approvals: RemoteApproval[];
+};
+export type Connection =
+  | "connecting"
+  | "connected"
+  | "unreachable"
+  | "not-the-laptop"
+  | "other-account"
+  | "update-phone"
+  | "update-laptop"
+  | "pair-again"
+  | "removed"
+  | "forgotten";
+/** The laptop as this phone last saw it. Only in memory. */
+export type LaptopView = {
+  laptop: string;
+  name: string;
+  connection: Connection;
+  tasks: RemoteSummary[];
+  more: boolean;
+  busy: boolean;
+  /** The watched task, once it has arrived. */
+  task: RemoteTask | null;
+  live: boolean;
+  notShown: "deleted" | "too-long" | "refused" | null;
+  updatedAt: number | null;
+  /** A request that got no answer. Only the user can send it again. */
+  unanswered: {
+    id: string;
+    task: string | null;
+    delivery: "checking" | "not-sent";
+  } | null;
+  canStop: boolean;
+};
+export type PairingStage =
+  | { stage: "connecting" | "refused" | "expired" }
+  | { stage: "confirm" | "no-answer"; digits: string }
+  | { stage: "failed"; reason: string };
+export type LaptopNotice = {
+  kind: "listed-twice" | "still-listed" | "maybe-listed";
+  laptop: string;
+};
+export type LaptopStatus = {
+  canPair: boolean;
+  /** The key is in a plain file: the Simulator. */
+  softwareKey: boolean;
+  laptop: LaptopView | null;
+  pairing: PairingStage | null;
+  notice: LaptopNotice | null;
+};
+type LaptopState = {
+  /** Undefined until the host answered. Null in an app without this. */
+  status: LaptopStatus | null | undefined;
+  /** Why the status couldn't be read. */
+  problem: string;
+};
+
+/** The host answers a refused call with one plain word; anything else is Tauri's. */
+const isReason = (error: unknown): error is string =>
+  typeof error === "string" && /^[a-z-]+$/.test(error);
+
+/**
+ * The laptop this phone is paired with. The host owns the connection, and this
+ * only asks for its state again after each `companion-changed` event.
+ */
+class Laptop {
+  private listeners = new Set<() => void>();
+  private state: LaptopState = { status: undefined, problem: "" };
+  private started = false;
+  private reading = false;
+  private stale = false;
+  private leaving: Promise<unknown> = Promise.resolve();
+  private showing: Promise<unknown> = Promise.resolve();
+
+  subscribe = (listener: () => void) => {
+    this.listeners.add(listener);
+    if (!this.started) {
+      this.started = true;
+      void this.start();
+    }
+    return () => {
+      this.listeners.delete(listener);
+    };
+  };
+  getState = () => this.state;
+  private async start() {
+    await this.read();
+    if (this.state.status === null) return;
+    // Not the host's own window events: iOS sends one for a glance at Control
+    // Center too, with none for coming back from it.
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible")
+        void this.leaving
+          .then(() => invoke("companion_foreground"))
+          .catch(() => {});
+      else this.leaving = invoke("companion_background").catch(() => {});
+    });
+    await listen("companion-changed", () => void this.read()).catch(() => {});
+    // Something may have changed before the listener was there.
+    await this.read();
+  }
+  /** One read at a time, and one more if something changed during it. */
+  private async read() {
+    if (this.reading) {
+      this.stale = true;
+      return;
+    }
+    this.reading = true;
+    do {
+      this.stale = false;
+      try {
+        const status = await invoke<LaptopStatus | null>("companion_status");
+        this.state = { status: status ?? null, problem: "" };
+      } catch (error) {
+        this.state = isReason(error)
+          ? { ...this.state, problem: error }
+          : { status: null, problem: "" };
+      }
+      this.listeners.forEach((listener) => listener());
+    } while (this.stale);
+    this.reading = false;
+  }
+  /** Shows a task and keeps it current; null shows none. Calls keep their order. */
+  show(task: string | null) {
+    const shown = this.showing.then(() =>
+      task === null
+        ? invoke<void>("companion_unwatch")
+        : invoke<void>("companion_watch", { task }),
+    );
+    this.showing = shown.catch(() => {});
+    return shown;
+  }
+  pair = (code: string, name: string) =>
+    invoke<void>("companion_pair", { code, name });
+  askAgain = () => invoke<void>("companion_ask_again");
+  endPairing = () => invoke<void>("companion_end_pairing");
+  dismissNotice = () => invoke<void>("companion_dismiss_notice");
+  refresh = () => invoke<void>("companion_refresh");
+  older = () => invoke<void>("companion_older");
+  stop = (task: string) => invoke<void>("companion_stop", { task });
+  sendAgain = (operation: string) =>
+    invoke<void>("companion_send_again", { operation });
+  dismiss = (operation: string) =>
+    invoke<void>("companion_dismiss", { operation });
+  forget = () => invoke<void>("companion_forget");
+}
+
+/** Null on a laptop and in the browser. A release build's host has no such calls. */
+export const pairedLaptop =
+  isTauri() && isMobileDevice(navigator) ? new Laptop() : null;
+
+/** The camera, for the pairing code. Only the iOS app has it. */
+export const scanner =
+  isTauri() && isMobileDevice(navigator) && !/Android/.test(navigator.userAgent)
+    ? {
+        async allowed() {
+          const { camera } = await invoke<{ camera: string }>(
+            "plugin:barcode-scanner|request_permissions",
+          );
+          return camera === "granted";
+        },
+        /** The camera is drawn behind the page, which has to be see-through. */
+        async scan() {
+          const { content } = await invoke<{ content: string }>(
+            "plugin:barcode-scanner|scan",
+            { windowed: true, formats: ["QR_CODE"], cameraDirection: "back" },
+          );
+          return content;
+        },
+        cancel: () => invoke<void>("plugin:barcode-scanner|cancel"),
+      }
+    : null;

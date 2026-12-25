@@ -16,9 +16,9 @@ use crate::{
     keys::{Consent, KeyError, KeyId, KeyRole, KeyStore},
     remote::{
         conversation_of, hex, is_id, operation_key, serve_address, summary, unhex, view,
-        Authorization, ErrorCode, Hello, HelloRequest, PairingAnswer, PairingCode, PairingRequest,
-        PairingState, PairingStatus, RemoteChanged, RemoteError, RemoteSubmit, RemoteTask,
-        RemoteTasks, RemoteUpdate, Request, ViewContext,
+        Authorization, ErrorCode, Hello, HelloRequest, KeyChange, KeyChanged, PairingAnswer,
+        PairingCode, PairingRequest, PairingState, PairingStatus, RemoteChanged, RemoteError,
+        RemoteRevoked, RemoteSubmit, RemoteTask, RemoteTasks, RemoteUpdate, Request, ViewContext,
     },
     store::{err, Store},
 };
@@ -96,6 +96,7 @@ const SERVE_PORT: u16 = 7443;
 /// Ports to try when the usual one is taken.
 const PORTS_TO_TRY: u16 = 20;
 /// The name of the laptop's key in key storage.
+/// The name of the laptop's first key. A reset gives the next one another.
 const HOST_KEY: &str = "main";
 const LOGIN: HeaderName = HeaderName::from_static("tailscale-user-login");
 
@@ -385,6 +386,33 @@ impl PhoneAccess {
         let host = self.host.clone();
         blocking(move || turn_off(&mut host.store.lock().unwrap())).await?
     }
+    /// Gives this laptop a new key, removes every phone and turns phone access
+    /// off. For a laptop that may have been copied, one whose data came from a
+    /// backup, and one whose key is gone.
+    pub async fn reset(&self) -> Result<(), String> {
+        let mut running = self.running.lock().await;
+        stop(&mut running).await;
+        let (host, keys) = (self.host.clone(), self.keys.clone());
+        let now = (self.options.wall)();
+        blocking(move || {
+            let name = id();
+            let key = KeyId::new(KeyRole::Host, &name).map_err(|e| e.to_string())?;
+            let public_key = hex(&keys.create(&key).map_err(|e| e.to_string())?);
+            let mut store = host.store.lock().unwrap();
+            let reset = store.reset_phone_access(&public_key, &name, now);
+            drop(store);
+            if reset.is_err() {
+                // The old key is still the recorded one.
+                let _ = keys.delete(&key);
+                return reset;
+            }
+            delete_other_host_keys(&*keys, &key);
+            Ok(())
+        })
+        .await??;
+        *self.problem.lock().unwrap() = None;
+        Ok(())
+    }
     /// The port in use, or none when nothing is listening.
     pub async fn port(&self) -> Option<u16> {
         let running = self.running.lock().await;
@@ -395,9 +423,16 @@ impl PhoneAccess {
         let mut running = self.running.lock().await;
         stop(&mut running).await;
         let address = gateway.address.clone().ok_or(OFF)?;
-        let keys = self.keys.clone();
-        let recorded = gateway.public_key.clone();
-        let public_key = blocking(move || host_key(&*keys, recorded.as_deref())).await??;
+        let (host, keys) = (self.host.clone(), self.keys.clone());
+        // Read again, because a reset may have come first.
+        let found = blocking(move || {
+            let now = host.store.lock().unwrap().gateway()?;
+            let id = host_key_id(&now).map_err(|e| e.to_string())?;
+            let public_key = host_key(&*keys, &id, now.public_key.as_deref())?;
+            Ok::<_, String>((now.key_name, id, public_key))
+        });
+        let (key_name, host_key, public_key) = found.await??;
+        gateway.key_name = key_name;
         gateway.public_key = Some(public_key.clone());
         let port = gateway.port;
         let listener = TcpListener::bind(("127.0.0.1", port)).await.map_err(|e| {
@@ -421,6 +456,7 @@ impl PhoneAccess {
         let server = Arc::new(Server {
             host: self.host.clone(),
             keys: self.keys.clone(),
+            host_key,
             host_id,
             public_key,
             authority: address
@@ -532,22 +568,37 @@ fn paired_logins(store: &Store) -> Result<HashSet<String>, String> {
 fn no_phones(store: &Store) -> Result<bool, String> {
     Ok(store.devices()?.iter().all(|d| d.revoked_at.is_some()))
 }
+fn host_key_id(gateway: &Gateway) -> Result<KeyId, KeyError> {
+    let name = gateway.key_name.as_deref().unwrap_or(HOST_KEY);
+    KeyId::new(KeyRole::Host, name)
+}
+/// Deletes laptop keys that a reset replaced and couldn't delete, or made and
+/// never used. If this fails, the next start tries again.
+fn delete_other_host_keys(keys: &dyn KeyStore, current: &KeyId) {
+    for key in keys.list(KeyRole::Host).unwrap_or_default() {
+        if key != *current {
+            let _ = keys.delete(&key);
+        }
+    }
+}
 /// The laptop's public key, in hex. A key is made only if none was ever
 /// recorded. After that, one that is missing or different is an error: a new
 /// one would look like an impostor to every paired phone.
-fn host_key(keys: &dyn KeyStore, recorded: Option<&str>) -> Result<String, String> {
-    let id = KeyId::new(KeyRole::Host, HOST_KEY).map_err(|e| e.to_string())?;
+fn host_key(keys: &dyn KeyStore, id: &KeyId, recorded: Option<&str>) -> Result<String, String> {
     let found = match recorded {
-        Some(_) => keys.public_key(&id),
+        Some(_) => keys.public_key(id),
         // It exists when the app ended before recording it. No phone knows it.
-        None => match keys.create(&id) {
-            Err(KeyError::Exists) => keys.public_key(&id),
+        None => match keys.create(id) {
+            Err(KeyError::Exists) => keys.public_key(id),
             other => other,
         },
     };
     let found = hex(&found.map_err(|e| e.to_string())?);
     if recorded.is_some_and(|recorded| recorded != found) {
         return Err("This laptop's key for phone access has changed.".into());
+    }
+    if recorded.is_some() {
+        delete_other_host_keys(keys, id);
     }
     Ok(found)
 }
@@ -812,6 +863,7 @@ struct Server {
     keys: Arc<dyn KeyStore>,
     options: Options,
     host_id: String,
+    host_key: KeyId,
     public_key: String,
     /// The address phones use, and the `Host` header that goes with it.
     address: String,
@@ -1078,8 +1130,7 @@ impl Server {
         })
     }
     fn sign(&self, text: &[u8]) -> Result<Vec<u8>, KeyError> {
-        let id = KeyId::new(KeyRole::Host, HOST_KEY)?;
-        self.keys.sign(&id, text, Consent::NotNeeded)
+        self.keys.sign(&self.host_key, text, Consent::NotNeeded)
     }
     /// Accepts connections until told to stop, or until phone access is off in
     /// the store. Dropping `open` ends every connection.
@@ -1245,17 +1296,21 @@ impl Server {
             return self.stranger(route, login, body, connection).await;
         }
 
-        // Only a message has a body.
-        if route != Route::Submit && !body.is_end_stream() {
+        let limit = match route {
+            Route::Submit => MAX_SUBMISSION,
+            Route::Key => MAX_BODY,
+            _ => 0,
+        };
+        if limit == 0 && !body.is_end_stream() {
             return Err(ErrorCode::Invalid);
         }
         let header = single(&parts, header::AUTHORIZATION).ok_or(ErrorCode::Unauthorized)?;
         let authorization = Authorization::parse(header).map_err(|_| ErrorCode::Unauthorized)?;
         // The place is kept until the signature was checked, which has to read
         // the whole body too.
-        let (body, place) = if route == Route::Submit {
+        let (body, place) = if limit > 0 {
             let (body, place) = self
-                .submission(&authorization.device, &login, body, connection)
+                .submission(&authorization.device, &login, body, limit, connection)
                 .await?;
             (body, Some(place))
         } else {
@@ -1272,6 +1327,26 @@ impl Server {
                 .into(),
         };
         let device = signed.authorization.device.clone();
+        let nonce = signed.authorization.nonce;
+        let answer = self.signed(route, signed, login, place, connection).await;
+        // It is said only after the phone's signature was found to be good.
+        if answer.as_ref().err() == Some(&ErrorCode::Revoked) {
+            let server = self.clone();
+            let revoked = blocking(move || server.revoked(&device, &nonce)).await;
+            return revoked.map_err(unavailable)?;
+        }
+        answer
+    }
+    /// A request that says which phone it is from.
+    async fn signed(
+        self: &Arc<Self>,
+        route: Route,
+        signed: Signed,
+        login: String,
+        place: Option<Place<'_>>,
+        connection: &Arc<Connection>,
+    ) -> Result<Response, ErrorCode> {
+        let device = signed.authorization.device.clone();
         let until = signed.authorization.ts.saturating_add(WINDOW_MS);
         let server = self.clone();
         if let Route::PairingState(id) = route {
@@ -1285,16 +1360,23 @@ impl Server {
             .map_err(unavailable)?;
         }
         let needs = route.needs();
-        let body = blocking(move || {
-            server.authorize(&signed, &login, needs)?;
-            Ok::<_, ErrorCode>(signed.body)
+        let checked = blocking(move || {
+            let phone = server.authorize(&signed, &login, needs)?;
+            Ok::<_, ErrorCode>((phone, signed.body))
         });
-        let body = body.await.map_err(unavailable)??;
+        let (phone, body) = checked.await.map_err(unavailable)??;
         drop(place);
-        self.verified(connection, &device)?;
-        self.act(route, device, body, until, connection).await
+        self.verified(connection, &phone.id)?;
+        self.act(route, phone, body, until, connection).await
     }
-    /// Receives a message for a phone that is paired and has this login. Whether
+    /// Tells a phone that it was removed, in a way that only this laptop can.
+    fn revoked(&self, device: &str, nonce: &[u8; 16]) -> Result<Response, ErrorCode> {
+        let (status, message) = explain(ErrorCode::Revoked);
+        let sign = |text: &[u8]| self.sign(text);
+        let revoked = RemoteRevoked::sign(message, &self.host_id, device, nonce, sign);
+        Ok((status, Json(revoked.map_err(unavailable)?)).into_response())
+    }
+    /// Receives the body of a request for a phone that is paired and has this login. Whether
     /// that phone sent it is checked afterwards, so until then every refusal is
     /// the same and says nothing about the phone.
     async fn submission(
@@ -1302,6 +1384,7 @@ impl Server {
         device: &str,
         login: &str,
         body: Body,
+        limit: usize,
         connection: &Arc<Connection>,
     ) -> Result<(Vec<u8>, Place<'_>), ErrorCode> {
         let (server, id) = (self.clone(), device.to_string());
@@ -1311,7 +1394,7 @@ impl Server {
         known.ok_or(ErrorCode::Unauthorized)?;
         let time = self.options.limits.submission_time;
         let place = self.place(Kind::Submission, login, device, connection)?;
-        let body = self.receive(&place, body, MAX_SUBMISSION, time).await?;
+        let body = self.receive(&place, body, limit, time).await?;
         Ok((body, place))
     }
     /// Reads a body until another request needs its place.
@@ -1410,7 +1493,7 @@ impl Server {
         signed: &Signed,
         login: &str,
         needs: &[Capability],
-    ) -> Result<(), ErrorCode> {
+    ) -> Result<Verified, ErrorCode> {
         let id = &signed.authorization.device;
         let device = self.host.store.lock().unwrap().device_record(id);
         let device = device.map_err(unavailable)?;
@@ -1430,16 +1513,22 @@ impl Server {
         // request itself to meet it.
         let mut store = self.host.store.lock().unwrap();
         let _ = store.touch_device(id, (self.options.wall)());
-        Ok(())
+        Ok(Verified {
+            id: device.id,
+            key: device.public_key,
+            nonce: signed.authorization.nonce,
+        })
     }
     /// Whether the phone may still do this. Asked under the same lock as the
-    /// read or the change it is for, so removing a phone or turning phone
-    /// access off can't come in between.
-    fn still(store: &Store, device: &str, needs: &[Capability]) -> Result<(), ErrorCode> {
+    /// read or the change it is for, so removing a phone, replacing its key or
+    /// turning phone access off can't come in between.
+    fn still(store: &Store, phone: &Verified, needs: &[Capability]) -> Result<(), ErrorCode> {
         if !store.gateway().map_err(unavailable)?.enabled {
             return Err(ErrorCode::Unavailable);
         }
-        let device = store.device_record(device).map_err(unavailable)?;
+        let device = store.device_record(&phone.id).map_err(unavailable)?;
+        // A request counts for as long as the key that signed it does.
+        let device = device.filter(|device| device.public_key == phone.key);
         let device = device.ok_or(ErrorCode::Unauthorized)?;
         if device.revoked_at.is_some() {
             return Err(ErrorCode::Revoked);
@@ -1509,7 +1598,7 @@ impl Server {
     async fn act(
         self: &Arc<Self>,
         route: Route,
-        device: String,
+        phone: Verified,
         body: Vec<u8>,
         until: u64,
         connection: &Arc<Connection>,
@@ -1517,37 +1606,38 @@ impl Server {
         let server = self.clone();
         let needs = route.needs();
         if let Route::Stream(id) = route {
-            let (task, phone) = (id.clone(), device.clone());
-            blocking(move || server.view(&task, &phone))
+            let (task, asker) = (id.clone(), phone.clone());
+            blocking(move || server.view(&task, &asker))
                 .await
                 .map_err(unavailable)??;
-            return Ok(self.stream(id, device, connection.clone()));
+            return Ok(self.stream(id, phone, connection.clone()));
         }
         blocking(move || match route {
             Route::Tasks { before } => {
-                Ok(Json(server.tasks(before.as_deref(), &device)?).into_response())
+                Ok(Json(server.tasks(before.as_deref(), &phone)?).into_response())
             }
-            Route::Task(id) => Ok(Json(server.view(&id, &device)?).into_response()),
+            Route::Task(id) => Ok(Json(server.view(&id, &phone)?).into_response()),
             Route::Cancel(id) => {
-                server.view(&id, &device)?;
+                server.view(&id, &phone)?;
                 let mut refused = ErrorCode::Unavailable;
                 let cancelled = server.host.cancel_if(&id, |store| {
-                    Self::still(store, &device, needs).map_err(|code| {
+                    Self::still(store, &phone, needs).map_err(|code| {
                         refused = code;
                         String::new()
                     })
                 });
                 cancelled.map_err(|_| refused)?;
-                Ok(Json(server.view(&id, &device)?).into_response())
+                Ok(Json(server.view(&id, &phone)?).into_response())
             }
-            Route::Submit => server.submit(&json(&body)?, &device, needs, until),
+            Route::Submit => server.submit(&json(&body)?, &phone, needs, until),
             Route::Operation(id) => {
-                let task = server.operation(&id, &device, needs)?;
-                Ok(Json(server.view(&task, &device)?).into_response())
+                let task = server.operation(&id, &phone, needs)?;
+                Ok(Json(server.view(&task, &phone)?).into_response())
             }
+            Route::Key => Ok(Json(server.change_key(&json(&body)?, &phone)?).into_response()),
             Route::Leave => {
-                let still = |store: &Store| Self::still(store, &device, needs);
-                server.remove(&device, |store| still(store).map_err(Refused))?;
+                let still = |store: &Store| Self::still(store, &phone, needs);
+                server.remove(&phone.id, |store| still(store).map_err(Refused))?;
                 Ok(Json(serde_json::json!({})).into_response())
             }
             // Handled before a phone is authorized, or just above.
@@ -1564,11 +1654,11 @@ impl Server {
     fn submit(
         &self,
         request: &RemoteSubmit,
-        device: &str,
+        phone: &Verified,
         needs: &[Capability],
         until: u64,
     ) -> Result<Response, ErrorCode> {
-        let still = |store: &Store| Self::still(store, device, needs);
+        let still = |store: &Store| Self::still(store, phone, needs);
         let in_time = |store: &Store| {
             still(store)?;
             // It may have waited for the store since its time was checked.
@@ -1577,9 +1667,9 @@ impl Server {
             }
             Ok(())
         };
-        let refused = match self.host.submit_remote(device, request, in_time) {
+        let refused = match self.host.submit_remote(&phone.id, request, in_time) {
             Ok(task) => {
-                let view = self.view(&task.id, device);
+                let view = self.view(&task.id, phone);
                 let view = view.map_err(|_| ErrorCode::Unavailable)?;
                 return Ok(Json(view).into_response());
             }
@@ -1598,7 +1688,7 @@ impl Server {
                  ORDER BY rowid DESC LIMIT 1";
             texts(&store, sql, [conversation]).map_err(unavailable)?
         };
-        let task = self.view(newest.first().ok_or(refused)?, device)?;
+        let task = self.view(newest.first().ok_or(refused)?, phone)?;
         let (status, message) = explain(refused);
         let changed = RemoteChanged {
             code: refused,
@@ -1607,13 +1697,46 @@ impl Server {
         };
         Ok((status, Json(changed)).into_response())
     }
+    /// Replaces the phone's key. A phone that got no answer sends the same new
+    /// key again, signed with whichever of the two is current, and gets the same
+    /// answer for as long as the new key is current.
+    fn change_key(&self, change: &KeyChange, phone: &Verified) -> Result<KeyChanged, ErrorCode> {
+        let valid =
+            valid_key(&change.public_key) && change.verify(&self.host_id, &phone.id).is_ok();
+        if !valid {
+            return Err(ErrorCode::Invalid);
+        }
+        // Signed first: a laptop that can't answer must not change the key.
+        let sign = |text: &[u8]| self.sign(text);
+        let key = &change.public_key;
+        let changed = KeyChanged::sign(key, &self.host_id, &phone.id, &phone.nonce, sign);
+        let changed = changed.map_err(unavailable)?;
+        let mut store = self.host.store.lock().unwrap();
+        Self::still(&store, phone, &[])?;
+        if phone.key != *key {
+            let device = store.device_record(&phone.id).map_err(unavailable)?;
+            if device.is_some_and(|device| device.approval_key.as_ref() == Some(key)) {
+                return Err(ErrorCode::Invalid);
+            }
+            let change = |device: &mut Device| device.public_key = key.clone();
+            store
+                .change_device(&phone.id, change)
+                .map_err(unavailable)?;
+        }
+        Ok(changed)
+    }
     /// The task that an operation started. The answer is final once the request
     /// that carried the operation is out of date: starting the task asks for
     /// the time under the lock that is held here.
-    fn operation(&self, id: &str, device: &str, needs: &[Capability]) -> Result<String, ErrorCode> {
+    fn operation(
+        &self,
+        id: &str,
+        phone: &Verified,
+        needs: &[Capability],
+    ) -> Result<String, ErrorCode> {
         let key = operation_key(id);
         let store = self.host.store.lock().unwrap();
-        Self::still(&store, device, needs)?;
+        Self::still(&store, phone, needs)?;
         let sql = "SELECT id FROM tasks WHERE idempotency_key=?1";
         let found = texts(&store, sql, [&key]).map_err(unavailable)?.pop();
         // It did arrive if the conversation it started was deleted since.
@@ -1632,11 +1755,11 @@ impl Server {
     // The desktop window waits for the store too. So these copy text while they
     // hold it, and read that text after letting go.
 
-    fn tasks(&self, before: Option<&str>, device: &str) -> Result<RemoteTasks, ErrorCode> {
+    fn tasks(&self, before: Option<&str>, phone: &Verified) -> Result<RemoteTasks, ErrorCode> {
         self.host.healthy().map_err(unavailable)?;
         let (rows, grants, names) = {
             let store = self.host.store.lock().unwrap();
-            Self::still(&store, device, &[Capability::View])?;
+            Self::still(&store, phone, &[Capability::View])?;
             let rows = page(&store, before).map_err(unavailable)?;
             let grants = texts(&store, "SELECT data FROM grants", []);
             (
@@ -1653,7 +1776,7 @@ impl Server {
             let task: Task = parse(text)?;
             let conversation = &task.conversation_id;
             if !titles.contains_key(conversation) {
-                let title = self.title(conversation, device)?;
+                let title = self.title(conversation, phone)?;
                 titles.insert(conversation.clone(), title);
             }
             // None if it was deleted a moment ago, and its tasks with it.
@@ -1676,14 +1799,14 @@ impl Server {
         })
     }
     /// A conversation can hold megabytes, so each is copied on its own.
-    fn title(&self, conversation: &str, device: &str) -> Result<Option<String>, ErrorCode> {
+    fn title(&self, conversation: &str, phone: &Verified) -> Result<Option<String>, ErrorCode> {
         #[derive(serde::Deserialize)]
         struct Title {
             title: String,
         }
         let text = {
             let store = self.host.store.lock().unwrap();
-            Self::still(&store, device, &[Capability::View])?;
+            Self::still(&store, phone, &[Capability::View])?;
             let sql = "SELECT data FROM conversations WHERE id=?1";
             texts(&store, sql, [conversation]).map_err(unavailable)?
         };
@@ -1691,11 +1814,11 @@ impl Server {
         Ok(title.map(|t| t.title))
     }
     /// The task as this phone may see it now.
-    fn view(&self, id: &str, device: &str) -> Result<RemoteTask, ErrorCode> {
+    fn view(&self, id: &str, phone: &Verified) -> Result<RemoteTask, ErrorCode> {
         self.host.healthy().map_err(unavailable)?;
         let ([task, conversation, approvals, grant], names) = {
             let store = self.host.store.lock().unwrap();
-            Self::still(&store, device, &[Capability::View])?;
+            Self::still(&store, phone, &[Capability::View])?;
             let read = |sql| texts(&store, sql, [id]).map_err(unavailable);
             let texts = [
                 read("SELECT data FROM tasks WHERE id=?1")?,
@@ -1732,7 +1855,7 @@ impl Server {
     fn stream(
         self: &Arc<Self>,
         task: String,
-        device: String,
+        phone: Verified,
         connection: Arc<Connection>,
     ) -> Response {
         connection.streaming.store(true, Ordering::SeqCst);
@@ -1740,24 +1863,24 @@ impl Server {
         // are merged into the next one.
         let (updates, mut waiting) = mpsc::channel::<Event>(1);
         let end = Arc::new(Notify::new());
-        if let Some(phone) = self.phones.lock().unwrap().get_mut(&device) {
-            phone.streams.push(end.clone());
+        if let Some(open) = self.phones.lock().unwrap().get_mut(&phone.id) {
+            open.streams.push(end.clone());
             // A phone that lost its connection opens a new stream before the
             // laptop knows that the old one is dead. So the oldest one goes.
-            while phone.streams.len() > MAX_STREAMS {
-                phone.streams.remove(0).notify_one();
+            while open.streams.len() > MAX_STREAMS {
+                open.streams.remove(0).notify_one();
             }
         }
         let server = self.clone();
         tokio::spawn(async move {
             tokio::select! {
-                () = server.feed(&task, &device, &updates) => {}
+                () = server.feed(&task, &phone, &updates) => {}
                 () = updates.closed() => {}
                 () = end.notified() => {}
                 () = tokio::time::sleep(server.options.limits.stream_time) => {}
             }
-            if let Some(phone) = server.phones.lock().unwrap().get_mut(&device) {
-                phone.streams.retain(|open| !Arc::ptr_eq(open, &end));
+            if let Some(open) = server.phones.lock().unwrap().get_mut(&phone.id) {
+                open.streams.retain(|stream| !Arc::ptr_eq(stream, &end));
             }
             // Ends the response. If nobody reads it, end the connection too.
             drop(updates);
@@ -1773,13 +1896,13 @@ impl Server {
     /// Sends the task, then what changes, until the phone may not see it or
     /// there is nothing left to see. It waits for the store to change and never
     /// touches the task, so losing a stream has no effect on the work.
-    async fn feed(self: &Arc<Self>, task: &str, device: &str, updates: &mpsc::Sender<Event>) {
+    async fn feed(self: &Arc<Self>, task: &str, phone: &Verified, updates: &mpsc::Sender<Event>) {
         let mut changes = self.changes.clone();
         let mut shown: Option<RemoteTask> = None;
         loop {
             changes.mark_unchanged();
-            let (server, task, device) = (self.clone(), task.to_string(), device.to_string());
-            let next = blocking(move || server.view(&task, &device)).await;
+            let (server, task, phone) = (self.clone(), task.to_string(), phone.clone());
+            let next = blocking(move || server.view(&task, &phone)).await;
             let Ok(Ok(next)) = next else { return };
             let update = match &shown {
                 None => Some(RemoteUpdate::Task(next.clone())),
@@ -1876,6 +1999,8 @@ enum Route {
     Submit,
     /// Whether this phone's message arrived, by its operation ID.
     Operation(String),
+    /// The phone replaces its key.
+    Key,
     /// The phone removes itself.
     Leave,
 }
@@ -1904,6 +2029,7 @@ impl Route {
             ("POST", ["tasks", task, "cancel"]) => Self::Cancel(id(task)?),
             ("POST", ["tasks"]) => Self::Submit,
             ("GET", ["operations", operation]) => Self::Operation(id(operation)?),
+            ("POST", ["device", "keys"]) => Self::Key,
             ("DELETE", ["device"]) => Self::Leave,
             _ => return None,
         })
@@ -1915,10 +2041,19 @@ impl Route {
             // These answer with the task.
             Self::Cancel(_) => &[Capability::View, Capability::Cancel],
             Self::Submit | Self::Operation(_) => &[Capability::View, Capability::Submit],
-            // Leaving needs no permission. The others aren't for paired phones.
-            Self::Leave | Self::Hello | Self::Claim(_) | Self::PairingState(_) => &[],
+            // Leaving and a new key need no permission. The others aren't for
+            // paired phones.
+            Self::Key | Self::Leave | Self::Hello | Self::Claim(_) | Self::PairingState(_) => &[],
         }
     }
+}
+/// The phone a request came from, and the key that verified its signature.
+#[derive(Clone)]
+struct Verified {
+    id: String,
+    key: String,
+    /// The request's, for an answer that has to belong to it.
+    nonce: [u8; 16],
 }
 /// A request as it was signed.
 struct Signed {

@@ -1,5 +1,5 @@
 // The phone's side of phone access, which isn't finished: no release build
-// contains it, and nothing calls it before the phone's screens exist.
+// contains it.
 #[cfg(any(test, all(mobile, debug_assertions)))]
 #[allow(dead_code)]
 mod companion;
@@ -21,6 +21,10 @@ mod http_tests;
 // Keys for phone access, which release builds don't have yet.
 #[allow(dead_code)]
 mod keys;
+// What the phone's screens show about the laptop, wherever its client is.
+#[cfg(any(test, all(mobile, debug_assertions)))]
+#[cfg_attr(test, allow(dead_code))]
+mod laptop;
 mod models;
 mod note_request;
 // Phone tools: the registry and executor the host will use once phone control
@@ -412,9 +416,13 @@ fn override_interface_style(window: &tauri::WebviewWindow, theme: Option<tauri::
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let native = FlareNative::new(FlareNative::platform_threads());
-    tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_phone::init())
+        .plugin(tauri_plugin_phone::init());
+    // The camera, for a laptop's pairing code.
+    #[cfg(all(target_os = "ios", debug_assertions))]
+    let builder = builder.plugin(tauri_plugin_barcode_scanner::init());
+    builder
         .setup(move |app| {
             let data = app.path().app_data_dir();
             let models = data
@@ -460,6 +468,10 @@ pub fn run() {
             #[cfg(all(desktop, debug_assertions, not(test)))]
             if let Ok(host) = &initialized {
                 phone_access(app, host.clone());
+            }
+            #[cfg(all(mobile, debug_assertions))]
+            if let Ok(host) = &initialized {
+                laptop::commands::start(app, host.clone());
             }
             app.manage(ManagedHost(initialized));
             #[cfg(target_os = "ios")]
@@ -513,9 +525,41 @@ pub fn run() {
             #[cfg(all(desktop, debug_assertions))]
             phones::phones_remove,
             #[cfg(all(desktop, debug_assertions))]
+            phones::phones_reset,
+            #[cfg(all(desktop, debug_assertions))]
             phones::phones_pair,
             #[cfg(all(desktop, debug_assertions))]
             phones::phones_end_pairing,
+            #[cfg(all(mobile, debug_assertions))]
+            laptop::commands::companion_status,
+            #[cfg(all(mobile, debug_assertions))]
+            laptop::commands::companion_pair,
+            #[cfg(all(mobile, debug_assertions))]
+            laptop::commands::companion_ask_again,
+            #[cfg(all(mobile, debug_assertions))]
+            laptop::commands::companion_end_pairing,
+            #[cfg(all(mobile, debug_assertions))]
+            laptop::commands::companion_dismiss_notice,
+            #[cfg(all(mobile, debug_assertions))]
+            laptop::commands::companion_refresh,
+            #[cfg(all(mobile, debug_assertions))]
+            laptop::commands::companion_older,
+            #[cfg(all(mobile, debug_assertions))]
+            laptop::commands::companion_watch,
+            #[cfg(all(mobile, debug_assertions))]
+            laptop::commands::companion_unwatch,
+            #[cfg(all(mobile, debug_assertions))]
+            laptop::commands::companion_stop,
+            #[cfg(all(mobile, debug_assertions))]
+            laptop::commands::companion_send_again,
+            #[cfg(all(mobile, debug_assertions))]
+            laptop::commands::companion_dismiss,
+            #[cfg(all(mobile, debug_assertions))]
+            laptop::commands::companion_forget,
+            #[cfg(all(mobile, debug_assertions))]
+            laptop::commands::companion_background,
+            #[cfg(all(mobile, debug_assertions))]
+            laptop::commands::companion_foreground,
         ])
         .run(tauri::generate_context!())
         .expect("failed to run Flare Desk");

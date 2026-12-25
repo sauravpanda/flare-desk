@@ -62,6 +62,19 @@ fn keeps_its_promises(store: &dyn KeyStore) {
     assert_eq!(store.public_key(&device), Err(KeyError::Missing));
     let second = store.create(&other).unwrap();
     assert_ne!(second, public);
+
+    // The list has each key of the role asked for, and no other.
+    let listed = |role| {
+        let mut names: Vec<_> = store.list(role).unwrap();
+        names.sort_by(|a, b| a.name().cmp(b.name()));
+        names
+    };
+    assert_eq!(listed(KeyRole::Host), [id.clone(), other.clone()]);
+    assert_eq!(listed(KeyRole::Device), []);
+    store.create(&device).unwrap();
+    assert_eq!(listed(KeyRole::Device), [device.clone()]);
+    store.delete(&device).unwrap();
+    assert_eq!(listed(KeyRole::Device), []);
     assert_eq!(
         hello.verify(NONCE, ADDRESS, &second),
         Err(AuthError::BadSignature)
@@ -130,6 +143,7 @@ fn a_platform_without_a_store_refuses_everything() {
     assert_eq!(NoStore.public_key(&id), Err(KeyError::Unsupported));
     let signed = NoStore.sign(&id, b"text", Consent::NotNeeded);
     assert_eq!(signed, Err(KeyError::Unsupported));
+    assert_eq!(NoStore.list(KeyRole::Host), Err(KeyError::Unsupported));
     assert_eq!(NoStore.protection(), Protection::None);
 }
 #[test]
@@ -367,6 +381,13 @@ mod temporary_keychain {
             .unwrap();
         assert_eq!(started.public_key(&device), Err(KeyError::Damaged));
         assert_eq!(started.create(&device), Err(KeyError::Exists));
+        // It is listed all the same. Another app's item isn't.
+        SecKeychain::open(&temporary.path)
+            .unwrap()
+            .add_generic_password("another.app", "device.other", b"theirs")
+            .unwrap();
+        assert_eq!(started.list(KeyRole::Device), Ok(vec![device.clone()]));
+        assert_eq!(started.list(KeyRole::Host), Ok(vec![id.clone()]));
         assert_eq!(
             format!("{started:?}"),
             "Keychain { service: \"test.flare-desk.phone-access\", .. }"

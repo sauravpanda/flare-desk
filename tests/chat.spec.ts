@@ -290,6 +290,44 @@ test("the page header keeps its size at each width", async ({ page }) => {
   }
 });
 
+// 720 is the smallest window the desktop app allows (tauri.conf.json).
+for (const width of [600, 601, 719, 720, 721])
+  for (const input of ["mouse", "keyboard"] as const)
+    test(`a saved conversation opens at ${width} wide by ${input}`, async ({
+      page,
+    }) => {
+      await page.route("**/v1/chat/completions", (route) =>
+        route.fulfill({
+          contentType: "text/event-stream",
+          body: 'data: {"choices":[{"delta":{"content":"A saved reply."}}]}\n\ndata: [DONE]\n\n',
+        }),
+      );
+      await page.setViewportSize({ width, height: 820 });
+      await page.goto("/");
+      const message = page.getByRole("textbox", { name: "Message Flare" });
+      await message.fill("Saved question");
+      await message.press("Enter");
+      const reply = page.getByText("A saved reply.");
+      await expect(reply).toBeVisible();
+      await page.reload();
+      await expect(message).toBeVisible();
+      await expect(reply).toBeHidden();
+
+      const use = async (name: string) => {
+        const button = page.getByRole("button", { name, exact: true });
+        if (input === "mouse") return button.click();
+        for (let presses = 0; presses < 20; presses++) {
+          await page.keyboard.press("Tab");
+          if (await button.evaluate((b) => b === document.activeElement))
+            return page.keyboard.press("Enter");
+        }
+        throw new Error(`Tab never reached ${name}`);
+      };
+      if (width <= 600) await use("Toggle conversation history");
+      await use("Saved question");
+      await expect(reply).toBeVisible();
+    });
+
 test.describe("phone layout", () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
 

@@ -549,6 +549,9 @@ impl KeyStore for Keys {
     fn delete(&self, id: &KeyId) -> Result<(), KeyError> {
         self.keys.delete(id)
     }
+    fn list(&self, role: KeyRole) -> Result<Vec<KeyId>, KeyError> {
+        self.keys.list(role)
+    }
 }
 struct Phone {
     host: Arc<Host>,
@@ -585,6 +588,7 @@ impl Phone {
             options: Options {
                 limits: quick(),
                 stand_in: Some(authority),
+                loopback: None,
             },
             _files: files,
         }
@@ -599,6 +603,7 @@ impl Phone {
             address: laptop.address.clone(),
             device_id: "phone-1".into(),
             key_name: "key-1".into(),
+            next_key_name: None,
             unanswered: None,
         };
         let key = phone.keys.create(&device_key(&record).unwrap()).unwrap();
@@ -2074,3 +2079,6 @@ async fn pairing_again_and_a_restart_work_through_the_real_gateway() {
     assert_eq!(phone.keys(), (2, 1));
     laptop.access.turn_off().await.unwrap();
 }
+
+#[path = "laptop_tests.rs"]
+mod laptop_tests;

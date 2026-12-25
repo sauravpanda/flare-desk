@@ -83,7 +83,7 @@ No secret goes into SQLite, settings, exports, diagnostics or logs. Public keys,
 
 **Laptop.** macOS has two keychains. The newer data protection keychain needs entitlements authorized by a provisioning profile ([TN3137](https://developer.apple.com/documentation/technotes/tn3137-on-mac-keychains)). Desk has no signed release yet, so it uses the login keychain now and moves when signing exists. The key is read once per run, so greetings to strangers don't each become a keychain request. The keychain item is named after the app's identifier, which keeps a test copy of the app apart from the installed one. If the host key is missing or unreadable, the gateway stays off and says why. It never silently makes a new identity, because that would look like an impostor to every phone.
 
-A `KeyStore` trait hides these behind three implementations: platform, software (Simulator and debug), and in-memory (tests). The software one does not exist in a release build for a real device, so nothing can select it. Creating a key is a separate call that fails if one is there, and a store that can't ask for Face ID or the passcode refuses to hold an approval key.
+A `KeyStore` trait hides these behind three implementations: platform, software (Simulator and debug), and in-memory (tests). The software one does not exist in a release build for a real device, so nothing can select it. The store can also list its keys by name. At start, before a pairing can begin, the phone deletes its device keys that no record of a laptop names, which a pairing or rotation that was cut short leaves behind. It deletes nothing if the records can't be read. Creating a key is a separate call that fails if one is there, and a store that can't ask for Face ID or the passcode refuses to hold an approval key.
 
 ## Pairing ceremony
 
@@ -121,7 +121,8 @@ Rules:
 - Nothing in the ceremony names the laptop. The phone calls it by the first part of its address, such as "studio", which is only a label on the phone.
 - The device row is written only after the laptop confirms.
 - Scanning uses Tauri's barcode scanner plugin, which needs `NSCameraUsageDescription`. Desk does not register a link scheme for pairing: iOS lets another app claim the same custom scheme, and the link would carry the secret.
-- A phone can pair with several laptops in the data model. The first interface shows one.
+- A phone can pair with several laptops in the data model. The first interface shows one, and refuses a code from another laptop until the first is forgotten, so no pairing is out of sight.
+- The camera is drawn behind the page, which becomes see-through except for a label and **Cancel**. The plugin's own full-screen view has no way to cancel.
 
 ### Pairing again
 
@@ -132,7 +133,11 @@ If the laptop no longer knows the pairing when the phone asks for the result, it
 ### Rotation
 
 - **Phone key.** "Renew this phone's key" creates a second key and sends its public half, signed by both keys. The laptop swaps them in one transaction. The phone keeps both until it gets an answer, so a lost reply can't lock it out.
-- **Laptop key.** "Reset phone access" makes a new host key and revokes every phone. Each has to pair again. This is for a laptop that may have been copied, and for one whose data was restored from a backup: the restored database again lists phones that were removed since the backup. The guide for users should say so.
+  - The body of `POST /v1/device/keys` is `{publicKey, proof}`. The current key signs the request, and the new key signs `proof` over the host ID, the device ID and itself.
+  - The answer is `{publicKey, signature}`. The laptop signs it over the host ID, the device ID, the request's nonce and the new key, and the phone keeps its old key until it has checked that. The laptop signs before it swaps, so one that can't sign changes nothing.
+  - Before it asks, the phone saves the new key's name next to the old one's. After a lost reply it sends the same new key again, signed with the old key, and if that is `unauthorized`, with the new one. For as long as the new key is current, the laptop answers that repeat with a signature and changes nothing. The phone never offers another key in the meantime, so a request that arrives late can only lead to a key it has.
+  - A request counts only while the key that signed it is the phone's. Its key is compared again under the store lock with every read and change. So what the old key asked for does nothing after the swap, and streams it opened close.
+- **Laptop key.** "Reset phone access" makes a new host key under a new name, revokes every phone and turns phone access off, all in one transaction, and then deletes the old key. If that is cut short, the next start deletes the laptop's other keys, but only after it has found the recorded one. Each phone has to pair again. It can't check a `revoked` answer that the new key signed, so it deletes nothing by itself and its user removes the laptop there. The reset is also the way out when the key is missing. This is for a laptop that may have been copied, and for one whose data was restored from a backup: the restored database again lists phones that were removed since the backup. The guide for users should say so.
 - **Address.** The user can edit the address on the phone when the laptop or tailnet is renamed. The phone accepts it only if the machine there proves it holds the pinned host key, so changing the address needs no new pairing.
 
 - **Approval key.** The laptop accepts the first one from a phone that was given `approve`. Replacing it needs a confirmation on the laptop, so a stolen device key can't add its own approver.
@@ -143,9 +148,11 @@ There is no scheduled rotation. The keys can't be exported, so a timer would add
 
 On the laptop, **Remove** sets `revokedAt` on the device row. The row is kept, as a revoked folder grant is, so the activity record stays explainable. From that commit:
 
-- new requests from the phone get `403 revoked`, and its open streams close;
+- new requests from the phone get `403 revoked`, signed by the laptop, and its open streams close;
 - an approval it already sent, and the laptop already committed, finishes;
 - its running tasks continue, because the laptop owns them. The dialog offers "Also stop the task this phone started".
+
+The laptop signs `revoked` over the host ID, the device ID and the nonce of the request it refuses, and says it only to a phone whose own signature is good. The phone deletes nothing without that signature. `unauthorized` is never signed and proves nothing: it is also the answer for a removed phone's message or new key, whose body isn't read. Removing the last phone turns phone access off, so that phone gets no answer at all until access is on again.
 
 When the phone learns it was revoked, it deletes its keys and the views it holds, and offers to pair again. "Forget this laptop" on the phone does the same and also asks the laptop to revoke it. The phone tries once and briefly, and deletes its own part in any case. It then says whether the laptop was told, was not, or may have been: a lost answer doesn't prove that the laptop still lists the phone.
 
@@ -169,7 +176,7 @@ In this order, so that the cheap checks run first:
 6. The time is within 60 seconds of the gateway's clock and not before this run of the gateway, and the nonce is new.
 7. The device has the capability this endpoint needs.
 
-Only submitting takes a signed body, and any other signed request that has one is refused without reading it. The signature covers the body, so it can be checked only once all of it is there. Anyone may know a phone's ID, so a body is read only if the ID belongs to a phone that is paired now and has the request's Tailscale login. Anyone else gets `unauthorized`, which doesn't say whether the phone was removed. At most two bodies are read at once for one ID. A third cuts off the one that has been arriving the longest, but none before it has had two seconds.
+Only submitting and rotation take a signed body, and any other signed request that has one is refused without reading it. The signature covers the body, so it can be checked only once all of it is there. Anyone may know a phone's ID, so a body is read only if the ID belongs to a phone that is paired now and has the request's Tailscale login. Anyone else gets `unauthorized`, which doesn't say whether the phone was removed. At most two bodies are read at once for one ID. A third cuts off the one that has been arriving the longest, but none before it has had two seconds.
 
 A removed phone can share its Tailscale login with good ones. When the requests of one paired login use up its places, a new one cuts off that login's oldest unfinished request: a greeting first, and a message only if there is no greeting and it has had its two seconds.
 
@@ -401,8 +408,8 @@ CREATE TABLE laptops(id TEXT PRIMARY KEY, data TEXT NOT NULL); -- phone: paired 
 ```
 
 - A `devices` row has the name, public keys, capabilities, Tailscale login, and the paired, last-seen and revoked times. Last-seen is written at most once a minute.
-- A `laptops` row has the name, address, host ID and public key, this phone's device ID, key labels and any unanswered operation.
-- `meta` gains `gateway`: on or off, the port, the address, the time reserved for the gateway's clock, and the public half of the laptop's key. Once that is stored, a missing private key is an error to show and not a first run.
+- A `laptops` row has the name, address, host ID and public key, this phone's device ID, the names of its key and of one that may be replacing it, and any unanswered operation.
+- `meta` gains `gateway`: on or off, the port, the address, the time reserved for the gateway's clock, and the public half and name of the laptop's key. Once that is stored, a missing private key is an error to show and not a first run.
 - `Store` gains the change counter. It moves after every commit except a last-seen time.
 
 ### Contract: `contract.rs` and `src/host/contract.ts`
@@ -411,27 +418,28 @@ There are two optional fields, so the contract version stays 1: `Task.remote { d
 
 ### Files
 
-| File                                              | Change                                                                                                                                                                                         |
-| ------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `src-tauri/src/remote.rs` (new)                   | Wire types, the projection from host types, signed text, verification, error codes. Built on every platform                                                                                    |
-| `src-tauri/src/keys.rs` (new)                     | The `KeyStore` trait and its implementations                                                                                                                                                   |
-| `src-tauri/src/devices.rs` (new)                  | Records of paired phones and laptops, and the rules for changing them                                                                                                                          |
-| `src-tauri/src/gateway.rs` (new)                  | Listener, checks, limits, pairing, endpoints, streams. Desktop and tests                                                                                                                       |
-| `src-tauri/src/phones.rs` (new)                   | The `phones_*` commands, the dialog that asks about a phone, and the drawing of the code. Desktop                                                                                              |
-| `src-tauri/src/companion.rs` (new)                | The phone's client: address rules, hello, signing, reconnecting, unanswered operations. Mobile and tests                                                                                       |
-| `src-tauri/src/host.rs`                           | `submit_remote` and `approve_remote`, and a shared inner submit. No change to the worker loop                                                                                                  |
-| `src-tauri/src/lib.rs`                            | `companion_*` commands on mobile, gateway start-up, and resume and suspend for the companion                                                                                                   |
-| `src-tauri/src/export.rs`, `diagnostics.rs`       | Drop `remote`, `decidedBy` and keys that name a phone from exports, and from files being imported. Add the two diagnostic facts                                                                |
-| `src-tauri/Cargo.toml`                            | `axum` (`default-features = false`, with `http1`, `json`, `tokio`) and `hyper` for desktop, `ring`, `qrcode`, `security-framework` for Apple, `keyring-core` with stores for Windows and Linux |
-| `src-tauri/gen/apple/project.yml`, `Info.plist`   | `NSCameraUsageDescription` and `NSFaceIDUsageDescription`                                                                                                                                      |
-| `src-tauri/capabilities/companion.json` (new)     | `barcode-scanner:allow-scan` and `allow-cancel`, for iOS only                                                                                                                                  |
-| `src/host/companion.ts` (new)                     | Typed calls and a subscription to `companion-changed` events                                                                                                                                   |
-| `src/PairedPhones.tsx`, `src/Companion.tsx` (new) | The laptop's settings section, and the phone's laptop screens                                                                                                                                  |
-| `src/App.tsx`                                     | The "On this phone / On my laptop" switch                                                                                                                                                      |
+| File                                                | Change                                                                                                                                                                                                      |
+| --------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `src-tauri/src/remote.rs` (new)                     | Wire types, the projection from host types, signed text, verification, error codes. Built on every platform                                                                                                 |
+| `src-tauri/src/keys.rs` (new)                       | The `KeyStore` trait and its implementations                                                                                                                                                                |
+| `src-tauri/src/devices.rs` (new)                    | Records of paired phones and laptops, and the rules for changing them                                                                                                                                       |
+| `src-tauri/src/gateway.rs` (new)                    | Listener, checks, limits, pairing, endpoints, streams. Desktop and tests                                                                                                                                    |
+| `src-tauri/src/phones.rs` (new)                     | The `phones_*` commands, the dialog that asks about a phone, and the drawing of the code. Desktop                                                                                                           |
+| `src-tauri/src/companion.rs` (new)                  | The phone's client: address rules, hello, signing, reconnecting, unanswered operations. Mobile and tests                                                                                                    |
+| `src-tauri/src/laptop.rs` (new)                     | The `companion_*` commands, the one open laptop, and how far a pairing is. Mobile and tests                                                                                                                 |
+| `src-tauri/src/host.rs`                             | `submit_remote` and `approve_remote`, and a shared inner submit. No change to the worker loop                                                                                                               |
+| `src-tauri/src/lib.rs`                              | `companion_*` commands on mobile, and start-up of the gateway and the companion. The page says when it is hidden or shown again, since iOS reports a glance at Control Center as leaving but not the return |
+| `src-tauri/src/export.rs`, `diagnostics.rs`         | Drop `remote`, `decidedBy` and keys that name a phone from exports, and from files being imported. Add the two diagnostic facts                                                                             |
+| `src-tauri/Cargo.toml`                              | `axum` (`default-features = false`, with `http1`, `json`, `tokio`) and `hyper` for desktop, `ring`, `qrcode`, `security-framework` for Apple, `keyring-core` with stores for Windows and Linux              |
+| `src-tauri/gen/apple/project.yml`, `Info.plist`     | `NSCameraUsageDescription` and `NSFaceIDUsageDescription`                                                                                                                                                   |
+| `src-tauri/capabilities/debug/companion.json` (new) | `barcode-scanner:allow-scan`, `allow-cancel` and `allow-request-permissions`, for iOS debug builds only                                                                                                     |
+| `src/host/companion.ts` (new)                       | Typed calls and a subscription to `companion-changed` events                                                                                                                                                |
+| `src/PairedPhones.tsx`, `src/Companion.tsx` (new)   | The laptop's settings section, and the phone's laptop screens                                                                                                                                               |
+| `src/App.tsx`                                       | The "On this phone / On my laptop" switch                                                                                                                                                                   |
 
 `companion.ts` does not implement `DeskHost`. Most of that interface has no remote meaning, and a shared one would invite sending a laptop task to the phone's own host.
 
-**No change to the content security policy.** #9 asked for a trusted host in the API client and the policy. The connection is made in Rust, so the page needs no network permission, and page content has no way to change the address. `endpoint()` in `runtime.rs` keeps its loopback-only rule. The companion's client is separate: HTTPS only, no redirects, no proxy, and normal certificate checks with no way to skip them. Only a debug Simulator build also accepts `http://127.0.0.1`, and only a debug desktop build started with a developer option accepts it without the Tailscale name and login. Release builds contain neither exception.
+**No change to the content security policy.** #9 asked for a trusted host in the API client and the policy. The connection is made in Rust, so the page needs no network permission, and page content has no way to change the address. `endpoint()` in `runtime.rs` keeps its loopback-only rule. The companion's client is separate: HTTPS only, no redirects, no proxy, and normal certificate checks with no way to skip them. The one exception is a debug build for the Simulator, which can reach the gateway on the same Mac without Tailscale: see [Two apps on one Mac](#two-apps-on-one-mac). The laptop has no exception.
 
 **iOS networking.** Apple's definition of a local network leaves out VPN interfaces ([TN3179](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy)), so reaching a tailnet address should not raise the local network prompt. App Transport Security is described for Apple's URL Loading System, which a Rust client doesn't use, and the connection is HTTPS in any case. Both are readings of the documentation, to be checked on a real phone; the Simulator doesn't implement local network privacy. Tailscale for iOS needs iOS 16, one version above Desk's minimum.
 
@@ -467,6 +475,16 @@ The phone always names where work runs: **On this phone** or **On Studio**. Lapt
 - **Leak checks:** fill a store with marker strings in every private field, then assert that none appears in any response, log line, export or diagnostic report.
 - **Interface:** Playwright with simulated IPC, as the current tests do, for each row in the table above.
 - **Two apps on one Mac:** the desktop app and the iOS Simulator over loopback, with a pasted code. This exercises the interface and lifecycle, not Tailscale.
+
+#### Two apps on one Mac
+
+A debug Simulator build started with `FLARE_DESK_LOOPBACK=<port>` stands in for Tailscale Serve itself. It sends its requests to `http://127.0.0.1:<port>` with the `Host` and `Tailscale-User-Login` headers that Serve would add. Everything else stays: the address in the code, the pinned key, the signed greeting and every signature. The gateway needs no exception, since [any program on the laptop can already do this](#checks-on-each-request), and gains nothing by it without a key. Release builds and builds for a phone don't contain it.
+
+1. Start the desktop app with `FLARE_DESK_PHONE_ACCESS=1`, open **Settings → Phones** and set it up without running the command. Any address of the right form will do, such as `https://studio.example.ts.net:7443`. Note the port in the command.
+2. Build the app with `npm run tauri ios build -- --debug --target aarch64-sim` and install it. Then start it with `SIMCTL_CHILD_FLARE_DESK_LOOPBACK=<port> xcrun simctl launch booted com.flarellm.desk`.
+3. Choose **On my laptop** and paste the code.
+
+Without anyone to answer the desktop's dialog, a stand-in laptop with a pretend model can take its place: `FLARE_DESK_STAND_IN=<empty folder> cargo test --lib a_laptop_for_the_simulator -- --ignored`. It writes the port, the code and the digits to that folder.
 
 ### Still needs real devices
 
@@ -521,7 +539,7 @@ Two rules carry over: only the owner changes a task, and a task with side effect
 
 ## Tasks
 
-Each is one PR. Tasks 1 to 7 are the thin slice: pair, list tasks, watch one, cancel it. Until task 9 lands, phone access sits behind a developer switch and is off in release builds: the gateway is compiled only into debug and test builds, and a debug build listens only when it is started with `FLARE_DESK_PHONE_ACCESS=1` and phone access is on. The controls that turn it on (Settings → Phones) are under the same switch. The exception for plain HTTP over loopback comes with the first task that needs it.
+Each is one PR. Tasks 1 to 7 are the thin slice: pair, list tasks, watch one, cancel it. Until task 9 lands, phone access sits behind a developer switch and is off in release builds: the gateway is compiled only into debug and test builds, and a debug build listens only when it is started with `FLARE_DESK_PHONE_ACCESS=1` and phone access is on. The controls that turn it on (Settings → Phones) are under the same switch. On the phone, the client, its commands, the camera and the screens are in debug builds only. The camera's usage text is in every build's `Info.plist`, which has no debug variant.
 
 | #   | Task                       | Depends on | In parallel with |
 | --- | -------------------------- | ---------- | ---------------- |
@@ -576,13 +594,13 @@ Each is one PR. Tasks 1 to 7 are the thin slice: pair, list tasks, watch one, ca
 - [x] Setup, QR code with countdown, native confirmation, list, rename and remove.
 - [x] Removing the last phone stops the gateway and shows the command that turns Serve off.
 
-**7. Phone interface.** Files: `src/Companion.tsx`, `src/host/companion.ts` (phone calls), `src/App.tsx`, the capability and plist files, `tests/companion.spec.ts`. Tasks 6 and 7 share two files; whichever lands second rebases.
+**7. Phone interface.** Files: `laptop.rs`, `laptop_tests.rs`, `src/Companion.tsx`, `src/host/companion.ts` (phone calls), `src/App.tsx`, the capability and plist files, `tests/companion.spec.ts`. Tasks 6 and 7 share two files; whichever lands second rebases.
 
-- [ ] The app keeps one `Companion` for each laptop, and opens a new one after pairing again.
-- [ ] After pairing again, or after forgetting a laptop, the screen says when the laptop may still list the old entry.
-- [ ] Scan or paste, list, watch and stop, usable with VoiceOver and the keyboard.
-- [ ] The device that runs the work is always named.
-- [ ] The slice works between the Simulator and the desktop app on one Mac.
+- [x] The app keeps one `Companion` for each laptop, and opens a new one after pairing again.
+- [x] After pairing again, or after forgetting a laptop, the screen says when the laptop may still list the old entry.
+- [ ] Scan or paste, list, watch and stop, usable with VoiceOver and the keyboard. Paste, list, watch and stop work in the Simulator, and with the keyboard in browser tests. Scanning needs a real phone, and VoiceOver has not been tried.
+- [x] The device that runs the work is always named.
+- [ ] The slice works between the Simulator and the desktop app on one Mac. Done with the real host and gateway, but with the stand-in laptop above in place of the desktop window and its dialog.
 
 **8. Submit from the phone.** Files: `host.rs`, `host_tests.rs`, `gateway.rs`, `companion.rs`, `contract.rs`, `export.rs`, `src/Companion.tsx`.
 
@@ -591,16 +609,17 @@ Each is one PR. Tasks 1 to 7 are the thin slice: pair, list tasks, watch one, ca
 - [x] The phone can't affect settings or earlier messages.
 - [x] A phone's task gets no tool results, calls, page text or custom system prompt, on either runtime. The next task from the laptop gets all of them.
 - [x] Retrying a phone's message on the laptop, or retrying that retry, keeps these limits and gets no folder, also after an export and import.
-- [ ] The phone shows `withheld` under an answer.
+- [x] The phone shows `withheld` under an answer.
 - [ ] An app killed while sending never resends by itself.
 
 **9. Hardware keys and rotation.** Files: `keys.rs`, `gateway.rs`, `companion.rs`, `src/PairedPhones.tsx`, `src/Companion.tsx`.
 
 - [ ] Checked on a real iPhone: Secure Enclave key, refused while locked, gone after a restore to another phone.
-- [ ] A lost reply during rotation leaves the phone working.
-- [ ] A request checked with the old key does nothing once the key is replaced: the key that verified it is passed to `still`, which compares it under the store lock.
-- [ ] The laptop signs its `revoked` answer over the request's nonce, and the phone deletes nothing without that signature.
-- [ ] A key left by an app that was killed in the middle of pairing is found and deleted. Today it stays in key storage unused, because `KeyStore` can't list keys.
+- [ ] A lost reply during rotation leaves the phone working. The laptop's side is done; the phone's follows in `companion.rs`.
+- [x] A request checked with the old key does nothing once the key is replaced: the key that verified it is passed to `still`, which compares it under the store lock.
+- [ ] The laptop signs its `revoked` answer over the request's nonce, and the phone deletes nothing without that signature. The laptop's side is done.
+- [ ] A key left by an app that was killed in the middle of pairing is found and deleted. `delete_unused_keys` in `devices.rs` does it; the phone has to call it at start.
+- [x] "Reset phone access" gives the laptop a new key and removes every phone, also when the old key is missing.
 - [ ] Release builds for devices can't use the software key.
 
 **10. Approve from the phone.** Files: `host.rs`, `keys.rs`, `gateway.rs`, `companion.rs`, `contract.rs`, `export.rs`, `src/Companion.tsx`, `project.yml`, `Info.plist`.
