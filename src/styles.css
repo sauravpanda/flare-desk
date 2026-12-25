@@ -1154,44 +1154,9 @@ details code {
     font-size: 7px;
   }
 }
+/* Narrow windows. The conversation list stays: only a layout with a button that
+   opens it may hide it, which are the phone and extension shells below. */
 @media (max-width: 720px) {
-  .sidebar {
-    width: 62px;
-    padding: 25px 8px 16px;
-  }
-  .brand {
-    font-size: 0;
-    padding: 0 9px 27px;
-    gap: 0;
-  }
-  .brand-icon {
-    margin: 0;
-  }
-  .brand-desk,
-  .alpha,
-  .new-chat kbd,
-  .search,
-  .section-label,
-  .conversations,
-  .local-note {
-    display: none;
-  }
-  .new-chat {
-    font-size: 0;
-    padding: 12px;
-    gap: 0;
-  }
-  .sidebar-bottom {
-    margin-top: auto;
-  }
-  .settings-button {
-    font-size: 0;
-    gap: 0;
-    padding: 13px;
-  }
-  .settings-button span {
-    display: none;
-  }
   main > header {
     height: 64px;
     padding: 0 20px;
@@ -1332,6 +1297,16 @@ details code {
 .extension-shell .sidebar .settings-button {
   font-size: 12px;
   gap: 8px;
+}
+.extension-shell .sidebar .new-chat {
+  padding: 12px;
+}
+.extension-shell .sidebar .settings-button {
+  padding: 13px;
+}
+.extension-shell .sidebar .new-chat kbd,
+.extension-shell .sidebar .settings-button span {
+  display: none;
 }
 .extension-shell .sidebar .search,
 .extension-shell .sidebar .section-label {
@@ -1502,6 +1477,9 @@ details code {
   min-height: 44px;
   margin: -2px 40px 18px 0;
   padding: 0 10px;
+}
+.phone-shell .brand-icon {
+  margin: 0;
 }
 .phone-shell .search,
 .phone-shell .section-label,

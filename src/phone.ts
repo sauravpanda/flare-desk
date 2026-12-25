@@ -2,6 +2,8 @@ import { useEffect, useSyncExternalStore } from "react";
 
 // Phones (about 320–430pt wide) get the drawer layout. Desktop windows have a
 // 720px minimum width, and the Chrome side panel keeps its own compact layout.
+// This is the only width that hides the conversation list, so that it never goes
+// without the drawer that replaces it.
 export const phoneQuery = "(max-width: 600px)";
 
 /** Whether this is a phone or tablet, whatever the window's width. */
