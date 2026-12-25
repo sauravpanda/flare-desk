@@ -9,6 +9,16 @@ fn bounds(left: i32, top: i32, right: i32, bottom: i32) -> Bounds {
         bottom,
     }
 }
+fn back(generation: u64) -> Press {
+    Press {
+        key: Key::Back,
+        generation: Some(generation),
+    }
+}
+/// Reads the screen and returns the generation an action needs.
+fn read(phone: &FakePhone) -> u64 {
+    phone.tree(&TreeOptions::default()).unwrap().generation
+}
 /// A settings-like screen: a title, a search field and two buttons.
 fn settings_phone() -> FakePhone {
     FakePhone::new()
@@ -55,6 +65,8 @@ fn settings_phone() -> FakePhone {
                     parent: Some(0),
                     password: true,
                     editable: true,
+                    description: Some("hunter2".into()),
+                    hint: Some("hunter2".into()),
                     ..node("EditText", Some("hunter2"), bounds(40, 600, 1040, 700))
                 },
             ],
@@ -84,12 +96,13 @@ fn a_disabled_service_blocks_everything_but_status_and_the_permission_prompt() {
     assert!(matches!(
         phone.tap(&Tap {
             target: Target::Point { x: 1, y: 1 },
+            generation: 1,
             long_press: false
         }),
         Err(Error::ServiceNotEnabled)
     ));
     assert!(matches!(
-        phone.press(Key::Back),
+        phone.press(&back(1)),
         Err(Error::ServiceNotEnabled)
     ));
     assert!(phone.status().is_ok());
@@ -105,7 +118,11 @@ fn tree_is_bounded_and_hides_passwords() {
     assert_eq!(tree.nodes.len(), 6);
     assert!(!tree.truncated);
     let password = tree.nodes.iter().find(|n| n.password).unwrap();
-    assert_eq!(password.text, None, "password text never leaves the phone");
+    assert_eq!(
+        (&password.text, &password.description, &password.hint),
+        (&None, &None, &None),
+        "password text never leaves the phone"
+    );
 
     let short = phone
         .tree(&TreeOptions {
@@ -146,155 +163,116 @@ fn tree_options_are_range_checked() {
     }
 }
 
+fn tap_node(id: u32, generation: u64) -> Tap {
+    Tap {
+        target: Target::Node { id },
+        generation,
+        long_press: false,
+    }
+}
+fn failed_with(result: Result<ActionResult>, words: &str) {
+    match result {
+        Err(Error::Failed(m)) => assert!(m.contains(words), "{m}"),
+        other => panic!("{other:?}"),
+    }
+}
+
 #[test]
 fn tap_prefers_the_click_action_and_checks_node_ids() {
     let phone = settings_phone();
-    let tree = phone.tree(&TreeOptions::default()).unwrap();
-    let button = tree.nodes.iter().find(|n| n.clickable).unwrap();
-    let result = phone
-        .tap(&Tap {
-            target: Target::Node {
-                id: button.id,
-                generation: Some(tree.generation),
-            },
-            long_press: false,
-        })
-        .unwrap();
+    let result = phone.tap(&tap_node(3, read(&phone))).unwrap();
     assert_eq!(result.detail.as_deref(), Some("click action"));
-
     // A plain text view is tapped at its center with a gesture.
-    let label = phone
-        .tap(&Tap {
-            target: Target::Node {
-                id: 1,
-                generation: None,
-            },
-            long_press: false,
-        })
-        .unwrap();
+    let label = phone.tap(&tap_node(1, read(&phone))).unwrap();
     assert_eq!(label.detail.as_deref(), Some("gesture"));
-
-    let missing = phone.tap(&Tap {
-        target: Target::Node {
-            id: 99,
-            generation: None,
-        },
-        long_press: false,
-    });
-    assert!(matches!(missing, Err(Error::Failed(m)) if m.contains("Node 99")));
-
-    // Node ids from an older read are refused once the screen is read again.
-    phone.tree(&TreeOptions::default()).unwrap();
-    let stale = phone.tap(&Tap {
-        target: Target::Node {
-            id: button.id,
-            generation: Some(tree.generation),
-        },
-        long_press: false,
-    });
-    assert!(matches!(stale, Err(Error::Failed(m)) if m.contains("read again")));
+    failed_with(phone.tap(&tap_node(99, read(&phone))), "Node 99");
     assert_eq!(phone.actions().len(), 2);
+}
+
+#[test]
+fn an_action_needs_the_latest_read_and_uses_it_up() {
+    let phone = settings_phone();
+    failed_with(phone.tap(&tap_node(3, 0)), "out of date");
+    let old = read(&phone);
+    let latest = read(&phone);
+    failed_with(phone.tap(&tap_node(3, old)), "out of date");
+    phone.tap(&tap_node(3, latest)).unwrap();
+    failed_with(phone.tap(&tap_node(3, latest)), "out of date");
+    failed_with(phone.press(&back(latest)), "out of date");
+    assert_eq!(phone.actions().len(), 1);
+}
+
+#[test]
+fn an_action_fails_when_the_screen_is_not_what_was_read() {
+    let rows = |label: &str| {
+        vec![Node {
+            clickable: true,
+            ..node("Button", Some(label), bounds(0, 0, 500, 100))
+        }]
+    };
+    let phone = FakePhone::new().with_screen("com.example.list", rows("Alice"));
+    // The same slot now shows another row.
+    let generation = read(&phone);
+    phone.show("com.example.list", rows("Bob"));
+    failed_with(phone.tap(&tap_node(0, generation)), "changed");
+    let generation = read(&phone);
+    phone.show("com.example.list", rows("Carol"));
+    let point = Tap {
+        target: Target::Point { x: 5, y: 5 },
+        ..tap_node(0, generation)
+    };
+    failed_with(phone.tap(&point), "changed");
+    // Another app with an identical screen.
+    let generation = read(&phone);
+    phone.show("com.example.other", rows("Carol"));
+    failed_with(phone.tap(&tap_node(0, generation)), "came to the front");
+    assert!(phone.actions().is_empty());
 }
 
 #[test]
 fn tap_at_a_point_must_be_on_screen() {
     let phone = settings_phone();
-    assert!(
-        phone
-            .tap(&Tap {
-                target: Target::Point { x: 540, y: 460 },
-                long_press: true
-            })
-            .unwrap()
-            .performed
-    );
+    let at = |x, y| Tap {
+        target: Target::Point { x, y },
+        generation: read(&phone),
+        long_press: true,
+    };
+    assert!(phone.tap(&at(540, 460)).unwrap().performed);
     assert!(matches!(
-        phone.tap(&Tap {
-            target: Target::Point { x: -1, y: 10 },
-            long_press: false
-        }),
+        phone.tap(&at(-1, 10)),
         Err(Error::InvalidArgument(_))
     ));
-    assert!(matches!(
-        phone.tap(&Tap {
-            target: Target::Point { x: 2000, y: 10 },
-            long_press: false
-        }),
-        Err(Error::Failed(_))
-    ));
+    failed_with(phone.tap(&at(2000, 10)), "off the");
 }
 
 #[test]
-fn type_text_uses_the_focused_field_or_a_named_node() {
+fn type_text_writes_into_the_field_that_was_read() {
     let phone = settings_phone();
-    phone.tree(&TreeOptions::default()).unwrap();
-    phone
-        .type_text(&TypeText {
-            text: "wifi".into(),
-            node: None,
-            append: false,
-        })
-        .unwrap();
+    let input = |text: &str, node, append| TypeText {
+        text: text.into(),
+        node,
+        generation: read(&phone),
+        append,
+    };
+    phone.type_text(&input("wifi", 2, false)).unwrap();
     assert_eq!(phone.node_text(2).as_deref(), Some("wifi"));
-    phone
-        .type_text(&TypeText {
-            text: " hotspot".into(),
-            node: Some(2),
-            append: true,
-        })
-        .unwrap();
+    phone.type_text(&input(" hotspot", 2, true)).unwrap();
     assert_eq!(phone.node_text(2).as_deref(), Some("wifi hotspot"));
-
-    let not_a_field = phone.type_text(&TypeText {
-        text: "x".into(),
-        node: Some(3),
-        append: false,
-    });
-    assert!(matches!(not_a_field, Err(Error::Failed(m)) if m.contains("not an editable field")));
-
-    let too_long = TypeText {
-        text: "a".repeat(MAX_TYPE_CHARS + 1),
-        node: None,
-        append: false,
-    };
-    assert!(matches!(
-        phone.type_text(&too_long),
-        Err(Error::InvalidArgument(_))
-    ));
-    let control = TypeText {
-        text: "a\u{1b}b".into(),
-        node: None,
-        append: false,
-    };
-    assert!(matches!(
-        phone.type_text(&control),
-        Err(Error::InvalidArgument(_))
-    ));
-    assert!(phone
-        .type_text(&TypeText {
-            text: "line\nnext\ttab".into(),
-            node: None,
-            append: false
-        })
-        .is_ok());
-}
-
-#[test]
-fn type_text_without_focus_explains_what_to_do() {
-    let phone = FakePhone::new().with_screen(
-        "com.example",
-        vec![node(
-            "TextView",
-            Some("Nothing to type into"),
-            bounds(0, 0, 10, 10),
-        )],
+    failed_with(
+        phone.type_text(&input("x", 3, false)),
+        "not an editable field",
     );
-    let result = phone.type_text(&TypeText {
-        text: "hi".into(),
-        node: None,
-        append: false,
-    });
-    assert!(matches!(result, Err(Error::Failed(m)) if m.contains("Tap a field first")));
+    let stale = input("x", 2, false);
+    read(&phone);
+    failed_with(phone.type_text(&stale), "out of date");
+
+    for bad in ["a".repeat(MAX_TYPE_CHARS + 1), "a\u{1b}b".into()] {
+        assert!(matches!(
+            phone.type_text(&input(&bad, 2, false)),
+            Err(Error::InvalidArgument(_))
+        ));
+    }
+    assert!(phone.type_text(&input("line\nnext\ttab", 2, false)).is_ok());
 }
 
 #[test]
@@ -303,6 +281,7 @@ fn swipe_is_validated() {
     let ok = Swipe {
         from: Point { x: 540, y: 1800 },
         to: Point { x: 540, y: 600 },
+        generation: read(&phone),
         duration_ms: 300,
     };
     assert!(phone.swipe(&ok).unwrap().performed);
@@ -313,10 +292,24 @@ fn swipe_is_validated() {
         }),
         Err(Error::InvalidArgument(_))
     ));
-    assert!(matches!(
-        phone.swipe(&Swipe { to: ok.from, ..ok }),
-        Err(Error::InvalidArgument(_))
-    ));
+    // Nowhere, one pixel, or so slow that Android sees a long press.
+    for bad in [
+        Swipe { to: ok.from, ..ok },
+        Swipe {
+            to: Point { x: 541, y: 1800 },
+            ..ok
+        },
+        Swipe {
+            to: Point { x: 540, y: 1600 },
+            duration_ms: 5000,
+            ..ok
+        },
+    ] {
+        assert!(
+            matches!(phone.swipe(&bad), Err(Error::InvalidArgument(_))),
+            "{bad:?}"
+        );
+    }
     assert!(matches!(
         phone.swipe(&Swipe {
             from: Point {
@@ -362,19 +355,31 @@ fn launch_needs_a_real_package_name_and_an_installed_app() {
 #[test]
 fn press_home_leaves_the_app() {
     let phone = settings_phone();
-    phone.press(Key::Back).unwrap();
+    assert!(matches!(
+        phone.press(&Press {
+            key: Key::Back,
+            generation: None
+        }),
+        Err(Error::InvalidArgument(_))
+    ));
+    let back = back(read(&phone));
+    phone.press(&back).unwrap();
     assert_eq!(
         phone.status().unwrap().foreground_package.as_deref(),
         Some("com.android.settings")
     );
-    phone.press(Key::Home).unwrap();
+    let home = Press {
+        key: Key::Home,
+        generation: None,
+    };
+    phone.press(&home).unwrap();
     assert_eq!(
         phone.status().unwrap().foreground_package.as_deref(),
         Some("com.android.launcher")
     );
     assert_eq!(
         phone.actions(),
-        vec![FakeAction::Press(Key::Back), FakeAction::Press(Key::Home)]
+        vec![FakeAction::Press(back), FakeAction::Press(home)]
     );
 }
 
@@ -428,26 +433,41 @@ fn operations_split_into_reads_and_writes() {
 #[test]
 fn json_shapes_match_the_kotlin_side() {
     let tap = Tap {
-        target: Target::Node {
-            id: 4,
-            generation: Some(2),
-        },
+        target: Target::Node { id: 4 },
+        generation: 2,
         long_press: false,
     };
     assert_eq!(
         serde_json::to_value(tap).unwrap(),
-        serde_json::json!({"target": {"kind": "node", "id": 4, "generation": 2}, "longPress": false})
+        serde_json::json!({"target": {"kind": "node", "id": 4}, "generation": 2, "longPress": false})
     );
-    let point: Tap =
-        serde_json::from_value(serde_json::json!({"target": {"kind": "point", "x": 1, "y": 2}}))
-            .unwrap();
+    let point: Tap = serde_json::from_value(
+        serde_json::json!({"target": {"kind": "point", "x": 1, "y": 2}, "generation": 1}),
+    )
+    .unwrap();
     assert_eq!(point.target, Target::Point { x: 1, y: 2 });
     let swipe: Swipe = serde_json::from_value(
-        serde_json::json!({"from": {"x": 0, "y": 0}, "to": {"x": 0, "y": 9}}),
+        serde_json::json!({"from": {"x": 0, "y": 0}, "to": {"x": 0, "y": 9}, "generation": 1}),
     )
     .unwrap();
     assert_eq!(swipe.duration_ms, 300);
     assert_eq!(serde_json::to_value(Key::Recents).unwrap(), "recents");
+    // An action that does not say which read it came from is not a valid call.
+    for missing in [
+        serde_json::from_value::<Tap>(serde_json::json!({"target": {"kind": "node", "id": 1}}))
+            .is_err(),
+        serde_json::from_value::<TypeText>(serde_json::json!({"text": "a", "node": 1})).is_err(),
+        serde_json::from_value::<Swipe>(
+            serde_json::json!({"from": {"x": 0, "y": 0}, "to": {"x": 0, "y": 900}}),
+        )
+        .is_err(),
+    ] {
+        assert!(missing);
+    }
+    let timed = serde_json::to_value(timing::Timed::new(tap)).unwrap();
+    assert_eq!(timed["generation"], 2);
+    assert_eq!(timed["target"]["id"], 4);
+    assert!(timed["startByMs"].as_u64().unwrap() > 1_600_000_000_000);
     let options: TreeOptions = serde_json::from_value(serde_json::json!({"maxNodes": 50})).unwrap();
     assert_eq!((options.max_nodes, options.max_depth), (50, 24));
     let status: Status = serde_json::from_value(serde_json::json!({
@@ -463,4 +483,21 @@ fn errors_serialize_as_their_message_and_carry_codes() {
     assert_eq!(Error::Unsupported.code(), "unsupported");
     let text = serde_json::to_value(Error::InvalidArgument("bad".into())).unwrap();
     assert_eq!(text, "bad");
+}
+
+#[test]
+fn a_silent_phone_times_out() {
+    use std::{sync::mpsc, time::Duration};
+    let (tx, rx) = mpsc::sync_channel(1);
+    assert!(matches!(
+        timing::wait(&rx, Duration::from_millis(10)),
+        Err(Error::TimedOut)
+    ));
+    tx.send(7).unwrap();
+    assert_eq!(timing::wait(&rx, Duration::from_millis(10)).unwrap(), 7);
+    drop(tx);
+    assert!(matches!(
+        timing::wait(&rx, Duration::from_millis(10)),
+        Err(Error::Failed(_))
+    ));
 }

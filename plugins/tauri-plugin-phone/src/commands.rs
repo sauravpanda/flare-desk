@@ -62,8 +62,8 @@ pub(crate) async fn swipe<R: Runtime>(app: AppHandle<R>, swipe: Swipe) -> Result
 }
 
 #[tauri::command]
-pub(crate) async fn press<R: Runtime>(app: AppHandle<R>, key: Key) -> Result<ActionResult> {
-    blocking(move || app.phone().press(key)).await
+pub(crate) async fn press<R: Runtime>(app: AppHandle<R>, press: Press) -> Result<ActionResult> {
+    blocking(move || app.phone().press(&press)).await
 }
 
 #[tauri::command]

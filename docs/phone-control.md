@@ -9,17 +9,18 @@ Status: the actuator exists as a Tauri 2 mobile plugin
 (`plugins/tauri-plugin-phone`), with a Rust API the host can call, a fake for
 tests, and a hidden developer screen in Settings that proves the pipeline on an
 emulator. The model cannot reach it yet; `src-tauri/src/phone_tools.rs` holds
-the tool registry, parser, approval rule and executor the host will use.
+the tool registry, parser and session (approval rule and executor) the host
+will use.
 
 ## How it is built
 
 | Layer             | Where                                                                 | Role                                                                                                                                                                                                         |
 | ----------------- | --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Kotlin service    | `plugins/tauri-plugin-phone/android/.../PhoneAccessibilityService.kt` | An `AccessibilityService` the system binds after the user turns it on. Reads the window in front, dispatches gestures, sets text, presses back/home/recents, launches apps, takes screenshots (Android 11+). |
-| Kotlin plugin     | `.../PhonePlugin.kt`                                                  | The Tauri bridge. One `@Command` per operation; refuses every action while the service is off.                                                                                                               |
+| Kotlin plugin     | `.../PhonePlugin.kt`                                                  | The Tauri bridge. One `@Command` per operation, run on one worker thread; refuses every action while the service is off.                                                                                     |
 | Rust plugin crate | `plugins/tauri-plugin-phone/src/`                                     | `PhoneActuator` trait, typed models, argument validation, `FakePhone` for tests, an Android backend over `run_mobile_plugin`, and an `Unsupported` backend for desktop and iOS so the app builds everywhere. |
 | Webview commands  | `plugins/tauri-plugin-phone/src/commands.rs` + `permissions/`         | `invoke("plugin:phone\|tree")` and friends, enabled by `phone:default` in the Android debug-only `phone-dev` capability. Used only by the developer screen.                                                  |
-| Host-side tools   | `src-tauri/src/phone_tools.rs`                                        | `ToolSpec`s with read/write scope, `parse` from a model call, `approval_reason`, `execute` over any `PhoneActuator`. Not wired into `host.rs` yet.                                                           |
+| Host-side tools   | `src-tauri/src/phone_tools.rs`                                        | `ToolSpec`s with read/write scope, `parse` from a model call, and `PhoneSession` with `check` and `execute` over any `PhoneActuator`. Not wired into `host.rs` yet.                                          |
 | Developer screen  | `src/PhoneDev.tsx`, `src/phone-control.ts`                            | Settings → _Phone control (developer preview)_, Android debug builds only (`TAURI_ENV_DEBUG`).                                                                                                               |
 
 The trait the host sees:
@@ -33,17 +34,43 @@ pub trait PhoneActuator: Send + Sync {
     fn tap(&self, tap: &Tap) -> Result<ActionResult>;
     fn type_text(&self, input: &TypeText) -> Result<ActionResult>;
     fn swipe(&self, swipe: &Swipe) -> Result<ActionResult>;
-    fn press(&self, key: Key) -> Result<ActionResult>;   // back | home | recents
+    fn press(&self, press: &Press) -> Result<ActionResult>; // back | home | recents
     fn launch(&self, package: &str) -> Result<ActionResult>;
 }
 ```
 
 Every argument is range-checked in Rust before it reaches Kotlin (`validate.rs`):
 tree depth ≤ 64 and ≤ 2000 nodes, text ≤ 2000 characters with no control
-characters besides newline and tab, coordinates on screen, swipes 50–5000 ms,
-package names that are dot-separated identifiers, screenshots 64–2048 px. Node
-ids come from one screen read (its `generation`); a tap that names an older
-generation fails instead of hitting whatever moved into that slot.
+characters besides newline and tab, coordinates on screen, swipes 50–5000 ms
+that are at least 120 px long and 200 px per second (shorter or slower ones act
+as a tap or a long press), package names that are dot-separated identifiers,
+screenshots 64–2048 px.
+
+### Acting on what was read
+
+Every tap, text entry, swipe and `back` names the `generation` of the screen
+read it was decided from. The service carries it out only if all of this holds:
+
+- That read is the latest, and no action was done since. An action uses the
+  read up, whether or not it succeeds.
+- The window in front is the same window of the same app.
+- A second look, past Android's node cache, finds the target as it was read:
+  class, id, labels, bounds and states. For a click this covers the element
+  that takes the press and everything inside it, for a point everything under
+  it. A list row that was recycled for another item fails here.
+- For a point, and for the start of a swipe, no other window covers it (the
+  keyboard, the notification shade, a system bar).
+
+Otherwise it fails with a message that says to read the screen again.
+
+### Threads and time limits
+
+Tauri calls Android plugins on the UI thread. The plugin moves reads, image
+work and actions to one worker thread. The Rust side stops waiting 10 seconds
+after a call (plus a swipe's own length). The service refuses a call it has not
+started within 5 seconds, so an action the host gave up on does not happen
+later. A call that times out while under way may still have acted, which the
+error says.
 
 ## Permission model
 
@@ -63,7 +90,7 @@ Three further gates sit on top of that system switch:
 2. **A phone session the user starts.** When the tools are wired in, the host
    will enable them for one task the way folder tools are enabled by a folder
    grant: the user picks the app the task is for, and the task gets a
-   `PhoneSession { package }` and the `Budget::with_tools()` ceilings
+   `PhoneSession::new(package)` and the `Budget::with_tools()` ceilings
    (8 model steps, 12 tool calls, one timeout per action).
 3. **Approvals bound to the exact action**, reusing the `Approval` record from
    the folder tools (tool, arguments, device, and the screen read the action
@@ -73,7 +100,7 @@ Three further gates sit on top of that system switch:
 
 Can see, within the window in front:
 
-- Each visible view's class, text, content description, resource id, screen
+- Each visible view's class, text, content description, hint, resource id, screen
   bounds, and its clickable / editable / focused / scrollable / checkable /
   checked / selected / enabled states, flattened in document order with depth
   and parent ids. Web content inside a WebView appears as nodes too.
@@ -83,10 +110,11 @@ Can see, within the window in front:
 
 Cannot see or does not report:
 
-- **Password fields.** Nodes flagged `isPassword` are listed with `text: null`
-  and `password: true`. This follows the flag, not the secret: a field whose
-  "show password" toggle is on reports `isPassword: false`, and its text is
-  read like any other, and `contentDescription` is reported either way.
+- **Password fields.** They are listed with `password: true` and without text,
+  description or hint, and so is everything inside them. A field counts as one
+  when Android flags it, when its input type is a password (which stays so
+  while "show password" is on), or when it is editable and its id or label
+  names a secret (`password`, `pin`, `cvv`, …). See the limits below.
 - Anything in a window that is not in front (other apps, the status bar's
   contents, notifications), the clipboard, keystrokes, or events over time.
   The service subscribes to window-state changes only, and uses them for the
@@ -101,24 +129,63 @@ the same process, and the model runs on the device.
 
 ## Approval rules once the tools are wired in
 
-`phone_tools::PhoneAction::approval_reason` encodes the agreed rules; the
-tests in `phone_tools_tests.rs` pin them.
+`phone_tools::PhoneSession` holds the session's app and its last read. `check`
+encodes the rules below, and `execute` refuses an action whose reason the user
+did not approve; the tests in `phone_tools_tests.rs` pin them. The rules fail
+closed: what cannot be checked asks.
 
-| Operation                                                               | Tool                                                          | Scope | When it runs                                                                                         |
-| ----------------------------------------------------------------------- | ------------------------------------------------------------- | ----- | ---------------------------------------------------------------------------------------------------- |
-| Read the node tree                                                      | `phone_read_screen`                                           | read  | At once, within the session                                                                          |
-| Screenshot                                                              | `phone_screenshot`                                            | read  | At once; the image goes to the UI, the model gets its size                                           |
-| Tap, type, swipe, back                                                  | `phone_tap`, `phone_type`, `phone_swipe`, `phone_press(back)` | write | At once, visibly, while the user watches; the session's Stop cancels the task before the next action |
-| Tap something that looks like it sends, pays, orders, deletes or shares | `phone_tap` on a node whose label contains one of those words | write | Waits for approval, naming the element                                                               |
-| Home or recents                                                         | `phone_press(home\|recents)`                                  | write | Waits for approval (leaves the app)                                                                  |
-| Open another app                                                        | `phone_launch` to a package other than the session's          | write | Waits for approval, naming the package                                                               |
+| Operation          | Tool                         | Runs at once when                                                                                                                              | Otherwise                |
+| ------------------ | ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------ |
+| Read the node tree | `phone_read_screen`          | Always; if another app is in front, only its package name is returned                                                                          |                          |
+| Screenshot         | `phone_screenshot`           | Always; the image goes to the UI, the model gets its size                                                                                      |                          |
+| Tap, long press    | `phone_tap`                  | Every element that could take the press has a label in plain English letters, shown in full, and no label or id inside it has a sensitive word | Asks, naming the element |
+| Type               | `phone_type`                 | The field has a hint or description that passes the same check, and is not a password field                                                    | Asks, naming the field   |
+| Swipe              | `phone_swipe`                | It goes up or down, starts on something scrollable, not on a sensitive element, and not within 5% of the top or bottom                         | Asks                     |
+| Back               | `phone_press(back)`          | The session's app was just read                                                                                                                | Refused until it is read |
+| Home or recents    | `phone_press(home\|recents)` | Never                                                                                                                                          | Asks (leaves the app)    |
+| Open an app        | `phone_launch`               | It is the session's own app                                                                                                                    | Asks, naming the package |
 
-The sensitive-label check is a word match on the node's text, description and
-resource id (`send`, `pay`, `buy`, `purchase`, `checkout`, `order`,
-`confirm`, `submit`, `post`, `share`, `call`, `transfer`, `delete`); `Sender`
-does not match `send`. It is a floor, not a guarantee: an app can label a
-Send button with an icon only. The approval UI will show the element's bounds
-on the latest screenshot so the user sees what will be tapped.
+Taps, typing, swipes and back are refused, not asked about, without a current
+read of the session's app. A tap or swipe on a screen that was only read in
+part (over 300 nodes by default, or more than 4 seconds of reading) always
+asks.
+
+How a tap is resolved: a node stands for the nearest clickable element at or
+above it, which is what the service presses. A point stands for every clickable
+element under it, since the read does not tell which one is on top. Labels are
+the text, description and hint of that element and everything inside it. Labels
+match whole words (`Sender` does not match `send`); ids also match parts of
+words (`btnsend`, `sendButton`). The words cover sending, paying, deleting and
+confirming in English and, unaccented, a number of other languages. A label
+with accented letters or in another script always asks.
+
+### Remaining limits
+
+- **Labels are the app's word.** An app can label a button "Next" and send a
+  payment. A sensitive word missing from the list, in English or in another
+  language written in plain ASCII, runs at once.
+- **Apps that draw their own controls** (games, canvases) may report nothing,
+  and then a tap asks. They may also report one large element with a harmless
+  label, and then it does not.
+- **Non-English apps ask for almost every tap.** That is the safe side, not a
+  usable one; proper language support is still to be done.
+- **A revealed password can still be read** where the app switches the field to
+  plain text and neither its input type, id nor label says what it is. This is
+  most likely in web pages, or where the app shows the password outside a field.
+- **Secure windows are not detected.** Android does not tell an accessibility
+  service that a window has `FLAG_SECURE`. Its screenshot is blank, but its
+  text is read like any other.
+- **Screenshots are not redacted.** They go to the UI only, never to the model.
+- **A small gap remains** between the second look and the action. The screen
+  can change in those milliseconds.
+- **Screens that keep changing** (a clock or progress bar inside the target)
+  can refuse an action again and again.
+- **Before Android 13** the service asks for every node again instead of
+  dropping the cache, which is slower. That path has not been run on a device.
+- **The approval card needs a place to appear.** Approving inside Flare Desk
+  brings Flare Desk to the front and makes the read stale. The wiring has to
+  return to the session's app, read again and confirm that the approved element
+  is still the same, or ask in an overlay.
 
 Reads are free within a session, but still bounded (300 nodes, 120 characters
 of text each by default) so one screen cannot flood the context of a small
@@ -130,9 +197,11 @@ which clips them at 16 KB.
 1. Add `PhoneSession` to `Task` next to `grant_id`, started from the composer
    by picking an app; `Budget::with_tools()` applies.
 2. In `Host::handle_call`, dispatch `phone_*` names to `phone_tools::parse` →
-   `approval_reason` → either `execute` on `app.phone()` inside the existing
-   tool timeout, or an `Approval` checkpoint (`WaitingForApproval`) the user
-   decides in the UI.
+   `PhoneSession::check` → either `execute` on `app.phone()` in a blocking task,
+   or an `Approval` checkpoint (`WaitingForApproval`) the user decides in the
+   UI. `execute` takes the approved reason. The host's tool timeout must be
+   longer than the plugin's own (10 seconds, up to 15 for a swipe). Solve the
+   approval card limit above first.
 3. Show each action in the chat's tool activity as it happens, with the
    screenshot when one is taken.
 4. Tighten the capability: the webview can call the plugin only in Android
@@ -191,6 +260,25 @@ Qwen3 0.6B Q8_0 model downloaded in-app and answering a chat message:
 | `type_text` by node id   | The field read `hello from the service`                                                                                                                                                              |
 | `launch`                 | `com.android.settings` came to the front                                                                                                                                                             |
 
+The safety checks were run on 2026-12-25 on the same emulator, through the
+plugin's own commands, against a throwaway test app:
+
+| Case                                                                  | Result                                                                                         |
+| --------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| Password field, revealed password field, "visible password" field     | No text, description or hint reported                                                          |
+| Tap by node, by a child of a clickable box, by point                  | The right element was pressed                                                                  |
+| Second tap from the same read; older generation                       | Refused: out of date                                                                           |
+| A row rebound to another label after the read, by node and by point   | Refused: that part changed                                                                     |
+| A dialog, another app or the notification shade opened after the read | Refused: another window                                                                        |
+| Point under the keyboard or the status bar                            | Refused: something covers it                                                                   |
+| One-pixel swipe, 200 px in 5 s                                        | Refused: acts as a tap or a long press                                                         |
+| Reading a list of 1,500 rows                                          | Stopped at 4 s, marked truncated; `status` on the UI thread answered in under 120 ms meanwhile |
+| Test app frozen                                                       | Read failed after 5 s; a tap queued behind it was refused as too late                          |
+| `FLAG_SECURE` window                                                  | Screenshot blank, text still read (see the limits)                                             |
+
+Right after the app starts, the first read of its own WebView can return only
+the outer nodes, because the WebView builds its tree on demand. Read again.
+
 ![Developer screen after the demo](screenshots/phone-control-demo.png)
 
 To run it: install the Android SDK, NDK and a JDK 17 as in
@@ -198,6 +286,7 @@ To run it: install the Android SDK, NDK and a JDK 17 as in
 
 ```sh
 npm run tauri android build -- --debug --target aarch64 --apk
+(cd src-tauri/gen/android && ./gradlew :tauri-plugin-phone:testDebugUnitTest) # after a build
 adb install -r src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk
 ```
 

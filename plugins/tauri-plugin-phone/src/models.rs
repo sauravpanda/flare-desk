@@ -14,6 +14,12 @@ pub const MIN_SWIPE_MS: u32 = 50;
 pub const MAX_SWIPE_MS: u32 = 5000;
 pub const MIN_SCREENSHOT_DIMENSION: u32 = 64;
 pub const MAX_SCREENSHOT_DIMENSION: u32 = 2048;
+/// A shorter or slower drag can end as a tap or a long press, which would let
+/// a swipe press a button. Android's own thresholds are about 8dp (32 px on
+/// the densest screens) and 400 ms; these stay well clear of both. The service
+/// checks again with the device's real values.
+pub const MIN_SWIPE_DISTANCE: i32 = 120;
+pub const MIN_SWIPE_SPEED: i64 = 200; // pixels per second
 /// Coordinates are screen pixels; no phone is wider or taller than this.
 pub const MAX_COORDINATE: i32 = 16384;
 
@@ -64,6 +70,9 @@ pub struct Bounds {
     pub bottom: i32,
 }
 impl Bounds {
+    pub fn contains(&self, point: Point) -> bool {
+        (self.left..self.right).contains(&point.x) && (self.top..self.bottom).contains(&point.y)
+    }
     pub fn center(&self) -> Point {
         Point {
             x: (self.left + self.right) / 2,
@@ -103,6 +112,9 @@ pub struct Node {
     pub description: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resource_id: Option<String>,
+    /// The placeholder of an empty field, or its label.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
     pub bounds: Bounds,
     pub clickable: bool,
     pub long_clickable: bool,
@@ -114,7 +126,8 @@ pub struct Node {
     pub checked: bool,
     pub selected: bool,
     pub enabled: bool,
-    /// A password field: its text is never reported.
+    /// A password field, or something inside one: its text, description and
+    /// hint are never reported.
     pub password: bool,
 }
 
@@ -132,27 +145,23 @@ pub struct Tree {
     pub truncated: bool,
 }
 
-/// Where to tap: a screen point, or a node from the latest read.
+/// Where to tap: a screen point, or a node of the read the tap names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Target {
-    Point {
-        x: i32,
-        y: i32,
-    },
-    Node {
-        id: u32,
-        /// The read the id came from. When given, a newer read makes the
-        /// tap fail instead of hitting whatever moved into that slot.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        generation: Option<u64>,
-    },
+    Point { x: i32, y: i32 },
+    Node { id: u32 },
 }
+
+// Every action on what is on screen names the read it was decided from. The
+// service refuses it unless that is the latest read, nothing was done since,
+// the same window is in front, and the target still looks the way it was read.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Tap {
     pub target: Target,
+    pub generation: u64,
     #[serde(default)]
     pub long_press: bool,
 }
@@ -161,9 +170,9 @@ pub struct Tap {
 #[serde(rename_all = "camelCase")]
 pub struct TypeText {
     pub text: String,
-    /// The field to write into. Omitted: the field that has input focus.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub node: Option<u32>,
+    /// The field to write into.
+    pub node: u32,
+    pub generation: u64,
     /// Add to the field's current text instead of replacing it.
     #[serde(default)]
     pub append: bool,
@@ -174,6 +183,7 @@ pub struct TypeText {
 pub struct Swipe {
     pub from: Point,
     pub to: Point,
+    pub generation: u64,
     #[serde(default = "default_swipe_ms")]
     pub duration_ms: u32,
 }
@@ -189,6 +199,16 @@ pub enum Key {
     Back,
     Home,
     Recents,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Press {
+    pub key: Key,
+    /// Required for `back`, which acts on the app in front. Home and recents
+    /// do the same thing whatever is on screen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generation: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

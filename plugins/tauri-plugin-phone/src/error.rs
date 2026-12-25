@@ -12,6 +12,10 @@ pub enum Error {
     /// The phone refused or could not complete the action.
     #[error("{0}")]
     Failed(String),
+    /// No answer in time. The service refuses calls that start late, but one
+    /// already under way may still finish.
+    #[error("The phone did not answer in time. The action may or may not have happened; read the screen to find out.")]
+    TimedOut,
 }
 impl Error {
     /// Stable codes the Kotlin side uses in `invoke.reject`, and the webview
@@ -22,6 +26,7 @@ impl Error {
             Error::ServiceNotEnabled => "serviceNotEnabled",
             Error::InvalidArgument(_) => "invalid",
             Error::Failed(_) => "failed",
+            Error::TimedOut => "timedOut",
         }
     }
 }
