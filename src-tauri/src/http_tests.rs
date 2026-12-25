@@ -253,6 +253,100 @@ async fn failures_show_the_servers_reason() {
     }
 }
 
+#[tokio::test]
+async fn a_server_that_is_not_flare_or_has_no_model_is_explained() {
+    let other = "Something other than a Flare server answered at this address. Check the server address in Settings.";
+    let page = "<html>Hello</html>";
+    let no_model = r#"{"error":{"message":"No model loaded. Start the server with --model <path>","code":"model_not_loaded"}}"#;
+    for (head, body, expected) in [
+        ("404 Not Found\r\nContent-Type: text/html", page, other),
+        ("403 Forbidden", "", other),
+        ("501 Unsupported method", page, other),
+        ("200 OK\r\nContent-Type: text/html", page, other),
+        ("200 OK\r\nContent-Type: application/json", "{}", other),
+        (
+            "503 Service Unavailable\r\nContent-Type: application/json",
+            no_model,
+            "Flare: No model loaded. Start the server with --model <path>",
+        ),
+    ] {
+        let endpoint = serve(move |_, mut stream| {
+            let response = format!(
+                "HTTP/1.1 {head}\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            async move { stream.write_all(response.as_bytes()).await.unwrap() }
+        })
+        .await;
+        let desk = Desk::new();
+        let task = desk.ask(&endpoint, "Hello").await;
+        let task = desk.settled(&task).await;
+        assert_eq!(task.state, Status::Failed);
+        assert_eq!(task.error.as_deref(), Some(expected), "{head}");
+    }
+}
+
+#[tokio::test]
+async fn a_redirect_is_not_followed_and_is_explained() {
+    let reached = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = reached.clone();
+    let elsewhere = serve(move |_, _| {
+        count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        async {}
+    })
+    .await;
+    for status in [301, 302, 307, 308] {
+        let elsewhere = elsewhere.clone();
+        let endpoint = serve(move |_, mut stream| {
+            let response = format!(
+                "HTTP/1.1 {status} Moved\r\nLocation: {elsewhere}/v1/chat/completions\r\nContent-Length: 0\r\n\r\n"
+            );
+            async move { stream.write_all(response.as_bytes()).await.unwrap() }
+        })
+        .await;
+        let desk = Desk::new();
+        let task = desk.ask(&endpoint, "Hello").await;
+        let error = desk.settled(&task).await.error.unwrap();
+        assert!(error.contains("points somewhere else"), "{error}");
+        assert!(error.contains("on this computer"), "{error}");
+    }
+    assert_eq!(reached.load(std::sync::atomic::Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn a_server_that_is_not_running_is_explained() {
+    // A port that was free a moment ago.
+    let free = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", free.local_addr().unwrap());
+    drop(free);
+    let desk = Desk::new();
+    let task = desk.ask(&endpoint, "Hello").await;
+    assert_eq!(
+        desk.settled(&task).await.error.as_deref(),
+        Some("Could not reach Flare. Start your local server and check Settings.")
+    );
+}
+
+#[test]
+fn only_a_server_on_this_computer_is_accepted() {
+    for address in [
+        "http://192.168.1.20:8080",
+        "http://flare.local:8080",
+        "http://127.0.0.1.example.com",
+        "http://127.0.0.1@example.com",
+        "https://127.0.0.1:8080",
+        "not an address",
+    ] {
+        assert_eq!(
+            crate::runtime::endpoint(address).unwrap_err(),
+            "Use a local HTTP address, such as http://127.0.0.1:8080.",
+            "{address}"
+        );
+    }
+    let local = crate::runtime::endpoint("http://localhost:8080/v1/").unwrap();
+    assert_eq!(local, "http://localhost:8080");
+}
+
 /// Checks a running server, for example:
 /// `FLARE_SERVER_URL=http://127.0.0.1:8080 cargo test -- --ignored --nocapture a_real_flare_server`
 #[tokio::test]

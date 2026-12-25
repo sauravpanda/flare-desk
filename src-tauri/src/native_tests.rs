@@ -697,3 +697,193 @@ fn the_hosts_save_is_left_out_of_what_the_model_is_sent() {
         "{contents:?}"
     );
 }
+
+#[tokio::test]
+async fn a_failure_in_the_middle_of_a_reply_reloads_the_model_for_the_next_one() {
+    let native = engine();
+    native.panic_next.store(true, Ordering::SeqCst);
+    let (tx, mut rx) = mpsc::channel(1024);
+    let error = native
+        .generate(settings(), vec![user("ace")], None, tx)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error,
+        "The on-device model stopped unexpectedly. It will reload for your next message."
+    );
+    assert!(rx.recv().await.is_some(), "the reply had started");
+    assert_eq!(native.loads(), 1);
+    complete(&native, settings(), vec![user("ace")])
+        .await
+        .unwrap();
+    assert_eq!(native.loads(), 2, "the stuck engine was replaced");
+}
+
+/// A folder that is removed again.
+struct Folder(PathBuf);
+impl Folder {
+    fn new() -> Self {
+        let path = std::env::temp_dir().join(format!("flare-native-{}", id()));
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+}
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[tokio::test]
+async fn a_selected_model_file_that_is_gone_or_damaged_is_explained() {
+    let dir = Folder::new();
+    let model = dir.0.join("own.gguf");
+    let good = std::fs::read(fixture("tiny.gguf")).unwrap();
+    let selected = Settings {
+        model_path: Some(model.display().to_string()),
+        ..settings()
+    };
+    let ask = |native: FlareNative| {
+        let selected = selected.clone();
+        async move { complete(&native, selected, vec![user("ace")]).await }
+    };
+    std::fs::write(&model, &good).unwrap();
+    ask(engine()).await.unwrap();
+
+    std::fs::write(&model, &good[..good.len() / 2]).unwrap();
+    let error = ask(engine()).await.unwrap_err();
+    assert!(error.contains("lies outside the file"), "{error}");
+    assert!(
+        error.ends_with("Choose a GGUF model in Settings."),
+        "{error}"
+    );
+
+    // Weights that load but can't be calculated with.
+    let mut weights = good.clone();
+    for value in weights[100_000..].chunks_exact_mut(4) {
+        value.copy_from_slice(&f32::NAN.to_le_bytes());
+    }
+    std::fs::write(&model, &weights).unwrap();
+    let error = ask(engine()).await.unwrap_err();
+    assert!(error.starts_with("On-device generation failed"), "{error}");
+    assert!(
+        error.ends_with("choose the model again in Settings."),
+        "{error}"
+    );
+
+    std::fs::remove_file(&model).unwrap();
+    assert_eq!(
+        ask(engine()).await.unwrap_err(),
+        "Flare can't open the model file. Choose it again in Settings."
+    );
+
+    // Putting it back is enough.
+    std::fs::write(&model, &good).unwrap();
+    ask(engine()).await.unwrap();
+}
+
+#[test]
+fn a_damaged_files_bytes_never_reach_the_message() {
+    let detail = format!("tensor \u{1}\0\u{fffd}{} is missing", "x".repeat(5_000));
+    let shown = clip(&detail);
+    assert!(shown.starts_with("tensor xxx") && shown.ends_with("x…"));
+    assert_eq!(shown.chars().count(), 301);
+    assert_eq!(clip("two\nlines"), "two lines");
+    assert_eq!(
+        clip("missing metadata key: a.b"),
+        "missing metadata key: a.b"
+    );
+}
+
+const ABORT_DB: &str = "FLARE_TEST_ABORT_DB";
+fn native_host(db: &Path) -> Arc<crate::host::Host> {
+    let runtime = Runtimes {
+        http: FlareHttp,
+        native: engine(),
+    };
+    crate::host::Host::new(crate::store::Store::open(db).unwrap(), Arc::new(runtime)).unwrap()
+}
+fn question() -> Submit {
+    Submit {
+        idempotency_key: id(),
+        retry_of: None,
+        grant_id: None,
+        settings: settings(),
+        conversation: Conversation {
+            id: id(),
+            title: "Aborted".into(),
+            updated_at: now(),
+            messages: vec![user("ace")],
+        },
+    }
+}
+/// Run by the test below: ends the whole process, as an abort inside the
+/// engine or the system stopping it for memory would, during a reply.
+#[tokio::test]
+#[ignore = "ends the process; run by the test below"]
+async fn abort_during_a_reply() {
+    let Ok(db) = std::env::var(ABORT_DB) else {
+        return;
+    };
+    let host = native_host(Path::new(&db));
+    host.submit(question()).unwrap();
+    loop {
+        let snapshot = host.snapshot().unwrap();
+        let last = snapshot.conversations[0].messages.last().unwrap().clone();
+        if last.role == "assistant" && !last.content.is_empty() {
+            assert!(snapshot.tasks[0].state.active(), "still replying");
+            std::process::abort();
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+    }
+}
+#[tokio::test]
+async fn an_abort_during_a_reply_keeps_the_chat_and_offers_a_retry_on_reopening() {
+    let dir = Folder::new();
+    let db = dir.0.join("desk.sqlite");
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "--ignored"])
+        .arg("runtime::native_tests::abort_during_a_reply")
+        .env(ABORT_DB, &db)
+        .output()
+        .unwrap();
+    assert!(
+        !child.status.success() && child.status.code() != Some(101),
+        "it should have been aborted: {child:?}"
+    );
+
+    let host = native_host(&db);
+    let snapshot = host.snapshot().unwrap();
+    let task = &snapshot.tasks[0];
+    assert_eq!(task.state, Status::Interrupted);
+    assert_eq!(
+        task.error.as_deref(),
+        Some("Host restarted. Retry explicitly to start a new attempt.")
+    );
+    let conversation = snapshot.conversations[0].clone();
+    assert_eq!(conversation.messages[0].content, "ace");
+    let partial = conversation.messages.last().unwrap();
+    assert!(partial.interrupted && !partial.content.is_empty());
+
+    let retry = host
+        .submit(Submit {
+            retry_of: Some(task.id.clone()),
+            conversation: Conversation {
+                messages: vec![user("ace")],
+                ..conversation
+            },
+            ..question()
+        })
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        let tasks = host.snapshot().unwrap().tasks;
+        let task = tasks.iter().find(|t| t.id == retry.id).unwrap();
+        if !task.state.active() {
+            assert_eq!(task.state, Status::Completed, "{:?}", task.error);
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "the retry never ends");
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+}

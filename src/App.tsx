@@ -30,7 +30,7 @@ import {
   X,
   Zap,
 } from "lucide-react";
-import { getModels, normalizeEndpoint } from "./api";
+import { checkModelLoaded, getModels, normalizeEndpoint } from "./api";
 import { desk, desktopTools, historyFiles, nativeModels } from "./host/client";
 import NativeModelFields, { fileName, type ModelState } from "./NativeModel";
 import {
@@ -1050,6 +1050,7 @@ function SettingsDialog({
     setResult("");
     try {
       const available = await getModels(form.endpoint);
+      await checkModelLoaded(form.endpoint);
       setModels(available);
       setForm((prev) => ({
         ...prev,
@@ -1059,13 +1060,7 @@ function SettingsDialog({
         "Connected. A model is advertised; send a message to verify inference.",
       );
     } catch (e) {
-      setResult(
-        e instanceof TypeError
-          ? "Cannot reach Flare. Check that your server is running."
-          : e instanceof Error
-            ? e.message
-            : "Connection failed.",
-      );
+      setResult(e instanceof Error ? e.message : "Connection failed.");
     } finally {
       setTesting(false);
     }
