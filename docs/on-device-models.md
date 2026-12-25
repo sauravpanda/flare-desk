@@ -49,7 +49,7 @@ Downloads start only when you tap Download. They run in the Rust host rather tha
 3. resumes with HTTP Range requests after a dropped connection or a pause, and retries with backoff;
 4. checks each file's size and SHA-256 against the catalog, then moves it into place.
 
-On iOS, leaving the app pauses a download and returning resumes it. If iOS closes the app, the partial file can be resumed on the next launch. Cancelling deletes everything that was fetched, even if the check has already started. Downloaded models are excluded from iCloud and device backups.
+On iOS, leaving the app pauses a download and returning resumes it. If iOS closes the app, the partial file can be resumed on the next launch. Cancelling deletes everything that was fetched, even if the check has already started. Deleting a model removes only the files Flare downloaded for it. A model file you chose yourself stays, even inside that model's folder, unless it has the same name as one of the downloaded files. Downloaded models are excluded from iCloud and device backups.
 
 Only HTTPS is allowed, and redirects may go only to Hugging Face hosts.
 
