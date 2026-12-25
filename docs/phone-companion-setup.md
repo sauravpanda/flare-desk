@@ -59,8 +59,10 @@ Open `http://127.0.0.1:47616` on the laptop first. The count should rise once a 
 In a second terminal:
 
 ```sh
-tailscale serve --https=7443 localhost:47616
+tailscale serve --https=7443 http://127.0.0.1:47616
 ```
+
+Write `127.0.0.1`, never `localhost`: Tailscale may try `localhost` over IPv6 (`::1`) first, where the probe doesn't listen and another account's program on the laptop could.
 
 Without `--bg`, it runs only until you press Ctrl+C and doesn't come back after a restart. That is what a test needs.
 
@@ -70,7 +72,7 @@ If it shows a link asking to turn on HTTPS, stop unless step 1 is done.
 
 ## 5. Check what is exposed
 
-In a third terminal, run the three commands from step 2 again. Compared with your record, there should be one new entry: port 7443, going to port 47616 on this laptop. `tailscale funnel status` should show nothing new.
+In a third terminal, run the three commands from step 2 again. Compared with your record, there should be one new entry: port 7443, going to `http://127.0.0.1:47616`. `tailscale funnel status` should show nothing new.
 
 Then turn Tailscale off on the phone and open `https://studio.yak-bebop.ts.net:7443`. It shouldn't load. Turn Tailscale back on.
 
@@ -160,6 +162,7 @@ For [task 1](device-pairing.md#tasks):
 
 - [ ] The laptop had a neutral name before HTTPS was turned on.
 - [ ] `serve` printed `Available within your tailnet:`, and Funnel showed nothing new.
+- [ ] Serve reaches 127.0.0.1, not ::1: `tailscale serve status` shows `http://127.0.0.1:47616`, and the phone's requests appear in the probe's terminal.
 - [ ] The phone couldn't open the address with Tailscale off.
 - [ ] Ten minutes on Wi-Fi: 600 received, 0 missing, `Arriving one by one`, `valid: yes`.
 - [ ] Ten minutes on cellular, with the same result.

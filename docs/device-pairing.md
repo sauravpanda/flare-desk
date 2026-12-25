@@ -471,7 +471,7 @@ Each is one PR. Tasks 1 to 7 are the thin slice: pair, list tasks, watch one, ca
 - [ ] Run on a real tailnet, with versions and date recorded.
 - [ ] Events arrive one by one for ten minutes on a phone, or the fallback is chosen.
 - [ ] Identity headers behave as documented, including a forged one.
-- [x] The guide covers turning Serve on and off, and the public log of machine names.
+- [ ] The guide covers turning Serve on and off, and the public log of machine names.
 
 **2. Remote types and signing.** Files: `remote.rs`, `remote_tests.rs`, `lib.rs` (module line), `Cargo.toml`.
 
