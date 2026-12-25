@@ -18,6 +18,7 @@
     "test:quality": "node --test scripts/check-quality.test.mjs scripts/serve-probe.test.mjs scripts/folder-probe.test.mjs",
     "probe:folder": "node scripts/folder-probe.mjs",
     "probe:check": "node scripts/folder-probe.mjs check",
+    "probe:compare": "node scripts/folder-probe.mjs compare",
     "quality:check": "node scripts/check-quality.mjs"
   },
   "dependencies": {

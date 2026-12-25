@@ -114,6 +114,10 @@ pub struct Message {
     /// it, but not which.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub phone: Option<String>,
+    /// Assistant only: a file the host opened for this answer, when it was too
+    /// long and only its first part was read. Recorded by the host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partly_read: Option<String>,
 }
 impl Message {
     pub fn new(role: &str, content: String) -> Self {
@@ -129,6 +133,7 @@ impl Message {
             unread_file: None,
             withheld: false,
             phone: None,
+            partly_read: None,
             tool_call_id: None,
             name: None,
             is_error: false,

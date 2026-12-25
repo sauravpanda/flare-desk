@@ -753,7 +753,11 @@ fn a_named_file_is_found_through_the_same_path_checks_as_a_call() {
         ("Sum up my meeting notes.md", "meeting notes.md"),
         ("Compare gone.md with notes.md", "notes.md"),
     ] {
-        assert_eq!(folder.named_file(text).as_deref(), Some(file), "{text}");
+        assert_eq!(
+            folder.named_files(text).files.first().map(String::as_str),
+            Some(file),
+            "{text}"
+        );
     }
     for text in [
         "",
@@ -764,12 +768,19 @@ fn a_named_file_is_found_through_the_same_path_checks_as_a_call() {
         "Read ../outside/secret.md",
         "Read /etc/hosts",
     ] {
-        assert_eq!(folder.named_file(text), None, "{text}");
+        assert_eq!(
+            folder.named_files(text).files,
+            Vec::<String>::new(),
+            "{text}"
+        );
     }
     #[cfg(unix)]
     {
         std::fs::write(fixture.base.join("private.md"), "x").unwrap();
         std::os::unix::fs::symlink(fixture.base.join("private.md"), shared.join("out.md")).unwrap();
-        assert_eq!(folder.named_file("Read out.md"), None);
+        assert_eq!(
+            folder.named_files("Read out.md").files,
+            Vec::<String>::new()
+        );
     }
 }

@@ -36,7 +36,7 @@ fn fixture() -> Value {
     serde_json::from_str(&text).expect("quality fixture is JSON")
 }
 /// Writes the fixture files into `root`, removing anything else there.
-fn reset_folder(root: &Path, files: &[Value]) {
+fn reset_folder<'a>(root: &Path, files: impl IntoIterator<Item = &'a Value>) {
     if root.exists() {
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -171,7 +171,14 @@ async fn live_folder_probe() {
         {
             continue;
         }
-        reset_folder(&root, files);
+        // A case may bring files of its own, so that the others keep the folder
+        // they have always had.
+        reset_folder(
+            &root,
+            files
+                .iter()
+                .chain(case["files"].as_array().into_iter().flatten()),
+        );
         let at_start = folder_files(&root);
         let conversation = Conversation {
             id: id(),

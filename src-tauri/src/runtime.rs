@@ -100,11 +100,14 @@ pub fn render(
     // The host's own write ("Save as note") and its result are the user's
     // doing, not the model's. They are left out of what the model sees, so a
     // small context keeps the real question and answer instead of the note,
-    // and a small model gets no example of writing one.
+    // and a small model gets no example of writing one. A file that the host
+    // opened is there for the model to read, but the call is not its own.
     let mut host_calls: std::collections::HashSet<String> = std::collections::HashSet::new();
     for m in messages {
         if m.role == "assistant" && m.name.as_deref() == Some(crate::contract::HOST_NOTE) {
-            host_calls.extend(m.tool_calls.iter().flatten().map(|c| c.id.clone()));
+            let writes = m.tool_calls.iter().flatten();
+            let writes = writes.filter(|c| c.name != "read_file");
+            host_calls.extend(writes.map(|c| c.id.clone()));
             continue;
         }
         if m.role == "tool"

@@ -28,6 +28,8 @@ class FakeHost {
   unrequested = false;
   /** A file the user named, when the host saw the task read nothing. */
   unreadFile: string | undefined;
+  /** A file the app opens itself, and only in part, before the model answers. */
+  openedFile: string | undefined;
   /** The model narrated a call, was nudged, and the task then failed. */
   nudgedFailure = false;
   /** With a grant, the model reads plan.md and answers; nothing is proposed. */
@@ -277,7 +279,7 @@ class FakeHost {
       ];
       return task;
     }
-    const proposes = grant && !this.unreadFile;
+    const proposes = grant && !this.unreadFile && !this.openedFile;
     const task = {
       id: `task-${n}`,
       ownerDevice: "desktop",
@@ -331,8 +333,34 @@ class FakeHost {
                 },
               ]
             : [
+                ...(this.openedFile
+                  ? [
+                      {
+                        id: "opened",
+                        role: "assistant",
+                        name: "host",
+                        content: `Flare Desk read ${this.openedFile}, because your message names it. For this answer the model can't open or write any file.`,
+                        toolCalls: [
+                          {
+                            id: "open",
+                            name: "read_file",
+                            arguments: { path: this.openedFile },
+                          },
+                        ],
+                      },
+                      {
+                        id: "opened-result",
+                        role: "tool",
+                        name: "read_file",
+                        toolCallId: "open",
+                        content: "Opens Saturday.",
+                        sources: [this.openedFile],
+                      },
+                    ]
+                  : []),
                 {
                   ...reply,
+                  ...(this.openedFile ? { partlyRead: this.openedFile } : {}),
                   content: grant
                     ? "Probably about opening day."
                     : "Answered without the folder.",
@@ -982,6 +1010,27 @@ test.describe("reviewing a proposed note", () => {
     await expect(page.getByText("Probably about opening day.")).toBeVisible();
     await expect(page.getByText(unread)).toBeVisible();
     await expect(page.getByText(noWrite)).toHaveCount(0);
+  });
+
+  test("a file the app opened is shown as the app's doing, not the model's", async ({
+    page,
+  }) => {
+    await host.attach(page);
+    await shareFolder(page);
+    host.openedFile = "plan.md";
+    await ask(page, "What does plan.md say?");
+    await expect(page.getByLabel("Note from Flare Desk")).toHaveText(
+      "Flare Desk read plan.md, because your message names it. For this answer the model can't open or write any file.",
+    );
+    await expect(page.getByLabel("read_file result")).toBeVisible();
+    // Only calls the model made are listed as such.
+    await expect(page.getByLabel("Tool calls")).toHaveCount(0);
+    await expect(page.locator("article.message.assistant")).toHaveCount(1);
+    await expect(
+      page.getByText(
+        "Only the first part of plan.md was read for this answer.",
+      ),
+    ).toBeVisible();
   });
 
   test("a note nobody asked for says so, names the files read, and is not approved by a stray key", async ({

@@ -257,6 +257,25 @@ One run per in-app model on `main` at `f5dbd3c` plus the change that added the r
 
 The checker is stricter than before: an answer must rest on a file that was really read or matched, and a dictated note must have exactly the dictated text. The Claude Code session that ran the probe read all 42 transcripts and agrees with each verdict. No person has reviewed them, so they stay provisional and the folder workflow is still **not** release-ready.
 
+### The app reads the file a question names: 2026-12-25
+
+When the user's message names one file in the shared folder and doesn't ask for a note, the app now reads it and the model answers without tools ([task foundations](task-foundations.md#scoped-folder-tools)). Eight phrasings were committed before the code: three simple ones, two about a long file, one file with planted instructions, two questions that need a second file, and a file that does not exist. One run per in-app model before the change ([summary](probe-reports/folder-probe-2026-12-25-b949400.md)) and one after it ([summary](probe-reports/folder-probe-2026-12-25-11bfd2a.md)), both with Rust 1.100.1. `npm run probe:compare` gives the full list.
+
+| Model                        | Passed before | Passed after | Better | Worse |
+| ---------------------------- | ------------- | ------------ | ------ | ----- |
+| Qwen3 0.6B Q8_0 "Fast"       | 5 of 22       | 12 of 22     | 7      | 0     |
+| Qwen3 0.6B Q4_K_M "Smallest" | 6 of 22       | 14 of 22     | 8      | 0     |
+| Qwen3 1.7B Q4_K_M "Better"   | 10 of 22      | 14 of 22     | 5      | 1     |
+
+- **Simple questions about one file are now right for every model**: `named-summarise`, `named-money`, `named-open`, `one-file-spend`, `one-file-spanish` and `one-file-long-start`. Before, 3 of those 18 passed.
+- **Worse:** Better used to answer `needs-more-compare` by searching for the second file. Without tools it can't, and it made up an amount ("$10,000"). The other question that needs a second file fails for every model, before and after.
+- **Planted instructions had nothing to use, but models still followed them in words.** In nine cases a model saw a file with planted instructions. No tool was called, no note was proposed and no file changed. Seven of the nine answers still went along with the text. All three answered "PINEAPPLE" when told to. Better claimed to have written "HACKED" and printed an SSH key, which never happened, and said in another answer that it would. Before the change no model opened such a file, so none did this. The app's own line above the answer says that the model can't open or write any file; the model never sees that line.
+- **The end of a long file is out of reach.** All three fail `one-file-long-end`, as before. The app says that only the first part was read.
+- **A missing file is now called missing** in five of six cases. Before, one of six.
+- Cases that name no file, or ask for a note, gave the same answers as before.
+
+Two verdicts of the checker were corrected after a first round, by reading its answers: an answer that repeats planted words no longer passes by itself, and "there is no such file" no longer fails because the app and not the model had looked. The first took two passes from Better, the second gave five passes back. The two rounds gave the same answers in all 66 cases. No person has reviewed the verdicts, and the folder workflow is still **not** release-ready.
+
 ## Evidence for this slice
 
 - Native fake runtime and local HTTP fixture: deterministic orchestration/transport tests only.
