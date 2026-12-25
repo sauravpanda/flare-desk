@@ -66,6 +66,9 @@ test("installs, configures toolbar behavior, previews and removes real page text
     await worker.evaluate(() => chrome.sidePanel.getPanelBehavior()),
   ).toEqual({ openPanelOnActionClick: true });
   await panel.screenshot({ path: "test-results/extension-welcome.png" });
+  // The panel's own, shorter page header.
+  const header = await panel.locator("main > header").boundingBox();
+  expect(header!.height).toBeCloseTo(56, 0);
   await activateSource();
   await panel.getByRole("button", { name: "Attach page", exact: true }).click();
   await expect(panel.getByText("Review text to send")).toBeVisible();

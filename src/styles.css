@@ -409,7 +409,7 @@ main {
     var(--surface-canvas) 63%
   );
 }
-header {
+main > header {
   height: 78px;
   flex-shrink: 0;
   display: flex;
@@ -1189,7 +1189,7 @@ details code {
   .settings-button span {
     display: none;
   }
-  header {
+  main > header {
     height: 64px;
     padding: 0 20px;
   }
@@ -1340,12 +1340,12 @@ details code {
 .extension-shell .delete-chat {
   opacity: 0.7;
 }
-.extension-shell header {
+.extension-shell main > header {
   height: 56px;
   padding: 0 16px;
 }
-.extension-shell header > .workspace-name,
-.extension-shell header > .local-badge {
+.extension-shell main > header > .workspace-name,
+.extension-shell main > header > .local-badge {
   display: none;
 }
 .extension-nav {
@@ -1555,14 +1555,14 @@ details code {
 .phone-shell .local-note {
   font-size: 11px;
 }
-.phone-shell header {
+.phone-shell main > header {
   height: auto;
   min-height: calc(56px + var(--safe-top));
   padding: var(--safe-top) calc(var(--safe-right) + 6px) 0
     calc(var(--safe-left) + 6px);
 }
-.phone-shell header > .workspace-name,
-.phone-shell header > .local-badge {
+.phone-shell main > header > .workspace-name,
+.phone-shell main > header > .local-badge {
   display: none;
 }
 .phone-shell .extension-nav {
@@ -1954,6 +1954,39 @@ details code {
   color: var(--danger-text);
   font-size: 13px;
 }
+/* An icon and a title, with no close button to push to the far side. */
+.save-note .dialog-heading {
+  justify-content: flex-start;
+  align-items: center;
+  gap: 10px;
+}
+.save-note .dialog-heading svg {
+  flex-shrink: 0;
+  color: var(--accent);
+}
+.save-note .dialog-footer {
+  gap: 8px;
+}
+/* The buttons sit together on the right. */
+.save-note .dialog-footer > span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.save-note .dialog-footer button {
+  flex-shrink: 0;
+}
+.secondary {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  padding: 9px 12px;
+  font-size: 11px;
+}
+.phone-shell .secondary {
+  min-height: 44px;
+}
 dialog.save-note textarea {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 12px;
@@ -2035,6 +2068,10 @@ dialog.save-note textarea {
   gap: 10px;
   padding: 12px 14px;
   color: var(--text-strong);
+}
+.approval-card header > svg {
+  flex-shrink: 0;
+  margin-top: 2px;
 }
 .approval-card header small {
   display: block;

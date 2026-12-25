@@ -6,6 +6,8 @@ type MockOptions = {
   modelPath?: string;
   endpoint?: string;
   conversations?: unknown[];
+  /** List a third model, as the real catalog does. */
+  compact?: boolean;
 };
 const server = "http://127.0.0.1:8080/v1/models";
 
@@ -116,7 +118,20 @@ async function mockApp(page: Page, options: MockOptions = {}) {
         state.snapshot = { ...state.snapshot, settings };
       },
       desk_models: () => ({
-        models: [state.entry, state.better],
+        models: [
+          state.entry,
+          state.better,
+          ...(opts.compact
+            ? [
+                {
+                  ...state.better,
+                  id: "compact",
+                  name: "Qwen3 Compact",
+                  label: "Compact",
+                },
+              ]
+            : []),
+        ],
         freeBytes: opts.freeBytes ?? 48e9,
       }),
       desk_download_model: () => {
@@ -433,6 +448,44 @@ test.describe("a new desktop user with no Flare server", () => {
     await expect(page.getByText("Model runs on this device")).toBeVisible();
     expect((await settings(page)).runtime).toBe("native");
   });
+
+  for (const height of [820, 600]) {
+    for (const colorScheme of ["light", "dark"] as const) {
+      // 1200x820 is the app's default window; 600 is its smallest height.
+      test(`the Download button is on screen at 1200x${height} (${colorScheme})`, async ({
+        page,
+      }) => {
+        await page.setViewportSize({ width: 1200, height });
+        await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
+        await page.route(server, (route) => route.abort());
+        await desktop(page, { compact: true });
+        await page.goto("/");
+        await offer(page)
+          .getByRole("button", { name: /Run a model on this computer/ })
+          .click();
+        await expect(
+          page.getByRole("button", { name: "Get started" }),
+        ).toBeInViewport({ ratio: 1 });
+        await page.getByRole("button", { name: "Get started" }).click();
+        await expect(page.getByRole("radio")).toHaveCount(3);
+        await expect(
+          page.getByRole("button", { name: "Download 651 MB" }),
+        ).toBeInViewport({ ratio: 1 });
+        await expect(page.getByRole("button", { name: "Skip" })).toBeInViewport(
+          { ratio: 1 },
+        );
+        // The list scrolls inside the panel, and both of its ends are reachable.
+        const body = page.locator(".onboarding-body");
+        for (const [edge, target] of [
+          [0, page.locator("#onboarding-title")],
+          [1e6, page.locator(".onboarding-hints")],
+        ] as const) {
+          await body.evaluate((el, top) => el.scrollTo(0, top), edge);
+          await expect(target).toBeInViewport({ ratio: 1 });
+        }
+      });
+    }
+  }
 
   test("can connect to a server, skip the guide, or say not now", async ({
     page,
