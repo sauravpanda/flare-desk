@@ -230,6 +230,50 @@ fn an_action_fails_when_the_screen_is_not_what_was_read() {
 }
 
 #[test]
+fn a_point_is_checked_against_the_whole_row_around_it() {
+    // The label covers only the left end of a row that is touched at its
+    // right end.
+    let row = |label: &str| {
+        vec![
+            Node {
+                clickable: true,
+                ..node("ViewGroup", None, bounds(0, 200, 1080, 400))
+            },
+            Node {
+                parent: Some(0),
+                depth: 1,
+                ..node("TextView", Some(label), bounds(0, 200, 300, 400))
+            },
+            // Not clickable itself, so a tap on it is a gesture on the row.
+            node("ImageView", None, bounds(900, 200, 1000, 400)),
+        ]
+    };
+    let phone = FakePhone::new().with_screen("com.example.list", row("Alice"));
+    let reuse = |label: &str| {
+        let generation = read(&phone);
+        phone.show("com.example.list", row(label));
+        generation
+    };
+    let point = |generation| Tap {
+        target: Target::Point { x: 950, y: 300 },
+        ..tap_node(0, generation)
+    };
+    let swipe = |generation| Swipe {
+        from: Point { x: 950, y: 300 },
+        to: Point { x: 950, y: 900 },
+        generation,
+        duration_ms: 300,
+    };
+    failed_with(phone.tap(&point(reuse("Delete account"))), "changed");
+    failed_with(phone.tap(&tap_node(0, reuse("Alice"))), "changed");
+    failed_with(phone.tap(&tap_node(2, reuse("Delete account"))), "changed");
+    failed_with(phone.swipe(&swipe(reuse("Alice"))), "changed");
+    assert!(phone.actions().is_empty());
+    phone.tap(&point(read(&phone))).unwrap();
+    phone.swipe(&swipe(read(&phone))).unwrap();
+}
+
+#[test]
 fn tap_at_a_point_must_be_on_screen() {
     let phone = settings_phone();
     let at = |x, y| Tap {

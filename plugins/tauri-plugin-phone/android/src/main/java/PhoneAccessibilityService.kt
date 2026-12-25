@@ -170,7 +170,10 @@ class PhoneAccessibilityService : AccessibilityService() {
 
     fun visit(n: AccessibilityNodeInfo, parent: Int?, depth: Int, insideSecret: Boolean) {
       visited += 1
-      if (refreshEach && !n.refresh()) return
+      if (refreshEach && !n.refresh()) {
+        truncated = true
+        return
+      }
       var id = parent
       // Some toolkits put a field's text in children of the field.
       val secret = insideSecret || isSecret(n)
@@ -194,7 +197,12 @@ class PhoneAccessibilityService : AccessibilityService() {
         truncated = true
         break
       }
-      val child = frame.node.getChild(frame.next++) ?: continue
+      val child = frame.node.getChild(frame.next++)
+      if (child == null) {
+        // Gone or not answering: whatever it was is missing from this look.
+        truncated = true
+        continue
+      }
       visit(child, frame.id, frame.depth + 1, frame.secret)
     }
     return Look(root.windowId, root.packageName?.toString(), nodes, infos, truncated)
@@ -251,6 +259,10 @@ class PhoneAccessibilityService : AccessibilityService() {
     if (now.windowId != last.look.windowId || now.pkg != last.look.pkg) {
       throw PhoneException("failed", "Another window came to the front since the screen was read. Read the screen again.")
     }
+    // The caller knew about a cut in the first look, not about one in this.
+    if (now.truncated && !last.look.truncated) {
+      throw PhoneException("failed", "The screen could not be read in full again. Read the screen again.")
+    }
     return last.look to now
   }
 
@@ -280,7 +292,7 @@ class PhoneAccessibilityService : AccessibilityService() {
     if (top?.id != now.windowId) {
       throw PhoneException("failed", "Something else covers ($x, $y), such as the keyboard or a system bar.")
     }
-    requireSame(under(before.nodes, x, y), under(now.nodes, x, y))
+    requireSame(touched(before.nodes, x, y), touched(now.nodes, x, y))
   }
 
   /** Sends a gesture and waits for it to end. */

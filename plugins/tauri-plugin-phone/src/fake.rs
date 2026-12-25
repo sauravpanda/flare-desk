@@ -145,11 +145,47 @@ impl State {
             .iter()
             .find(|n| n.id == id)
             .ok_or_else(|| Error::Failed(format!("Node {id} is not in the last screen read.")))?;
-        if self.nodes.iter().find(|n| n.id == id) != Some(node) {
+        if subtree(&self.nodes, id) != subtree(read, id) {
             return Err(changed());
         }
         Ok(node.clone())
     }
+    /// Fails if what a touch at this point is decided from has changed.
+    fn point_unchanged(&self, read: &[Node], point: Point) -> Result<()> {
+        if touched(&self.nodes, point) != touched(read, point) {
+            return Err(changed());
+        }
+        Ok(())
+    }
+}
+/// The node and everything inside it. Parents come before their children.
+fn subtree(nodes: &[Node], id: u32) -> Vec<&Node> {
+    let mut inside = vec![id];
+    nodes
+        .iter()
+        .filter(|n| {
+            let within = n.id == id || n.parent.is_some_and(|p| inside.contains(&p));
+            if within {
+                inside.push(n.id);
+            }
+            within
+        })
+        .collect()
+}
+/// Every node that covers a point, and everything inside those that take a
+/// press, as the service compares them.
+fn touched(nodes: &[Node], point: Point) -> Vec<&Node> {
+    nodes
+        .iter()
+        .filter(|n| n.bounds.contains(point))
+        .flat_map(|n| {
+            if n.clickable || n.long_clickable {
+                subtree(nodes, n.id)
+            } else {
+                vec![n]
+            }
+        })
+        .collect()
 }
 fn changed() -> Error {
     Error::Failed(
@@ -253,13 +289,7 @@ impl PhoneActuator for FakePhone {
                         state.screen.width, state.screen.height
                     )));
                 }
-                let under = |nodes: &[Node]| -> Vec<Node> {
-                    let hit = |n: &&Node| n.bounds.contains(Point { x, y });
-                    nodes.iter().filter(hit).cloned().collect()
-                };
-                if under(&read) != under(&state.nodes) {
-                    return Err(changed());
-                }
+                state.point_unchanged(&read, Point { x, y })?;
                 "gesture"
             }
             Target::Node { id } => {
@@ -270,6 +300,7 @@ impl PhoneActuator for FakePhone {
                 if tap.long_press && node.long_clickable || !tap.long_press && node.clickable {
                     "click action"
                 } else {
+                    state.point_unchanged(&read, node.bounds.center())?;
                     "gesture"
                 }
             }
@@ -305,7 +336,8 @@ impl PhoneActuator for FakePhone {
     fn swipe(&self, swipe: &Swipe) -> Result<ActionResult> {
         validate::swipe(swipe)?;
         let mut state = self.ready()?;
-        state.take_read(swipe.generation)?;
+        let read = state.take_read(swipe.generation)?;
+        state.point_unchanged(&read, swipe.from)?;
         state.actions.push(FakeAction::Swipe(*swipe));
         Ok(ActionResult {
             performed: true,

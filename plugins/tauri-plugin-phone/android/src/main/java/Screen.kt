@@ -60,6 +60,14 @@ fun subtree(nodes: List<NodeDump>, root: Int): List<NodeDump> {
 /** Every node that covers a point, in order. */
 fun under(nodes: List<NodeDump>, x: Int, y: Int): List<NodeDump> = nodes.filter { it.bounds.contains(x, y) }
 
+/**
+ * What a touch at a point is decided from: every node that covers it, and
+ * everything inside those that take a press. The label of a wide row may sit
+ * well away from the point.
+ */
+fun touched(nodes: List<NodeDump>, x: Int, y: Int): List<NodeDump> =
+  under(nodes, x, y).flatMap { if (it.clickable || it.longClickable) subtree(nodes, it.id) else listOf(it) }
+
 fun requireSame(read: List<NodeDump>, now: List<NodeDump>) {
   if (read.map { it.identity() } != now.map { it.identity() }) {
     throw PhoneException("failed", "That part of the screen changed since it was read. Read the screen again.")

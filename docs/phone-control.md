@@ -10,7 +10,9 @@ Status: the actuator exists as a Tauri 2 mobile plugin
 tests, and a hidden developer screen in Settings that proves the pipeline on an
 emulator. The model cannot reach it yet; `src-tauri/src/phone_tools.rs` holds
 the tool registry, parser and session (approval rule and executor) the host
-will use.
+will use. In a release build the developer screen and the webview's permission
+to call the plugin are left out, but the plugin and its accessibility service
+are still in the app: Android lists Flare Desk under Settings > Accessibility.
 
 ## How it is built
 
@@ -57,7 +59,8 @@ read it was decided from. The service carries it out only if all of this holds:
 - A second look, past Android's node cache, finds the target as it was read:
   class, id, labels, bounds and states. For a click this covers the element
   that takes the press and everything inside it, for a point everything under
-  it. A list row that was recycled for another item fails here.
+  it, including all of each clickable element there. A list row that was
+  recycled for another item fails here.
 - For a point, and for the start of a swipe, no other window covers it (the
   keyboard, the notification shade, a system bar).
 
@@ -147,8 +150,8 @@ closed: what cannot be checked asks.
 
 Taps, typing, swipes and back are refused, not asked about, without a current
 read of the session's app. A tap or swipe on a screen that was only read in
-part (over 300 nodes by default, or more than 4 seconds of reading) always
-asks.
+part (over 300 nodes by default, or more than 4 seconds of reading, or
+an element that Android did not return) always asks.
 
 How a tap is resolved: a node stands for the nearest clickable element at or
 above it, which is what the service presses. A point stands for every clickable
@@ -269,6 +272,7 @@ plugin's own commands, against a throwaway test app:
 | Tap by node, by a child of a clickable box, by point                  | The right element was pressed                                                                  |
 | Second tap from the same read; older generation                       | Refused: out of date                                                                           |
 | A row rebound to another label after the read, by node and by point   | Refused: that part changed                                                                     |
+| A reused row, touched at its blank side away from the label           | Refused: that part changed                                                                     |
 | A dialog, another app or the notification shade opened after the read | Refused: another window                                                                        |
 | Point under the keyboard or the status bar                            | Refused: something covers it                                                                   |
 | One-pixel swipe, 200 px in 5 s                                        | Refused: acts as a tap or a long press                                                         |

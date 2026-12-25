@@ -51,6 +51,22 @@ class ScreenTest {
   }
 
   @Test
+  fun aPointIsCheckedAgainstTheWholeRowAroundIt() {
+    // The label covers only the left end of a row that is pressed at its right end.
+    val row = listOf(
+      node(0, null).copy(bounds = BoundsDump(0, 0, 1000, 100), clickable = true),
+      node(1, 0, "Alice"),
+    )
+    val reused = listOf(row[0], row[1].copy(text = "Delete account"))
+    assertEquals(listOf(0), under(row, 900, 50).map { it.id })
+    requireSame(touched(row, 900, 50), touched(row, 900, 50))
+    assertThrows(PhoneException::class.java) { requireSame(touched(row, 900, 50), touched(reused, 900, 50)) }
+    // A container that takes no press does not tie the point to what is elsewhere in it.
+    val plain = row.map { it.copy(clickable = false) }
+    requireSame(touched(plain, 900, 50), touched(plain.map { if (it.id == 1) it.copy(text = "12:01") else it }, 900, 50))
+  }
+
+  @Test
   fun revealedPasswordFieldsStaySecret() {
     // text|textPassword, |textVisiblePassword, |textWebPassword, number|numberPassword
     for (type in listOf(0x81, 0x91, 0xe1, 0x12)) assertTrue(isPasswordInput(type))
