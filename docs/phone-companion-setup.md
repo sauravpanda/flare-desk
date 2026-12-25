@@ -1,6 +1,6 @@
 # Phone companion: setting up Tailscale Serve
 
-The phone companion doesn't exist yet. This guide covers the part that can be checked now: publishing a small test server, the probe, from a laptop to your own phone through [Tailscale Serve](https://tailscale.com/kb/1312/serve), and undoing it. [Pairing a phone with a laptop](device-pairing.md) has the design this is for.
+The phone companion is only in debug builds so far. This guide covers its connection: publishing a small test server, the probe, from a laptop to your own phone through [Tailscale Serve](https://tailscale.com/kb/1312/serve), and undoing it. [Pairing a phone with a laptop](device-pairing.md) has the design this is for.
 
 **Not yet run on a real tailnet.** The commands come from Tailscale's documentation as read in December 2026, listed under [Sources](#sources). Where that documentation doesn't answer something, this guide says so. The [checklist](#real-tailnet-checklist) records what still has to be seen.
 
@@ -171,15 +171,10 @@ For [task 1](device-pairing.md#tasks):
 - [ ] The forged header didn't get through Serve.
 - [ ] After turning it off, the status matched the record from step 2 and the address didn't load.
 
-For later tasks, once there is an app to test:
+The app itself is checked with [Testing the phone companion on a real iPhone](real-device-test.md), which includes these checks. Two of them aren't part of it:
 
-- [ ] Secure Enclave keys, Face ID and the locked-phone rule.
-- [ ] Scanning with the camera.
-- [ ] Certificates, streaming and name lookup inside the iOS app, and moving between Wi-Fi and cellular.
-- [ ] No local network prompt, on iOS and on macOS.
-- [ ] A `POST` without a body arrives without one. If Serve sends it on as chunked, the gateway refuses it, and stopping a task from the phone fails.
-- [ ] Laptop sleep and wake, phone suspension for several minutes, and revoking while the phone is offline.
 - [ ] A second tailnet device without a key, and the tailnet policy.
+- [ ] The pairing dialog on Windows and Linux.
 
 ### What the automated test can't show
 

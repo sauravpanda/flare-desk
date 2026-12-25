@@ -1,10 +1,13 @@
-// A probe for Tailscale Serve: shows which identity headers arrive and sends
-// one event a second, so a person can see whether events come through one by
-// one. It holds no data, listens on 127.0.0.1 only and writes nothing to disk.
+// A probe for Tailscale Serve: shows which identity headers arrive, sends one
+// event a second, so a person can see whether events come through one by one,
+// and says whether a slow upload arrives as it is sent. It holds no data, listens on 127.0.0.1 only and writes nothing to disk.
 // docs/phone-companion-setup.md says how to use it.
 //
 //   node scripts/serve-probe.mjs [--port 47616] [--show-login]
-import { createServer } from "node:http";
+//   node scripts/serve-probe.mjs --upload-to <address of a running probe>
+import { once } from "node:events";
+import { createServer, request as httpRequest } from "node:http";
+import { request as httpsRequest } from "node:https";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 
@@ -12,6 +15,8 @@ const HOST = "127.0.0.1";
 const DEFAULT_PORT = 47616;
 const EVENTS = 600; // ten minutes at one a second
 const MAX_STREAMS = 4;
+const MAX_UPLOAD = 256 * 1024;
+const UPLOAD_MS = 60_000;
 /** The guide's forged value. ".invalid" is reserved, so no real login has it. */
 const FORGED = "example.invalid";
 const LOGIN = "tailscale-user-login";
@@ -62,6 +67,22 @@ export function judge(times) {
       verdict = "Arriving in batches or with long gaps";
   }
   return { received: times.length, together, longest, verdict };
+}
+
+/**
+ * Judges an upload that takes several seconds to send, by when its parts
+ * arrived. If Serve waits for all of it, they come at once.
+ */
+export function judgeUpload(arrivals) {
+  const bytes = arrivals.reduce((sum, part) => sum + part.bytes, 0);
+  const took = arrivals.length
+    ? Math.round(arrivals.at(-1).at - arrivals[0].at)
+    : 0;
+  const verdict =
+    took >= 3000
+      ? "Passed on as it arrived"
+      : "Arrived all at once: held until it was complete, or not sent slowly";
+  return { bytes, parts: arrivals.length, milliseconds: took, verdict };
 }
 
 const PAGE = `<!doctype html>
@@ -132,9 +153,44 @@ export function createProbe({
   showLogin = false,
   events = EVENTS,
   every = everySecond,
+  now = () => performance.now(),
   log = console.log,
 } = {}) {
   let streams = 0;
+  let uploads = 0;
+
+  /** Counts what arrives and keeps none of it. */
+  function upload(request, response) {
+    if (uploads >= MAX_STREAMS)
+      return send(response, 503, "text/plain", "Too many uploads.\n");
+    uploads += 1;
+    const arrivals = [];
+    let bytes = 0;
+    const timer = setTimeout(() => request.destroy(), UPLOAD_MS);
+    request.on("data", (chunk) => {
+      arrivals.push({ at: now(), bytes: chunk.length });
+      bytes += chunk.length;
+      if (bytes > MAX_UPLOAD && !response.headersSent) {
+        log("  the upload was too large");
+        send(response, 413, "text/plain", "Too large.\n");
+      }
+    });
+    request.on("end", () => {
+      if (response.headersSent) return;
+      const result = judgeUpload(arrivals);
+      for (const [name, value] of Object.entries(result))
+        log(`  ${name}: ${value}`);
+      const body = `${JSON.stringify(result, null, 2)}\n`;
+      send(response, 200, "application/json", body);
+    });
+    request.on("error", () => {});
+    request.on("close", () => {
+      clearTimeout(timer);
+      uploads -= 1;
+      if (!request.complete)
+        log(`  the upload was cut off after ${bytes} bytes`);
+    });
+  }
 
   function stream(request, response) {
     if (streams >= MAX_STREAMS)
@@ -179,6 +235,10 @@ export function createProbe({
     // Only names from the list are printed, never what the client asked for.
     const known = Object.hasOwn(routes, request.url);
     const time = new Date().toISOString().slice(11, 19);
+    if (request.url === "/upload" && request.method === "POST") {
+      log(`${time} POST /upload`);
+      return upload(request, response);
+    }
     if (!known || request.method !== "GET") {
       log(`${time} refused a request that is not on the route list`);
       const status = known ? 405 : 404;
@@ -209,6 +269,44 @@ function send(response, status, type, body) {
   response.end(body);
 }
 
+/**
+ * Sends eight parts, one a second, to a probe and returns what it saw. curl
+ * can't do this: with --limit-rate it sends a small body at once and waits.
+ */
+export async function uploadSlowly(address, pause = 1000) {
+  const url = new URL("/upload", address);
+  const loopback = url.protocol === "http:" && url.hostname === HOST;
+  const tailnet = url.protocol === "https:" && url.hostname.endsWith(".ts.net");
+  if (!loopback && !tailnet)
+    throw new Error(
+      `--upload-to takes http://${HOST}:<port> or an https address ending in .ts.net.`,
+    );
+  const parts = 8;
+  const part = "x".repeat(1024);
+  const sent = (loopback ? httpRequest : httpsRequest)(url, {
+    method: "POST",
+    headers: { "Content-Length": parts * part.length },
+  });
+  const answered = once(sent, "response");
+  // A refusal can come before everything was sent.
+  let over = false;
+  answered.then(
+    () => (over = true),
+    () => (over = true),
+  );
+  for (let i = 0; i < parts && !over; i++) {
+    if (i) await new Promise((resolve) => setTimeout(resolve, pause));
+    sent.write(part);
+  }
+  sent.end();
+  const [response] = await answered;
+  let body = "";
+  for await (const chunk of response) body += chunk;
+  if (response.statusCode !== 200)
+    throw new Error(`The probe answered ${response.statusCode}.`);
+  return JSON.parse(body);
+}
+
 /** Listens on loopback only. There is no option for another address. */
 export function listen(server, port = DEFAULT_PORT) {
   return new Promise((resolve, reject) => {
@@ -223,12 +321,17 @@ export function options(args) {
     options: {
       port: { type: "string", default: String(DEFAULT_PORT) },
       "show-login": { type: "boolean", default: false },
+      "upload-to": { type: "string" },
     },
   });
   const port = Number(values.port);
   if (!/^\d+$/.test(values.port) || port < 1024 || port > 65535)
     throw new Error("--port must be a number from 1024 to 65535.");
-  return { port, showLogin: values["show-login"] };
+  return {
+    port,
+    showLogin: values["show-login"],
+    uploadTo: values["upload-to"],
+  };
 }
 
 if (
@@ -236,7 +339,12 @@ if (
   import.meta.url === pathToFileURL(process.argv[1]).href
 ) {
   try {
-    const { port, showLogin } = options(process.argv.slice(2));
+    const { port, showLogin, uploadTo } = options(process.argv.slice(2));
+    if (uploadTo) {
+      console.log("Sending 8 parts, one a second.");
+      console.log(await uploadSlowly(uploadTo));
+      process.exit();
+    }
     const server = createProbe({ showLogin });
     await listen(server, port);
     console.log(`Serve probe on http://${HOST}:${port}. Press Ctrl+C to stop.`);
