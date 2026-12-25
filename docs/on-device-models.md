@@ -2,6 +2,8 @@
 
 Flare Desk can run a model inside the app, with no server. The [flarellm](https://github.com/sauravpanda/flarellm) engine is linked in as `flarellm-native`, pinned to an exact revision in [`src-tauri/Cargo.toml`](../src-tauri/Cargo.toml). This is the default on iOS. On desktop, choose **On this device** in Settings; the default there is a Flare server on the same computer.
 
+A new desktop user may have no server. If the configured server doesn't answer, no model is chosen, there are no conversations and setup was never finished or skipped, the start screen offers two choices: run a model on this computer (the guided setup below) or connect to a Flare server (Settings). Nothing is downloaded and the server setting stays until the user picks a model and it loads. **Not now** keeps the server and doesn't ask again. The choices also go away if the server starts: while it is offline, the app checks again when its window gets focus or becomes visible, and about every 15 seconds while visible.
+
 ## Engine limits
 
 The engine is a preview.

@@ -19,6 +19,7 @@ import {
   Moon,
   Plus,
   Search,
+  Server,
   Settings2,
   ShieldCheck,
   Sparkles,
@@ -93,6 +94,7 @@ export default function App() {
   const [status, setStatus] = useState<"checking" | "online" | "offline">(
     "checking",
   );
+  const [offlineEndpoint, setOfflineEndpoint] = useState<string | null>(null);
   const [showSettings, setShowSettings] = useState(false);
   // Settings previews an appearance live; closing without saving reverts it.
   const [previewAppearance, setPreviewAppearance] = useState<Appearance | null>(
@@ -138,8 +140,23 @@ export default function App() {
     if (needsModel && localStorage.getItem(onboardingKey) !== "done")
       setOnboarding(true);
   }, [needsModel]);
+  const [setupDone, setSetupDone] = useState(
+    () => localStorage.getItem(onboardingKey) === "done",
+  );
+  // The desktop default is a Flare server, which a new user may not have.
+  // Offer both ways to start; nothing changes until one is chosen.
+  const offerSetup =
+    desktopTools &&
+    !!modelStore &&
+    !!host.snapshot &&
+    !onDevice &&
+    offlineEndpoint === settings.endpoint &&
+    !settings.modelPath &&
+    !conversations.length &&
+    !setupDone;
   function closeOnboarding() {
     localStorage.setItem(onboardingKey, "done");
+    setSetupDone(true);
     setOnboarding(false);
   }
   const historyToggle = useRef<HTMLButtonElement>(null);
@@ -203,15 +220,44 @@ export default function App() {
       );
       return;
     }
-    const abort = new AbortController();
-    const timer = setTimeout(() => abort.abort(), 5000);
-    setStatus("checking");
-    getModels(settings.endpoint, abort.signal)
-      .then(() => setStatus("online"))
-      .catch(() => setStatus("offline"));
-    return () => {
+    const { endpoint } = settings;
+    let abort: AbortController | undefined;
+    let offline = false;
+    // A replaced check is aborted, which says nothing about the server.
+    let current = true;
+    async function check() {
+      if (abort) return;
+      const running = (abort = new AbortController());
+      const timer = setTimeout(() => running.abort(), 5000);
+      try {
+        await getModels(endpoint, running.signal);
+        offline = false;
+      } catch {
+        offline = true;
+      }
       clearTimeout(timer);
-      abort.abort();
+      abort = undefined;
+      if (!current) return;
+      setStatus(offline ? "offline" : "online");
+      setOfflineEndpoint(offline ? endpoint : null);
+    }
+    // The server may be started after the app. Rechecks are quiet: the status
+    // stays offline until one succeeds.
+    const recheck = () => {
+      if (offline && document.visibilityState === "visible") void check();
+    };
+    setStatus("checking");
+    setOfflineEndpoint(null);
+    void check();
+    const retry = setInterval(recheck, 15_000);
+    window.addEventListener("focus", recheck);
+    document.addEventListener("visibilitychange", recheck);
+    return () => {
+      current = false;
+      abort?.abort();
+      clearInterval(retry);
+      window.removeEventListener("focus", recheck);
+      document.removeEventListener("visibilitychange", recheck);
     };
   }, [onDevice, settings.endpoint, settings.modelPath, settings.tokenizerPath]);
   useEffect(() => {
@@ -503,31 +549,49 @@ export default function App() {
               </div>
               <div className="eyebrow">A CLEAR SPACE. A LITTLE SPARK.</div>
               <h1>What’s on your mind?</h1>
-              <p>
-                A thought to explore. A problem to untangle.
-                <br />
-                {isExtension
-                  ? "Your own AI, alongside the web."
-                  : isPhone
-                    ? "Your own AI, right here on your phone."
-                    : "Your own AI, right here on your desktop."}
-              </p>
-              <div className="suggestions">
-                {suggestions.map(({ icon: Icon, label, detail, prompt }) => (
-                  <button
-                    key={label}
-                    onClick={() => {
-                      setDraft(prompt);
-                      textarea.current?.focus();
-                    }}
-                  >
-                    <Icon size={20} />
-                    <ArrowUpRight className="suggestion-arrow" size={15} />
-                    <strong>{label}</strong>
-                    <span>{detail}</span>
-                  </button>
-                ))}
-              </div>
+              {offerSetup ? (
+                <SetupChoices
+                  onModel={() => setOnboarding(true)}
+                  onServer={() => {
+                    closeOnboarding();
+                    setShowSettings(true);
+                  }}
+                  onSkip={closeOnboarding}
+                />
+              ) : (
+                <>
+                  <p>
+                    A thought to explore. A problem to untangle.
+                    <br />
+                    {isExtension
+                      ? "Your own AI, alongside the web."
+                      : isPhone
+                        ? "Your own AI, right here on your phone."
+                        : "Your own AI, right here on your desktop."}
+                  </p>
+                  <div className="suggestions">
+                    {suggestions.map(
+                      ({ icon: Icon, label, detail, prompt }) => (
+                        <button
+                          key={label}
+                          onClick={() => {
+                            setDraft(prompt);
+                            textarea.current?.focus();
+                          }}
+                        >
+                          <Icon size={20} />
+                          <ArrowUpRight
+                            className="suggestion-arrow"
+                            size={15}
+                          />
+                          <strong>{label}</strong>
+                          <span>{detail}</span>
+                        </button>
+                      ),
+                    )}
+                  </div>
+                </>
+              )}
             </section>
           ) : (
             <MessageList
@@ -789,6 +853,39 @@ export default function App() {
         />
       )}
     </div>
+  );
+}
+
+/** A new desktop user's two ways to start, when no Flare server answers. */
+function SetupChoices({
+  onModel,
+  onServer,
+  onSkip,
+}: {
+  onModel: () => void;
+  onServer: () => void;
+  onSkip: () => void;
+}) {
+  return (
+    <section className="setup-choices" aria-labelledby="setup-choices-title">
+      <h2 id="setup-choices-title">Choose where Flare runs</h2>
+      <p>No Flare server answered on this computer.</p>
+      <div className="suggestions">
+        <button onClick={onModel}>
+          <Monitor size={20} aria-hidden="true" />
+          <strong>Run a model on this computer</strong>
+          <span>Pick a model to download. No server needed.</span>
+        </button>
+        <button onClick={onServer}>
+          <Server size={20} aria-hidden="true" />
+          <strong>Connect to a Flare server</strong>
+          <span>Use a server you run yourself.</span>
+        </button>
+      </div>
+      <button className="setup-skip" onClick={onSkip}>
+        Not now
+      </button>
+    </section>
   );
 }
 

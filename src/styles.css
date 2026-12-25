@@ -552,6 +552,47 @@ header {
   margin-top: 6px;
   line-height: 1.5;
 }
+.welcome:has(.setup-choices) {
+  padding-top: clamp(20px, 7vh, 80px);
+}
+.setup-choices {
+  margin-top: 22px;
+}
+.setup-choices h2 {
+  font-size: 15px;
+  font-weight: 550;
+  color: var(--text-strong);
+  margin: 0 0 6px;
+}
+.setup-choices > p {
+  font-size: 12px;
+  color: var(--text-muted);
+  margin: 0;
+}
+.setup-choices .suggestions {
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  margin-top: 16px;
+}
+.setup-choices .suggestions button {
+  min-height: 0;
+  padding: 16px;
+}
+.setup-choices .suggestions strong {
+  font-size: 13px;
+  margin-top: 10px;
+}
+.setup-choices .suggestions button > span {
+  font-size: 12px;
+}
+.setup-skip {
+  margin-top: 14px;
+  padding: 6px 12px;
+  background: none;
+  border: 0;
+  font-size: 12px;
+  color: var(--text-muted);
+  text-decoration: underline;
+}
 .composer-area {
   width: 100%;
   max-width: 835px;
