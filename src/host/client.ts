@@ -6,6 +6,8 @@ import {
   isActive,
   type DeskHost,
   type Grant,
+  type NoteDraft,
+  type SaveNote,
   type Snapshot,
   type Submit,
   type Task,
@@ -54,6 +56,16 @@ class NativeHost implements DeskHost {
   }
   deny(approvalId: string) {
     return invoke<void>("desk_deny", { approvalId });
+  }
+  noteDraft(conversationId: string, messageId: string, grantId: string) {
+    return invoke<NoteDraft>("desk_note_draft", {
+      conversationId,
+      messageId,
+      grantId,
+    });
+  }
+  saveNote(input: SaveNote) {
+    return invoke<Task>("desk_save_note", { input });
   }
 }
 // Module-owned service: React only subscribes. Native workers continue through
@@ -169,6 +181,12 @@ class Client {
   }
   deny(id: string) {
     return this.perform(() => this.host.deny(id));
+  }
+  noteDraft(conversationId: string, messageId: string, grantId: string) {
+    return this.host.noteDraft(conversationId, messageId, grantId);
+  }
+  saveNote(input: SaveNote) {
+    return this.perform(() => this.host.saveNote(input));
   }
 }
 export const desk = new Client();

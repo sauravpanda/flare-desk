@@ -1589,3 +1589,426 @@ async fn only_a_result_with_sources_counts_as_having_read() {
         assert_eq!(approval.without_reading, !reads);
     }
 }
+
+/// "Save as note": the host drafts the note from a finished answer and the
+/// files its task really read, the user names and edits it, and it takes the
+/// one write path there is: an approval bound to the file's version. No
+/// model step runs before or after.
+#[tokio::test]
+async fn an_answer_is_saved_as_a_note_through_the_approval_path_without_the_model() {
+    let shared = Shared::new();
+    let db = Database::new();
+    // One scripted turn. Any further model step would find no script.
+    let runtime = ScriptedRuntime::new(vec![
+        vec![call("c1", "read_file", json!({"path": "notes.md"}))],
+        vec![text("The notes say hello (notes.md).")],
+    ]);
+    let host = Host::new(db.open(), runtime).unwrap();
+    let grant = host.grant_folder(&shared.root()).unwrap();
+    let mut request = with_tools(&grant);
+    request.conversation.messages[0].content = "What do the notes say?".into();
+    let conversation_id = request.conversation.id.clone();
+    let task = host.submit(request.clone()).unwrap();
+    assert_eq!(settled(&host, &task.id).await.state, Status::Completed);
+    let answer = messages(&host, &conversation_id)
+        .into_iter()
+        .filter(|m| m.role == "assistant")
+        .last()
+        .unwrap();
+    let draft = host
+        .note_draft(&conversation_id, &answer.id, &grant.id)
+        .unwrap();
+    assert_eq!(draft.path, "what-do-the-notes-say.md");
+    assert_eq!(draft.sources, vec!["notes.md"]);
+    assert!(!draft.exists);
+    assert_eq!(
+        draft.content,
+        "The notes say hello (notes.md).\n\nSources:\n- notes.md\n"
+    );
+    // The user renames the file and edits the text before anything is proposed.
+    let save = |path: &str, content: String| SaveNote {
+        idempotency_key: id(),
+        conversation_id: conversation_id.clone(),
+        message_id: answer.id.clone(),
+        grant_id: grant.id.clone(),
+        path: path.into(),
+        content,
+    };
+    let saving = host
+        .save_note(save("hello.md", format!("{}Edited.\n", draft.content)))
+        .unwrap();
+    assert_eq!(saving.state, Status::WaitingForApproval);
+    assert!(saving.direct);
+    let approval = host
+        .snapshot()
+        .unwrap()
+        .approvals
+        .into_iter()
+        .find(|a| a.task_id == saving.id)
+        .unwrap();
+    assert_eq!(
+        (approval.tool.as_str(), approval.target.as_str()),
+        ("write_note", "hello.md")
+    );
+    assert!(approval.expected_version.is_none());
+    assert!(!approval.without_reading);
+    assert!(!shared.file("hello.md").exists());
+    // Like any pending action, it blocks the conversation until decided.
+    let mut follow_up = request.clone();
+    follow_up.idempotency_key = id();
+    follow_up.conversation.messages = messages(&host, &conversation_id);
+    follow_up
+        .conversation
+        .messages
+        .push(Message::new("user", "And then?".into()));
+    assert!(host
+        .submit(follow_up)
+        .unwrap_err()
+        .contains("pending action"));
+    host.approve(&approval.id).unwrap();
+    let done = settled(&host, &saving.id).await;
+    assert_eq!(done.state, Status::Completed, "{:?}", done.error);
+    assert_eq!(done.model_steps_used, 0);
+    assert_eq!(
+        std::fs::read_to_string(shared.file("hello.md")).unwrap(),
+        format!("{}Edited.", draft.content)
+    );
+    // The transcript records the request as the host's, and the write's result.
+    let all = messages(&host, &conversation_id);
+    let request_message = &all[all.len() - 2];
+    assert_eq!(request_message.role, "assistant");
+    assert_eq!(request_message.name.as_deref(), Some("host"));
+    assert_eq!(
+        request_message.content,
+        "Save this answer as a note: hello.md"
+    );
+    let result = all.last().unwrap();
+    assert!(result.role == "tool" && !result.is_error, "{result:?}");
+    assert_eq!(result.content, "Wrote hello.md (60 bytes).");
+    // Saving over the file is bound to its current version, and a denial writes nothing.
+    let again = host.save_note(save("hello.md", "Second.".into())).unwrap();
+    let approval = host
+        .snapshot()
+        .unwrap()
+        .approvals
+        .into_iter()
+        .find(|a| a.task_id == again.id)
+        .unwrap();
+    assert!(approval.expected_version.is_some());
+    host.deny(&approval.id).unwrap();
+    assert_eq!(settled(&host, &again.id).await.state, Status::Cancelled);
+    assert_eq!(
+        std::fs::read_to_string(shared.file("hello.md")).unwrap(),
+        format!("{}Edited.", draft.content)
+    );
+}
+
+/// The note needs no model: a host whose runtime fails on every call still
+/// saves one. And it refuses what it cannot do, before anything is stored.
+#[tokio::test]
+async fn save_note_needs_no_model_and_refuses_what_it_cannot_do() {
+    let shared = Shared::new();
+    let db = Database::new();
+    let conversation_id = {
+        let runtime = ScriptedRuntime::new(vec![
+            vec![call(
+                "c1",
+                "search_files",
+                json!({"query": "hello", "path": "."}),
+            )],
+            vec![text("Hello is in notes.md.")],
+        ]);
+        let host = Host::new(db.open(), runtime).unwrap();
+        let grant = host.grant_folder(&shared.root()).unwrap();
+        let request = with_tools(&grant);
+        let task = host.submit(request.clone()).unwrap();
+        assert_eq!(settled(&host, &task.id).await.state, Status::Completed);
+        request.conversation.id
+    };
+    let no_model: Arc<dyn Runtime> = Arc::new(FakeRuntime {
+        events: vec![],
+        delay_ms: 0,
+        confirmed_cancel: true,
+        error: Some("No model is loaded.".into()),
+    });
+    let host = Host::new(db.open(), no_model).unwrap();
+    let snapshot = host.snapshot().unwrap();
+    let grant = snapshot.grants[0].clone();
+    let c = snapshot
+        .conversations
+        .iter()
+        .find(|c| c.id == conversation_id)
+        .unwrap()
+        .clone();
+    let answer = c
+        .messages
+        .iter()
+        .filter(|m| m.role == "assistant")
+        .last()
+        .unwrap();
+    let draft = host.note_draft(&c.id, &answer.id, &grant.id).unwrap();
+    assert_eq!(draft.sources, vec!["notes.md"]);
+    let save = |message_id: &str, path: &str, content: &str| SaveNote {
+        idempotency_key: id(),
+        conversation_id: c.id.clone(),
+        message_id: message_id.into(),
+        grant_id: grant.id.clone(),
+        path: path.into(),
+        content: content.into(),
+    };
+    for (input, reason) in [
+        (save(&c.messages[0].id, "a.md", "x"), "finished answer"),
+        (save("missing", "a.md", "x"), "not in this conversation"),
+        (save(&answer.id, "a.md", "  \n"), "empty"),
+        (
+            save(&answer.id, "../a.md", "x"),
+            "outside the shared folder",
+        ),
+        (save(&answer.id, "escape/a.md", "x"), "outside"),
+        (save(&answer.id, "a.exe", "x"), "ending in .md or .txt"),
+        (save(&answer.id, "a.md", &"x".repeat(70_000)), "larger than"),
+    ] {
+        let error = host.save_note(input).unwrap_err();
+        assert!(error.contains(reason), "{error}");
+    }
+    assert!(
+        host.snapshot().unwrap().tasks.len() == 1,
+        "nothing was stored"
+    );
+    let saving = host
+        .save_note(save(&answer.id, "found.md", &draft.content))
+        .unwrap();
+    let approval = host
+        .snapshot()
+        .unwrap()
+        .approvals
+        .into_iter()
+        .find(|a| a.task_id == saving.id)
+        .unwrap();
+    host.approve(&approval.id).unwrap();
+    let done = settled(&host, &saving.id).await;
+    assert_eq!(done.state, Status::Completed, "{:?}", done.error);
+    assert_eq!(
+        std::fs::read_to_string(shared.file("found.md")).unwrap(),
+        "Hello is in notes.md.\n\nSources:\n- notes.md"
+    );
+    // A revoked grant ends it.
+    host.revoke_grant(&grant.id).unwrap();
+    assert!(host.save_note(save(&answer.id, "later.md", "x")).is_err());
+}
+
+/// The draft's sources are the files the answer's own task read or matched,
+/// never another turn's and never a listing.
+#[tokio::test]
+async fn a_drafts_sources_come_from_the_answers_own_task() {
+    let shared = Shared::new();
+    let db = Database::new();
+    let runtime = ScriptedRuntime::new(vec![
+        vec![call("c1", "read_file", json!({"path": "notes.md"}))],
+        vec![text("First answer, from notes.md.")],
+        vec![call("c2", "list_files", json!({"path": "."}))],
+        vec![text("Second answer, from the listing.")],
+    ]);
+    let host = Host::new(db.open(), runtime).unwrap();
+    let grant = host.grant_folder(&shared.root()).unwrap();
+    let first = with_tools(&grant);
+    let task = host.submit(first.clone()).unwrap();
+    assert_eq!(settled(&host, &task.id).await.state, Status::Completed);
+    let mut second = first.clone();
+    second.idempotency_key = id();
+    second.conversation.messages = messages(&host, &first.conversation.id);
+    second
+        .conversation
+        .messages
+        .push(Message::new("user", "What files are there?".into()));
+    let task = host.submit(second.clone()).unwrap();
+    assert_eq!(settled(&host, &task.id).await.state, Status::Completed);
+    let answers: Vec<Message> = messages(&host, &first.conversation.id)
+        .into_iter()
+        .filter(|m| m.role == "assistant" && !m.content.is_empty())
+        .collect();
+    let one = host
+        .note_draft(&first.conversation.id, &answers[0].id, &grant.id)
+        .unwrap();
+    let two = host
+        .note_draft(&first.conversation.id, &answers[1].id, &grant.id)
+        .unwrap();
+    assert_eq!(one.sources, vec!["notes.md"]);
+    assert!(two.sources.is_empty());
+    assert!(two
+        .content
+        .ends_with("Sources:\nNo file in the shared folder was read for this answer.\n"));
+    assert_eq!(two.path, "what-files-are-there.md");
+}
+
+#[test]
+fn note_names_come_from_the_question() {
+    assert_eq!(
+        crate::host::default_note_path("Who is the team lead?"),
+        "who-is-the-team-lead.md"
+    );
+    assert_eq!(crate::host::default_note_path("?!"), "note.md");
+    assert_eq!(
+        crate::host::default_note_path("Who is the team lead? Say which file it comes from."),
+        "who-is-the-team-lead.md"
+    );
+    assert_eq!(
+        crate::host::default_note_path("Save a note called todo.md that says: Buy milk"),
+        "save-a-note-called-todo-md.md"
+    );
+    let long = crate::host::default_note_path(&"word ".repeat(20));
+    assert!(long.len() <= 51 && long.ends_with(".md"), "{long}");
+}
+
+/// Sources are paths inside the folder the answer's task read them from, so
+/// the note goes there, whatever folder the user has picked since; an answer
+/// that read nothing goes to the folder picked now.
+#[tokio::test]
+async fn a_note_is_saved_in_the_folder_its_answer_was_read_from() {
+    let (first, second) = (Shared::new(), Shared::new());
+    let db = Database::new();
+    let runtime = ScriptedRuntime::new(vec![
+        vec![call("c1", "read_file", json!({"path": "notes.md"}))],
+        vec![text("From the first folder's notes.")],
+        vec![text("Nothing read for this one.")],
+    ]);
+    let host = Host::new(db.open(), runtime).unwrap();
+    let a = host.grant_folder(&first.root()).unwrap();
+    let b = host.grant_folder(&second.root()).unwrap();
+    let request = with_tools(&a);
+    let conversation_id = request.conversation.id.clone();
+    let task = host.submit(request.clone()).unwrap();
+    assert_eq!(settled(&host, &task.id).await.state, Status::Completed);
+    // The user switches to the second folder and asks again; nothing is read.
+    let mut follow_up = request.clone();
+    follow_up.idempotency_key = id();
+    follow_up.grant_id = Some(b.id.clone());
+    follow_up.conversation.messages = messages(&host, &conversation_id);
+    follow_up
+        .conversation
+        .messages
+        .push(Message::new("user", "Anything else?".into()));
+    let task = host.submit(follow_up).unwrap();
+    assert_eq!(settled(&host, &task.id).await.state, Status::Completed);
+    let answers: Vec<Message> = messages(&host, &conversation_id)
+        .into_iter()
+        .filter(|m| m.role == "assistant" && !m.content.is_empty())
+        .collect();
+    let (read, unread) = (&answers[0], &answers[1]);
+    // Drafted while the second folder is picked: the cited answer still goes
+    // to the first, the uncited one to the second.
+    let draft = host.note_draft(&conversation_id, &read.id, &b.id).unwrap();
+    assert_eq!(
+        (draft.grant_id.as_str(), &draft.sources[..]),
+        (a.id.as_str(), &["notes.md".to_string()][..])
+    );
+    let other = host
+        .note_draft(&conversation_id, &unread.id, &b.id)
+        .unwrap();
+    assert_eq!(other.grant_id, b.id);
+    assert!(other.sources.is_empty());
+    let save = |message_id: &str, grant_id: &str| SaveNote {
+        idempotency_key: id(),
+        conversation_id: conversation_id.clone(),
+        message_id: message_id.into(),
+        grant_id: grant_id.into(),
+        path: "kept.md".into(),
+        content: draft.content.clone(),
+    };
+    let error = host.save_note(save(&read.id, &b.id)).unwrap_err();
+    assert!(error.contains("belongs there"), "{error}");
+    let saving = host.save_note(save(&read.id, &a.id)).unwrap();
+    let approval = host
+        .snapshot()
+        .unwrap()
+        .approvals
+        .into_iter()
+        .find(|a| a.task_id == saving.id)
+        .unwrap();
+    host.approve(&approval.id).unwrap();
+    assert_eq!(settled(&host, &saving.id).await.state, Status::Completed);
+    assert!(first.file("kept.md").exists() && !second.file("kept.md").exists());
+    // Once the first folder is no longer shared, the cited answer cannot be
+    // saved elsewhere, and the user is told which folder it needs.
+    host.revoke_grant(&a.id).unwrap();
+    let error = host
+        .note_draft(&conversation_id, &read.id, &b.id)
+        .unwrap_err();
+    assert!(error.contains("no longer shared"), "{error}");
+    assert!(host.save_note(save(&read.id, &b.id)).is_err());
+    assert_eq!(
+        host.note_draft(&conversation_id, &unread.id, &b.id)
+            .unwrap()
+            .grant_id,
+        b.id
+    );
+}
+
+/// A folder shared again is the same folder: the earlier answer's note can
+/// still be saved beside its sources. Sharing it while it is shared adds no
+/// second grant, and a different folder with the same name is not it.
+#[tokio::test]
+async fn a_folder_shared_again_still_takes_the_notes_of_earlier_answers() {
+    let (shared, namesake) = (Shared::new(), Shared::new());
+    let db = Database::new();
+    let runtime = ScriptedRuntime::new(vec![
+        vec![call("c1", "read_file", json!({"path": "notes.md"}))],
+        vec![text("The notes say hello.")],
+    ]);
+    let host = Host::new(db.open(), runtime).unwrap();
+    let first = host.grant_folder(&shared.root()).unwrap();
+    assert_eq!(
+        host.grant_folder(&shared.root()).unwrap().id,
+        first.id,
+        "no duplicate grant"
+    );
+    let request = with_tools(&first);
+    let conversation_id = request.conversation.id.clone();
+    let task = host.submit(request).unwrap();
+    assert_eq!(settled(&host, &task.id).await.state, Status::Completed);
+    let answer = messages(&host, &conversation_id)
+        .into_iter()
+        .filter(|m| m.role == "assistant" && !m.content.is_empty())
+        .last()
+        .unwrap();
+    host.revoke_grant(&first.id).unwrap();
+    // Another folder that happens to have the same name is not the source.
+    let other = host.grant_folder(&namesake.root()).unwrap();
+    assert_eq!(other.label, first.label);
+    let error = host
+        .note_draft(&conversation_id, &answer.id, &other.id)
+        .unwrap_err();
+    assert!(error.contains("no longer shared"), "{error}");
+    // The same folder, shared again: a new grant, the same root.
+    let again = host.grant_folder(&shared.root()).unwrap();
+    assert_ne!(again.id, first.id);
+    assert_eq!(again.root, first.root);
+    assert_eq!(host.snapshot().unwrap().grants.len(), 3);
+    let draft = host
+        .note_draft(&conversation_id, &answer.id, &other.id)
+        .unwrap();
+    assert_eq!(
+        draft.grant_id, again.id,
+        "the live grant, never the revoked one"
+    );
+    let saving = host
+        .save_note(SaveNote {
+            idempotency_key: id(),
+            conversation_id: conversation_id.clone(),
+            message_id: answer.id.clone(),
+            grant_id: again.id.clone(),
+            path: "hello.md".into(),
+            content: draft.content.clone(),
+        })
+        .unwrap();
+    let approval = host
+        .snapshot()
+        .unwrap()
+        .approvals
+        .into_iter()
+        .find(|a| a.task_id == saving.id)
+        .unwrap();
+    host.approve(&approval.id).unwrap();
+    assert_eq!(settled(&host, &saving.id).await.state, Status::Completed);
+    assert!(shared.file("hello.md").exists() && !namesake.file("hello.md").exists());
+}

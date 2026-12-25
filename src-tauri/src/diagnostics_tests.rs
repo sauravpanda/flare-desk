@@ -90,6 +90,7 @@ fn planted() -> (Store, std::path::PathBuf) {
             tool_calls_used: 1,
             nudged: false,
             note_refused: false,
+            direct: false,
         };
         let approval = Approval {
             id: secret(&format!("approval {i}")),

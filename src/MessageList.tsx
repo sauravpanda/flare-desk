@@ -6,7 +6,7 @@ import {
   useRef,
   type RefObject,
 } from "react";
-import { Flame } from "lucide-react";
+import { FilePen, Flame } from "lucide-react";
 import Markdown, { type Components } from "react-markdown";
 import { HostNote, ToolCalls, ToolResult } from "./ToolActivity";
 import type { Message } from "./types";
@@ -58,12 +58,17 @@ const MessageItem = memo(
   function MessageItem({
     message: m,
     busy,
+    onSaveNote,
   }: {
     message: Message;
     busy: boolean;
+    /** Offered on a finished answer while a folder is shared and nothing runs. */
+    onSaveNote?: (message: Message) => void;
   }) {
     if (m.role === "tool") return <ToolResult message={m} />;
-    if (m.role === "user" && m.name === "host") return <HostNote message={m} />;
+    // The host's own turns: its nudge to the model, or the user's request
+    // to save an answer, which it records as a call the model never made.
+    if (m.name === "host") return <HostNote message={m} />;
     // A message that only carried tool calls has nothing to say yet; its
     // activity rows stand in for the text.
     const calls = m.toolCalls ?? [];
@@ -98,6 +103,16 @@ const MessageItem = memo(
           {m.interrupted && !busy && m.content && (
             <small className="interrupted">Response interrupted</small>
           )}
+          {onSaveNote &&
+            m.role === "assistant" &&
+            m.content &&
+            !m.interrupted && (
+              <div className="message-actions">
+                <button type="button" onClick={() => onSaveNote(m)}>
+                  <FilePen size={13} aria-hidden="true" /> Save as note
+                </button>
+              </div>
+            )}
         </div>
       </article>
     );
@@ -106,6 +121,7 @@ const MessageItem = memo(
   // so a finished message is never re-rendered (or re-parsed) while one streams.
   (prev, next) =>
     sameMessage(prev.message, next.message) &&
+    prev.onSaveNote === next.onSaveNote &&
     (prev.busy === next.busy ||
       ((!!next.message.content || !!next.message.toolCalls?.length) &&
         !next.message.interrupted)),
@@ -121,11 +137,13 @@ export const MessageList = memo(function MessageList({
   messages,
   busy,
   scroller,
+  onSaveNote,
 }: {
   conversationId: string | null;
   messages: Message[];
   busy: boolean;
   scroller: RefObject<HTMLElement | null>;
+  onSaveNote?: (message: Message) => void;
 }) {
   // Geometry as of the last time this list laid out. Whether the reader was
   // at the bottom is judged against it, before new content or a resize (the
@@ -169,7 +187,12 @@ export const MessageList = memo(function MessageList({
   return (
     <section className="messages" aria-label="Chat messages" aria-busy={busy}>
       {messages.map((m) => (
-        <MessageItem key={m.id} message={m} busy={busy} />
+        <MessageItem
+          key={m.id}
+          message={m}
+          busy={busy}
+          onSaveNote={onSaveNote}
+        />
       ))}
     </section>
   );

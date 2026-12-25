@@ -32,8 +32,14 @@ import {
 import { getModels, normalizeEndpoint } from "./api";
 import { desk, desktopTools, historyFiles, nativeModels } from "./host/client";
 import NativeModelFields, { fileName, type ModelState } from "./NativeModel";
-import { isActive, isWaiting, type Capabilities } from "./host/contract";
+import {
+  isActive,
+  isWaiting,
+  type Capabilities,
+  type NoteDraft,
+} from "./host/contract";
 import { ApprovalCard } from "./ToolActivity";
+import { SaveNoteDialog } from "./SaveNote";
 import { defaults } from "./types";
 import type { Conversation, Message, Settings, PageContext } from "./types";
 import { isExtension } from "./browser-context";
@@ -96,6 +102,12 @@ export default function App() {
   );
   const [offlineEndpoint, setOfflineEndpoint] = useState<string | null>(null);
   const [showSettings, setShowSettings] = useState(false);
+  // "Save as note": the answer being saved and the host's draft for it.
+  const [noteDraft, setNoteDraft] = useState<{
+    message: Message;
+    draft: NoteDraft;
+  } | null>(null);
+  const [noteError, setNoteError] = useState("");
   // Settings previews an appearance live; closing without saving reverts it.
   const [previewAppearance, setPreviewAppearance] = useState<Appearance | null>(
     null,
@@ -184,6 +196,40 @@ export default function App() {
         (a) => a.taskId === activeTask.id && a.state === "pending",
       )
     : undefined;
+  const grantId = grant?.id ?? null;
+  const openSaveNote = useCallback(
+    async (message: Message) => {
+      if (!activeId || !grantId) return;
+      setError("");
+      try {
+        const draft = await desk.noteDraft(activeId, message.id, grantId);
+        setNoteError("");
+        setNoteDraft({ message, draft });
+      } catch (e) {
+        setError(e instanceof Error ? e.message : String(e));
+      }
+    },
+    [activeId, grantId],
+  );
+  async function saveNote(path: string, content: string) {
+    if (!noteDraft || !activeId) return;
+    setNoteError("");
+    try {
+      await desk.saveNote({
+        idempotencyKey: crypto.randomUUID(),
+        conversationId: activeId,
+        messageId: noteDraft.message.id,
+        grantId: noteDraft.draft.grantId,
+        path,
+        content,
+      });
+      setNoteDraft(null);
+    } catch (e) {
+      // Shown inside the dialog: it is modal, so the page's own error line
+      // would sit behind it, and the user's edits must stay.
+      setNoteError(e instanceof Error ? e.message : String(e));
+    }
+  }
   async function shareFolder() {
     setError("");
     try {
@@ -599,6 +645,11 @@ export default function App() {
               messages={messages}
               busy={busy || waiting}
               scroller={scroller}
+              onSaveNote={
+                grantId && !busy && !waiting && !activeTask?.needsReview
+                  ? openSaveNote
+                  : undefined
+              }
             />
           )}
         </div>
@@ -626,7 +677,8 @@ export default function App() {
                 <button onClick={() => setError("")}>Dismiss</button>
               ) : (
                 (error || taskError) &&
-                !activeTask?.needsReview && (
+                !activeTask?.needsReview &&
+                !activeTask?.direct && (
                   <button
                     onClick={() =>
                       problem.unsent
@@ -829,6 +881,15 @@ export default function App() {
             newChat();
             if (prompt) void send(false, prompt);
           }}
+        />
+      )}
+      {noteDraft && (
+        <SaveNoteDialog
+          draft={noteDraft.draft}
+          error={noteError}
+          busy={busy}
+          onCancel={() => setNoteDraft(null)}
+          onSave={(path, content) => void saveNote(path, content)}
         />
       )}
       {showSettings && (

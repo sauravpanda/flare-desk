@@ -61,6 +61,7 @@ fn task(c: &Conversation, state: Status) -> Task {
         tool_calls_used: 1,
         nudged: false,
         note_refused: false,
+        direct: false,
     }
 }
 fn approval(task: &Task, state: &str) -> Approval {
@@ -418,4 +419,115 @@ fn a_host_note_survives_export_and_import_as_a_note() {
     assert!(restored.messages[2].is_host_note());
     assert_eq!(restored.messages[2].content, crate::host::NUDGE);
     assert_eq!(restored.messages.len(), c.messages.len());
+}
+
+/// A conversation with a host-saved note round-trips, pending or done: the
+/// host's own message, its write and its result survive, and an undecided
+/// save, like any other open decision, cannot be approved on the new device.
+#[test]
+fn a_saved_note_survives_export_and_import_pending_or_applied() {
+    let (from, to) = (Dir::new(), Dir::new());
+    let mut store = from.store();
+    let write = |path: &str| crate::contract::ToolCall {
+        id: format!("write-{path}"),
+        name: "write_note".into(),
+        arguments: json!({"path": path, "content": "The answer.\n\nSources:\n- a.md\n"}),
+    };
+    let save = |path: &str| Message {
+        name: Some(crate::contract::HOST_NOTE.into()),
+        tool_calls: Some(vec![write(path)]),
+        ..Message::new("assistant", format!("Save this answer as a note: {path}"))
+    };
+    // Applied: the host's call and the write's result.
+    let mut done = conversation("Done");
+    done.messages.push(save("done.md"));
+    done.messages.push(Message::tool_result(
+        &write("done.md"),
+        "Wrote done.md (31 bytes).".into(),
+        false,
+    ));
+    let mut done_task = Task {
+        direct: true,
+        ..task(&done, Status::Completed)
+    };
+    store
+        .save(&mut done_task, Some(&done), "submitted")
+        .unwrap();
+    let applied = approval(&done_task, "applied");
+    store
+        .save_with_approval(
+            &mut done_task,
+            Some(&done),
+            "approval-applied",
+            None,
+            &applied,
+        )
+        .unwrap();
+    // Pending: the host's call, awaiting the user's decision.
+    let mut open = conversation("Open");
+    open.messages.push(save("open.md"));
+    let mut open_task = Task {
+        direct: true,
+        ..task(&open, Status::WaitingForApproval)
+    };
+    store
+        .save(&mut open_task, Some(&open), "submitted")
+        .unwrap();
+    let pending = approval(&open_task, "pending");
+    store
+        .save_with_approval(
+            &mut open_task,
+            Some(&open),
+            "approval-requested",
+            None,
+            &pending,
+        )
+        .unwrap();
+    let file = parse_value(&raw(&export(&store).unwrap())).unwrap();
+    let mut target = to.store();
+    assert_eq!(import(&mut target, file).unwrap().added, 2);
+    let restored = target.snapshot().unwrap();
+    let find = |title: &str| {
+        restored
+            .conversations
+            .iter()
+            .find(|c| c.title == title)
+            .unwrap()
+            .clone()
+    };
+    let done_again = find("Done");
+    assert_eq!(done_again.messages.len(), 4);
+    assert_eq!(done_again.messages[2].name.as_deref(), Some("host"));
+    assert_eq!(
+        done_again.messages[2].tool_calls.as_ref().unwrap()[0].name,
+        "write_note"
+    );
+    assert_eq!(done_again.messages[3].content, "Wrote done.md (31 bytes).");
+    let tasks = |c: &Conversation| {
+        restored
+            .tasks
+            .iter()
+            .filter(|t| t.conversation_id == c.id)
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let done_tasks = tasks(&done_again);
+    assert!(done_tasks[0].direct && done_tasks[0].state == Status::Completed);
+    let open_again = find("Open");
+    assert_eq!(open_again.messages.len(), 3);
+    let open_tasks = tasks(&open_again);
+    assert!(open_tasks[0].direct);
+    assert_ne!(
+        open_tasks[0].state,
+        Status::WaitingForApproval,
+        "nothing imported may still run"
+    );
+    let approvals: Vec<&Approval> = restored
+        .approvals
+        .iter()
+        .filter(|a| a.task_id == open_tasks[0].id)
+        .collect();
+    assert_eq!(approvals.len(), 1);
+    assert_eq!(approvals[0].state, "expired");
+    assert_eq!(approvals[0].target, "note.md");
 }

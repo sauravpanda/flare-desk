@@ -219,6 +219,22 @@ fn desk_approve(host: tauri::State<ManagedHost>, approval_id: String) -> Result<
 fn desk_deny(host: tauri::State<ManagedHost>, approval_id: String) -> Result<(), String> {
     host.get()?.deny(&approval_id)
 }
+/// What "Save as note" would write for an answer, for the user to edit.
+#[tauri::command]
+fn desk_note_draft(
+    host: tauri::State<ManagedHost>,
+    conversation_id: String,
+    message_id: String,
+    grant_id: String,
+) -> Result<NoteDraft, String> {
+    host.get()?
+        .note_draft(&conversation_id, &message_id, &grant_id)
+}
+/// The user asked to save an answer as a note; the write still needs approval.
+#[tauri::command]
+fn desk_save_note(host: tauri::State<ManagedHost>, input: SaveNote) -> Result<Task, String> {
+    host.get()?.save_note(input)
+}
 fn picked(path: Option<FilePath>) -> Result<Option<PathBuf>, String> {
     path.map(|path| {
         path.into_path()
@@ -414,6 +430,8 @@ pub fn run() {
             desk_revoke_grant,
             desk_approve,
             desk_deny,
+            desk_note_draft,
+            desk_save_note,
             desk_export,
             desk_import,
             desk_diagnostics,

@@ -1,6 +1,7 @@
 import { test, expect, type Page } from "@playwright/test";
 
 const root = "/Users/test/Garden";
+const answer = "The plan opens Saturday (plan.md).";
 const note = "# Opening day\n\n<b>Saturday</b>, bring gloves. Source: plan.md";
 const denied = "The user denied this action; nothing was written.";
 const changed =
@@ -24,6 +25,10 @@ class FakeHost {
   withoutReading = false;
   /** The model narrated a call, was nudged, and the task then failed. */
   nudgedFailure = false;
+  /** With a grant, the model reads plan.md and answers; nothing is proposed. */
+  answersPlainly = false;
+  /** The host refuses the next save with this message. */
+  rejectSave: string | null = null;
   snapshot: any = {
     version: 1,
     deviceId: "desktop",
@@ -94,15 +99,120 @@ class FakeHost {
       case "desk_approve":
       case "desk_deny":
         return this.decide(command === "desk_approve", args.approvalId);
+      case "desk_note_draft":
+        return {
+          grantId: "grant-1",
+          folder: "Garden",
+          path: "summarize-the-plan.md",
+          content: `${answer}\n\nSources:\n- plan.md\n`,
+          sources: ["plan.md"],
+          exists: this.existing !== null,
+        };
+      case "desk_save_note":
+        return this.saveNote(args.input);
       default:
         throw new Error(`Unexpected command: ${command}`);
     }
+  }
+  /** The host's own task for "Save as note": waits for approval, no model. */
+  private saveNote(input: any) {
+    if (this.rejectSave) throw this.rejectSave;
+    const n = this.snapshot.tasks.length + 1;
+    const task = {
+      id: `task-${n}`,
+      ownerDevice: "desktop",
+      conversationId: input.conversationId,
+      state: "waiting-for-approval",
+      attempt: 1,
+      error: null,
+      cancellation: "none",
+      needsReview: false,
+      grantId: input.grantId,
+      budget: { toolCalls: 8 },
+      toolCallsUsed: 1,
+      direct: true,
+    };
+    this.snapshot.tasks.push(task);
+    this.messages.push({
+      id: `save-${n}`,
+      role: "assistant",
+      name: "host",
+      content: `Save this answer as a note: ${input.path}`,
+      toolCalls: [
+        {
+          id: "write",
+          name: "write_note",
+          arguments: { path: input.path, content: input.content },
+        },
+      ],
+    });
+    this.snapshot.approvals.push({
+      id: `approval-${n}`,
+      taskId: task.id,
+      toolCallId: "write",
+      device: "desktop",
+      tool: "write_note",
+      arguments: { path: input.path, content: input.content },
+      target: input.path,
+      expectedVersion: this.existing,
+      binding: "binding",
+      state: "pending",
+      createdAt: 1,
+      decidedAt: null,
+    });
+    return task;
   }
   private submit(input: any) {
     const grant = this.snapshot.grants.find((g: any) => g.id === input.grantId);
     if (input.grantId && (!grant || grant.revokedAt))
       throw "The folder grant was revoked.";
     const n = this.snapshot.tasks.length + 1;
+    if (grant && this.answersPlainly) {
+      const task = {
+        id: `task-${n}`,
+        ownerDevice: "desktop",
+        conversationId: input.conversation.id,
+        state: "completed",
+        attempt: 1,
+        error: null,
+        cancellation: "none",
+        needsReview: false,
+        grantId: input.grantId,
+        budget: { toolCalls: 8 },
+        toolCallsUsed: 1,
+      };
+      this.snapshot.tasks.push(task);
+      this.snapshot.conversations = [
+        {
+          ...input.conversation,
+          messages: [
+            ...input.conversation.messages,
+            {
+              id: `reply-${n}`,
+              role: "assistant",
+              content: "",
+              toolCalls: [
+                {
+                  id: "read",
+                  name: "read_file",
+                  arguments: { path: "plan.md" },
+                },
+              ],
+            },
+            {
+              id: `read-result-${n}`,
+              role: "tool",
+              name: "read_file",
+              toolCallId: "read",
+              content: "plan.md (15 bytes):\nOpens Saturday.",
+              sources: ["plan.md"],
+            },
+            { id: `answer-${n}`, role: "assistant", content: answer },
+          ],
+        },
+      ];
+      return task;
+    }
     if (grant && this.nudgedFailure) {
       const task = {
         id: `task-${n}`,
@@ -238,9 +348,10 @@ class FakeHost {
         ? denied
         : failed
           ? changed
-          : '{"path":"summary.md","written":true}',
+          : `Wrote ${approval.target} (${Buffer.byteLength(approval.arguments.content)} bytes).`,
     });
-    if (approve)
+    // The host's own task ends with the write; a model task gets its reply.
+    if (approve && !this.task.direct)
       this.messages.push({
         id: "done",
         role: "assistant",
@@ -496,6 +607,140 @@ test.describe("shared folders in Settings", () => {
       await expect(settings.getByText("Appearance")).toBeVisible();
       await expect(settings.getByText("Shared folders")).toHaveCount(0);
     });
+  });
+});
+
+test.describe("saving an answer as a note", () => {
+  const noteDialog = (page: Page) =>
+    page.getByRole("dialog", { name: "Save as note" });
+  async function answered(page: Page) {
+    await host.attach(page);
+    await shareFolder(page);
+    host.answersPlainly = true;
+    await ask(page, "Summarize the plan");
+    await expect(page.getByText(answer)).toBeVisible();
+  }
+
+  test("the host drafts the note from the answer and its real sources; the user names and edits it, then approves the write", async ({
+    page,
+  }) => {
+    await answered(page);
+    await page.getByRole("button", { name: "Save as note" }).click();
+    const dialog = noteDialog(page);
+    await expect(dialog.getByLabel("File name")).toHaveValue(
+      "summarize-the-plan.md",
+    );
+    await expect(dialog.getByLabel("Note")).toHaveValue(
+      `${answer}\n\nSources:\n- plan.md\n`,
+    );
+    await expect(dialog).toContainText("A file in Garden");
+    await expect(dialog).toContainText("Read for this answer: plan.md");
+    await expect(dialog).not.toContainText("replaces it");
+    expect(host.sent("desk_note_draft")).toEqual([
+      {
+        conversationId: expect.any(String),
+        messageId: "answer-1",
+        grantId: "grant-1",
+      },
+    ]);
+    await dialog.getByLabel("File name").fill("opening.md");
+    await dialog
+      .getByLabel("Note")
+      .fill(`${answer}\n\nSources:\n- plan.md\nChecked.`);
+    await dialog.getByRole("button", { name: "Review and save" }).click();
+    await expect(dialog).toHaveCount(0);
+    // The usual card, for the note as the user left it; nothing is written yet.
+    await expect(card(page)).toContainText("Create opening.md");
+    expect(await card(page).locator("pre").textContent()).toBe(
+      `${answer}\n\nSources:\n- plan.md\nChecked.`,
+    );
+    await expect(page.getByLabel("Note from Flare Desk")).toContainText(
+      "Save this answer as a note: opening.md",
+    );
+    await expect(composer(page)).toBeDisabled();
+    const [saved] = host.sent("desk_save_note");
+    expect(saved.input).toMatchObject({
+      messageId: "answer-1",
+      grantId: "grant-1",
+      path: "opening.md",
+    });
+    await card(page).getByRole("button", { name: "Approve and write" }).click();
+    await expect(card(page)).toHaveCount(0);
+    await expect(page.getByLabel("write_note result")).toContainText(
+      "Wrote opening.md",
+    );
+    await expect(page.getByLabel("Task progress")).toContainText("completed");
+    await expect(composer(page)).toBeEnabled();
+    await expect(page.getByRole("button", { name: "Retry" })).toHaveCount(0);
+  });
+
+  test("a refused save is explained inside the dialog and keeps the edits", async ({
+    page,
+  }) => {
+    await answered(page);
+    host.rejectSave = "Notes must be a file path ending in .md or .txt.";
+    await page.getByRole("button", { name: "Save as note" }).click();
+    const dialog = noteDialog(page);
+    await dialog.getByLabel("File name").fill("opening.txt.bak");
+    await dialog.getByLabel("Note").fill("Edited before the refusal.");
+    await dialog.getByRole("button", { name: "Review and save" }).click();
+    await expect(dialog.getByRole("alert")).toHaveText(
+      "Notes must be a file path ending in .md or .txt.",
+    );
+    await expect(dialog.getByLabel("File name")).toHaveValue("opening.txt.bak");
+    await expect(dialog.getByLabel("Note")).toHaveValue(
+      "Edited before the refusal.",
+    );
+    await expect(card(page)).toHaveCount(0);
+    host.rejectSave = null;
+    await dialog.getByLabel("File name").fill("opening.txt");
+    await dialog.getByRole("button", { name: "Review and save" }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(card(page)).toContainText("Create opening.txt");
+    expect(host.sent("desk_save_note").at(-1).input).toMatchObject({
+      grantId: "grant-1",
+      path: "opening.txt",
+      content: "Edited before the refusal.",
+    });
+  });
+
+  test("says when the note would replace an existing file", async ({
+    page,
+  }) => {
+    await answered(page);
+    host.existing = "old";
+    await page.getByRole("button", { name: "Save as note" }).click();
+    await expect(noteDialog(page)).toContainText(
+      "A file with this name exists; saving replaces it.",
+    );
+    await noteDialog(page)
+      .getByRole("button", { name: "Review and save" })
+      .click();
+    await expect(card(page)).toContainText("Replace summarize-the-plan.md");
+    await expect(card(page)).toContainText("replaces the current file");
+    await card(page).getByRole("button", { name: "Deny" }).click();
+    await expect(page.getByLabel("Task progress")).toContainText("cancelled");
+  });
+
+  test("is offered only with a shared folder, and not while a task runs", async ({
+    page,
+  }) => {
+    await host.attach(page);
+    await ask(page, "Hello");
+    await expect(page.getByText("Answered without the folder.")).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Save as note" }),
+    ).toHaveCount(0);
+    await shareFolder(page);
+    await expect(
+      page.getByRole("button", { name: "Save as note" }),
+    ).toBeVisible();
+    // A pending approval blocks it like it blocks the composer.
+    await ask(page, "Summarize the plan");
+    await expect(card(page)).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Save as note" }),
+    ).toHaveCount(0);
   });
 });
 

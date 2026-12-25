@@ -242,6 +242,41 @@ pub struct Task {
     /// next such proposal reaches the user, marked.
     #[serde(default)]
     pub note_refused: bool,
+    /// A host-prepared action the user asked for ("Save as note"): the task
+    /// ends when the action is applied, with no model step before or after.
+    #[serde(default)]
+    pub direct: bool,
+}
+/// The user's request to save a finished answer as a note in the shared
+/// folder. The host prepares the note; the model is not involved.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveNote {
+    pub idempotency_key: String,
+    pub conversation_id: String,
+    /// The assistant message whose answer the note holds.
+    pub message_id: String,
+    pub grant_id: String,
+    /// The file to write, relative to the folder, as the user set it.
+    pub path: String,
+    /// The note's text, as the user left it after editing the draft.
+    pub content: String,
+}
+/// What the host proposes to save for an answer, for the user to edit.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NoteDraft {
+    /// The folder the note goes to: the one the answer's task read from when
+    /// it read anything, else the one the user picked.
+    pub grant_id: String,
+    pub folder: String,
+    pub path: String,
+    pub content: String,
+    /// The files the answer's task really read or matched, from the recorded
+    /// tool results.
+    pub sources: Vec<String>,
+    /// The default path already names a file in the folder.
+    pub exists: bool,
 }
 /// Permission to use the file tools inside one folder, on one device. A grant
 /// is revoked, never deleted, so the activity record stays explainable.

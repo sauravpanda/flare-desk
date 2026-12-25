@@ -507,3 +507,72 @@ fn attached_page_text_cannot_carry_chat_markers_to_the_model() {
         1
     );
 }
+
+/// The host's own save ("Save as note") and its result are the user's doing:
+/// they are left out of what the model is sent, so after a save the most
+/// recent exchange is still the question and its answer, and a small model
+/// sees no example of writing a note.
+#[test]
+fn the_hosts_save_is_left_out_of_what_the_model_is_sent() {
+    let read = ToolCall {
+        id: "read".into(),
+        name: "read_file".into(),
+        arguments: json!({"path": "team.md"}),
+    };
+    let write = ToolCall {
+        id: "write".into(),
+        name: "write_note".into(),
+        arguments: json!({"path": "lead.md", "content": "Priya leads.\n\nSources:\n- team.md\n"}),
+    };
+    let mut result = Message::tool_result(&read, "team.md (12 bytes):\nPriya leads.".into(), false);
+    result.sources = vec!["team.md".into()];
+    let messages = vec![
+        Message::new("user", "Who leads?".into()),
+        Message {
+            tool_calls: Some(vec![read.clone()]),
+            ..Message::new("assistant", String::new())
+        },
+        result,
+        Message::new("assistant", "Priya leads (team.md).".into()),
+        Message {
+            name: Some(crate::contract::HOST_NOTE.into()),
+            tool_calls: Some(vec![write.clone()]),
+            ..Message::new("assistant", "Save this answer as a note: lead.md".into())
+        },
+        Message::tool_result(&write, "Wrote lead.md (36 bytes).".into(), false),
+        Message::new("user", "And who else is on the team?".into()),
+    ];
+    let settings = Settings {
+        system_prompt: "Be brief.".into(),
+        ..defaults()
+    };
+    let turns = render(&settings, messages.clone(), None);
+    let text: Vec<&str> = turns.iter().map(|t| t.content.as_str()).collect();
+    assert!(
+        !text
+            .iter()
+            .any(|t| t.contains("write_note") || t.contains("lead.md") || t.contains("Sources:")),
+        "{text:?}"
+    );
+    assert_eq!(text[text.len() - 2], "Priya leads (team.md).");
+    assert_eq!(text[text.len() - 1], "And who else is on the team?");
+    // Fitting then keeps the question and answer as the latest exchange.
+    let prompt = chat_messages(&settings, messages, None);
+    assert_eq!(prompt.question, Some(prompt.messages.len() - 1));
+    let options = LoadOptions {
+        context: NATIVE_CONTEXT,
+        threads: NonZeroUsize::new(2),
+    };
+    let mut engine =
+        NativeEngine::load(fixture("tiny.gguf"), fixture("tokenizer.json"), options).unwrap();
+    let request = fit_request(&mut engine, prompt).unwrap();
+    let flare_native::Input::Messages(kept) = &request.input else {
+        panic!("messages input");
+    };
+    let contents: Vec<&str> = kept.iter().map(|m| m.content.as_str()).collect();
+    assert!(contents.contains(&"Priya leads (team.md)."), "{contents:?}");
+    assert!(
+        contents.contains(&"And who else is on the team?"),
+        "{contents:?}"
+    );
+}
