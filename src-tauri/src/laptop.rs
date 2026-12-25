@@ -5,7 +5,7 @@
 //! A phone may have records of several laptops. These screens show the first,
 //! and a code from another one is refused, so no pairing is ever out of sight.
 use crate::{
-    companion::{laptop_in, Companion, Options, Paired, Pairing, Problem, Told, View},
+    companion::{laptop_in, Companion, Options, Paired, Pairing, Problem, Sent, Told, View},
     host::Host,
     keys::{KeyError, KeyStore, Protection},
     remote::UpdateNeeded,
@@ -356,9 +356,15 @@ impl Laptops {
         self.paired().await?.cancel(task).await?;
         Ok(())
     }
-    pub async fn send_again(&self, operation: &str) -> Result<(), Reason> {
-        self.paired().await?.send_again(operation).await?;
-        Ok(())
+    pub async fn send(
+        &self,
+        text: String,
+        after: Option<(String, String)>,
+    ) -> Result<Sent, Reason> {
+        Ok(self.paired().await?.send(text, after).await?)
+    }
+    pub async fn send_again(&self, operation: &str) -> Result<Sent, Reason> {
+        Ok(self.paired().await?.send_again(operation).await?)
     }
     pub async fn dismiss(&self, operation: &str) -> Result<(), Reason> {
         Ok(self.paired().await?.dismiss(operation).await?)
@@ -484,7 +490,15 @@ pub mod commands {
         laptops(&app)?.stop(&task).await
     }
     #[tauri::command]
-    pub async fn companion_send_again(app: AppHandle, operation: String) -> Result<(), Reason> {
+    pub async fn companion_send(
+        app: AppHandle,
+        text: String,
+        after: Option<(String, String)>,
+    ) -> Result<Sent, Reason> {
+        laptops(&app)?.send(text, after).await
+    }
+    #[tauri::command]
+    pub async fn companion_send_again(app: AppHandle, operation: String) -> Result<Sent, Reason> {
         laptops(&app)?.send_again(&operation).await
     }
     #[tauri::command]

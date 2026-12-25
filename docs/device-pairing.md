@@ -241,7 +241,7 @@ There is no endpoint for settings, models, files, folders to share, deletion, ex
 `src-tauri/src/remote.rs` defines separate types. A `Snapshot`, `Task` or `Settings` is never serialized to the phone, so a field added to them later can't leak by default.
 
 - **Task:** ID, conversation ID, state, sequence, error, cancellation, `needsReview`, model name, folder label, and the name of the phone that asked for it. No name means the laptop.
-- **Messages:** user and assistant text in full. A tool result has its name, whether it failed and its `sources`, but **not its content**, so files the model read stay on the laptop. An answer that read nothing carries the name of the file the user asked about (`unreadFile`), and one whose model wasn't given earlier contents says so (`withheld`). A page attachment has its title and address only.
+- **Messages:** user and assistant text in full. A tool result has its name, whether it failed and its `sources`, but **not its content**, so files the model read stay on the laptop. An answer that read nothing carries the name of the file the user asked about (`unreadFile`), and one whose model wasn't given earlier contents says so (`withheld`). A page attachment has its title and address only. A message doesn't say yet which device it was written on, so the phone calls every user message "You", also one from another phone. Only the task has that, as `requestedBy`.
 - **Approval:** everything the laptop's card shows, including the full note, plus whether this phone may decide it and, if not, why.
 - **Left out:** absolute paths, grant roots, the endpoint, model paths and the system prompt.
 
@@ -294,6 +294,8 @@ Deleting a conversation on the laptop also records the deletion for every messag
 A new conversation's ID is made from the operation's key. So if the user deletes the conversation before the phone learns that its message arrived, sending it again meets the record of that deletion and gets `410 deleted`, not a second task.
 
 The phone saves an unanswered operation before sending it. If the app dies, on reopening it asks `GET /v1/operations/{id}` and shows either the task or "Not sent. Send again?" It never resends on its own, so an old request can't start by surprise.
+
+Only the answer to that question settles a message: the task, `404` once the request can't arrive any more, or `410`, after which the phone doesn't offer to send it again. A refusal of the message itself settles it only the first time it is sent. After a lost answer, a refusal says nothing about the earlier copy, and a refused question leaves everything open.
 
 A cancel is kept the same way, and the phone asks for the task to learn what became of it. One request can be unanswered at a time; another waits until it is settled. Only a clear refusal, or the task's own state, settles one. If the task is too long for the phone, its entry in the list is enough. A lost or unreadable answer, a server error and `replayed` do not: the last means that a copy of the request may have been carried out. While a request that got no answer could still arrive, for 75 seconds by the laptop's clock, the phone says that it is checking. Only then does it ask once more and say "Not sent". The one exception to resending is step 4 of pairing, which the laptop answers the same way each time.
 
@@ -451,7 +453,7 @@ The phone always names where work runs: **On this phone** or **On Studio**. Lapt
 | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------- |
 | Connecting                  | "Connecting to Studio…"                                                                                                                                |                                                               |
 | Unreachable                 | "Can't reach Studio. Check that it is awake, Flare Desk is open, and Tailscale is on for both." Loaded text stays, marked with its time. **Try again** | The phone's last-seen time                                    |
-| Lost during a task          | "Connection lost. The task keeps running on Studio." Stop is disabled, since it couldn't be delivered                                                  | The task continues                                            |
+| Lost during a task          | "Connection lost. Losing it doesn't stop the task on Studio." Stop is disabled, since it couldn't be delivered                                         | The task continues                                            |
 | Send not confirmed          | "Checking whether Studio got this…", then the task, or "Not sent. Send again?"                                                                         |                                                               |
 | Laptop busy                 | "Studio is working on another task", with a link to it                                                                                                 |                                                               |
 | Conversation changed        | The new messages, with the draft kept                                                                                                                  |                                                               |
@@ -610,7 +612,10 @@ Each is one PR. Tasks 1 to 7 are the thin slice: pair, list tasks, watch one, ca
 - [x] A phone's task gets no tool results, calls, page text or custom system prompt, on either runtime. The next task from the laptop gets all of them.
 - [x] Retrying a phone's message on the laptop, or retrying that retry, keeps these limits and gets no folder, also after an export and import.
 - [x] The phone shows `withheld` under an answer.
-- [ ] An app killed while sending never resends by itself.
+- [x] An app killed while sending never resends by itself.
+- [x] A refusal after a lost answer never counts as "not sent". Only the laptop's answer to `GET /v1/operations/{id}` settles that.
+- [x] A changed conversation comes back whole, and the phone shows it before the user sends again.
+- [x] The phone says when a message can't use files and pages that were read earlier.
 
 **9. Hardware keys and rotation.** Files: `keys.rs`, `gateway.rs`, `companion.rs`, `src/PairedPhones.tsx`, `src/Companion.tsx`.
 

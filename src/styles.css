@@ -2494,7 +2494,8 @@ dialog.save-note textarea {
 }
 /* Below 16px, iOS zooms the page into a focused field. */
 .companion-pair input,
-.companion-pair textarea {
+.companion-pair textarea,
+.companion-composer textarea {
   width: 100%;
   padding: 11px 12px;
   border: 1px solid var(--border-strong);
@@ -2526,6 +2527,35 @@ dialog.save-note textarea {
 }
 .companion-body .approval-card p {
   margin-bottom: 8px;
+}
+.companion-note blockquote {
+  max-width: 100%;
+  max-height: 96px;
+  margin: 0;
+  overflow: auto;
+  font-size: 14px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--text);
+}
+.companion-composer {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: end;
+  gap: 8px;
+}
+.companion-composer > small,
+.companion-composer > p {
+  grid-column: 1 / -1;
+}
+.companion-composer .primary {
+  width: 44px;
+  padding: 0;
+}
+.companion-composer textarea {
+  resize: none;
+  field-sizing: content;
+  max-height: 30vh;
 }
 .companion-connection {
   display: grid;
