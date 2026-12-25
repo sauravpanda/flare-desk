@@ -17,7 +17,7 @@ _The interface in the browser preview. The reply is scripted demo text, not mode
 - **Two ways to run a model:** inside the app, or through a Flare server on the same computer.
 - **In-app model downloads:** three Qwen3 choices, with pause, resume and checksum verification.
 - **Durable tasks:** in the native app, work survives a webview reload. After a crash or quit it is marked interrupted, and nothing reruns without an explicit retry.
-- **Folder tools (desktop):** share one folder, and the model can list, search and read text files in it. It can also propose a note, which is written only after you approve it. These tools have not been validated with a real model yet.
+- **Folder tools (desktop):** share one folder, and the model can list, search and read text files in it. It can also propose a note, which is written only after you approve it. With the in-app models, looking up a fact works in recorded runs, but the model proposing a note by itself is unreliable. To keep an answer, choose **Save as note** under it: the app prepares the note from the answer, and you edit and approve it before anything is written. See [Limits](#limits).
 - **Page context (Chrome):** attach a page or a selection, review the text, then send it.
 - **Appearance:** light, dark, or follow the system.
 
@@ -128,7 +128,7 @@ The full plan is in [issue #3](https://github.com/sauravpanda/flare-desk/issues/
 3. **M3, offline iPhone assistant.** On-device chat works. Still to come: an airplane-mode cold start on a physical iPhone, saved-note summaries, and measured speed, memory and heat.
 4. **M4, better personal context.** Opt-in document search, and memory you can inspect and edit.
 
-Export and import, and signed releases, are also still to come.
+Signed releases are also still to come.
 
 ## Chrome extension (experimental)
 
