@@ -48,6 +48,7 @@ fn laptop() -> Laptop {
         address: "https://laptop.example-name.ts.net:7443".into(),
         device_id: "device-1".into(),
         key_name: "first".into(),
+        next_key_name: None,
         unanswered: None,
     }
 }
@@ -455,14 +456,14 @@ fn gateway_settings_are_kept_and_a_reset_removes_every_phone() {
     store.add_device(&device(2)).unwrap();
     store.revoke_device("device-1", 5).unwrap();
     // A reset that fails changes nothing.
-    assert!(store.reset_phone_access("junk", 9).is_err());
+    assert!(store.reset_phone_access("junk", "second", 9).is_err());
     store.db.execute_batch("PRAGMA query_only=ON").unwrap();
-    assert!(store.reset_phone_access(&key(31), 9).is_err());
+    assert!(store.reset_phone_access(&key(31), "second", 9).is_err());
     store.db.execute_batch("PRAGMA query_only=OFF").unwrap();
     assert_eq!(store.gateway().unwrap(), on);
     assert_eq!(store.device_record("device-2").unwrap(), Some(device(2)));
 
-    store.reset_phone_access(&key(31), 9).unwrap();
+    store.reset_phone_access(&key(31), "second", 9).unwrap();
     let removed: Vec<_> = store
         .devices()
         .unwrap()
@@ -471,7 +472,9 @@ fn gateway_settings_are_kept_and_a_reset_removes_every_phone() {
         .collect();
     assert_eq!(removed, [Some(5), Some(9)]);
     let after = Gateway {
+        enabled: false,
         public_key: Some(key(31)),
+        key_name: Some("second".into()),
         ..on
     };
     assert_eq!(store.gateway().unwrap(), after);
@@ -514,7 +517,7 @@ fn the_change_counter_moves_after_each_commit_and_only_then() {
     moved("a forgotten laptop");
     store.save_gateway(&Gateway::default()).unwrap();
     moved("gateway settings");
-    store.reset_phone_access(&key(30), 1).unwrap();
+    store.reset_phone_access(&key(30), "second", 1).unwrap();
     moved("a reset");
     let grant = Grant {
         id: "grant-1".into(),
@@ -608,10 +611,55 @@ fn the_records_have_no_place_for_a_secret() {
     );
     assert_eq!(
         fields(serde_json::to_value(laptop()).unwrap()),
-        "address deviceId id keyName name publicKey unanswered"
+        "address deviceId id keyName name nextKeyName publicKey unanswered"
     );
     assert_eq!(
         fields(serde_json::to_value(Gateway::default()).unwrap()),
-        "address enabled port publicKey reserved"
+        "address enabled keyName port publicKey reserved"
     );
+}
+
+#[test]
+fn only_a_phones_own_keys_that_no_laptop_uses_are_deleted() {
+    use crate::keys::InMemory;
+    let database = Database::new();
+    let store = Mutex::new(database.open());
+    let mut record = laptop();
+    record.next_key_name = Some("next".into());
+    store.lock().unwrap().save_laptop(&record).unwrap();
+    let keys = InMemory::default();
+    let id = |role, name| KeyId::new(role, name).unwrap();
+    for name in ["first", "next", "left", "left-2"] {
+        keys.create(&id(KeyRole::Device, name)).unwrap();
+    }
+    // This device's own identity isn't a pairing's.
+    keys.create(&id(KeyRole::Host, "main")).unwrap();
+    let names = |role| {
+        let found = keys.list(role).unwrap();
+        let mut names: Vec<_> = found.iter().map(|key| key.name().to_string()).collect();
+        names.sort();
+        names
+    };
+
+    // Records that can't be read could name any of them.
+    let damage = |sql| store.lock().unwrap().db.execute_batch(sql).unwrap();
+    damage("INSERT INTO laptops VALUES('host-2','junk')");
+    assert!(delete_unused_keys(&store, &keys).is_err());
+    assert_eq!(names(KeyRole::Device).len(), 4);
+    damage("DELETE FROM laptops WHERE id='host-2'");
+
+    delete_unused_keys(&store, &keys).unwrap();
+    assert_eq!(names(KeyRole::Device), ["first", "next"]);
+    assert_eq!(names(KeyRole::Host), ["main"]);
+    // A phone app that was deleted and installed again has no records.
+    store.lock().unwrap().forget_laptop("host-1").unwrap();
+    delete_unused_keys(&store, &keys).unwrap();
+    assert!(names(KeyRole::Device).is_empty());
+}
+/// A phone has records from before its key could be replaced.
+#[test]
+fn a_laptops_record_without_a_next_key_still_loads() {
+    let mut old = serde_json::to_value(laptop()).unwrap();
+    old.as_object_mut().unwrap().remove("nextKeyName").unwrap();
+    assert_eq!(serde_json::from_value::<Laptop>(old).unwrap(), laptop());
 }
