@@ -448,6 +448,12 @@ function Unanswered({
         }
       </p>
       {message && <blockquote>{text}</blockquote>}
+      {message && delivery === "checking" && (
+        <p>
+          If you stop checking, {name} may still get it and answer it. Sending
+          it again could then start it twice.
+        </p>
+      )}
       {message && delivery !== "not-sent" && (
         <button
           type="button"
@@ -477,7 +483,15 @@ function Unanswered({
             type="button"
             className="secondary"
             disabled={busy}
-            onClick={dismiss}
+            onClick={() =>
+              void run(async () => {
+                await pairedLaptop!.dismiss(id);
+                // Back into its message box, for the user to change or keep.
+                const place = placeOf(laptop, unanswered.conversation);
+                if (message && !drafts.at(place).trim())
+                  drafts.set(place, text);
+              })
+            }
           >
             Don’t send
           </button>
@@ -488,6 +502,48 @@ function Unanswered({
   );
 }
 
+/**
+ * A new key for this phone. An answer that got lost needs nothing from the
+ * user: the host asks about the same key again with every refresh.
+ */
+function RenewKey({ laptop }: { laptop: LaptopView }) {
+  const { name, renewing } = laptop;
+  const { busy, error, run } = useAction(name);
+  const [renewed, setRenewed] = useState(false);
+  async function renew() {
+    setRenewed(false);
+    try {
+      await pairedLaptop!.renew();
+    } catch (problem) {
+      // The note below says so.
+      if (problem === "unanswered") return;
+      throw problem;
+    }
+    setRenewed(true);
+  }
+  return (
+    <div className="companion-key">
+      <button
+        type="button"
+        className="secondary"
+        disabled={busy || renewing || laptop.connection !== "connected"}
+        onClick={() => void run(renew)}
+      >
+        {busy ? "Renewing…" : "Renew this phone’s key"}
+      </button>
+      <p role="status">
+        {busy
+          ? ""
+          : renewing
+            ? `${name} hasn’t confirmed this phone’s new key yet. The phone asks again by itself. Until then it keeps both keys.`
+            : renewed
+              ? "This phone has a new key."
+              : ""}
+      </p>
+      <Alert text={error} />
+    </div>
+  );
+}
 function Forget({ name }: { name: string }) {
   const [asking, setAsking] = useState(false);
   const { busy, error, run } = useAction(name);
@@ -606,7 +662,23 @@ function TaskList({
 const MAX_TEXT = 32 * 1024;
 const encoder = new TextEncoder();
 /** What was typed and not sent, by laptop and conversation, until the app ends. */
-const drafts = new Map<string, string>();
+const drafts = {
+  texts: new Map<string, string>(),
+  listeners: new Set<() => void>(),
+  subscribe(listener: () => void) {
+    drafts.listeners.add(listener);
+    return () => {
+      drafts.listeners.delete(listener);
+    };
+  },
+  at: (place: string) => drafts.texts.get(place) ?? "",
+  set(place: string, text: string) {
+    drafts.texts.set(place, text);
+    drafts.listeners.forEach((listener) => listener());
+  },
+};
+const placeOf = (laptop: LaptopView, conversation?: string | null) =>
+  `${laptop.laptop}/${conversation ?? ""}`;
 /** Opens a task, with a word when its conversation wasn't as the user saw it. */
 type OpenTask = (task: string, changed?: boolean) => void;
 
@@ -622,12 +694,9 @@ function Composer({
   onOpen: OpenTask;
 }) {
   const { name, connection, unanswered } = laptop;
-  const place = `${laptop.laptop}/${task?.conversationId ?? ""}`;
-  const [draft, setText] = useState(() => drafts.get(place) ?? "");
-  function setDraft(text: string) {
-    drafts.set(place, text);
-    setText(text);
-  }
+  const place = placeOf(laptop, task?.conversationId);
+  const draft = useSyncExternalStore(drafts.subscribe, () => drafts.at(place));
+  const setDraft = (text: string) => drafts.set(place, text);
   // Someone who went elsewhere meanwhile stays there.
   const here = useRef(false);
   useEffect(() => {
@@ -1100,6 +1169,9 @@ export default function Companion() {
                   />
                 </>
               )
+            )}
+            {!needsPairing(laptop) && laptop.connection !== "forgotten" && (
+              <RenewKey laptop={laptop} />
             )}
             {laptop.connection !== "removed" && <Forget name={laptop.name} />}
           </>

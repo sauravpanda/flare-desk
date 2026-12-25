@@ -6,6 +6,7 @@
 //! and a code from another one is refused, so no pairing is ever out of sight.
 use crate::{
     companion::{laptop_in, Companion, Options, Paired, Pairing, Problem, Sent, Told, View},
+    devices::delete_unused_keys,
     host::Host,
     keys::{KeyError, KeyStore, Protection},
     remote::UpdateNeeded,
@@ -161,6 +162,10 @@ impl Laptops {
         options: Options,
         changed: impl Fn() + Send + Sync + 'static,
     ) -> Arc<Self> {
+        // Left by an app that ended while pairing or while renewing its key.
+        // Nothing can make another key before this returns. What can't be
+        // deleted now is tried again at the next start.
+        let _ = delete_unused_keys(&host.store, &*keys);
         Arc::new(Self {
             host,
             keys,
@@ -366,6 +371,9 @@ impl Laptops {
     pub async fn send_again(&self, operation: &str) -> Result<Sent, Reason> {
         Ok(self.paired().await?.send_again(operation).await?)
     }
+    pub async fn renew(&self) -> Result<(), Reason> {
+        Ok(self.paired().await?.renew().await?)
+    }
     pub async fn dismiss(&self, operation: &str) -> Result<(), Reason> {
         Ok(self.paired().await?.dismiss(operation).await?)
     }
@@ -504,6 +512,10 @@ pub mod commands {
     #[tauri::command]
     pub async fn companion_dismiss(app: AppHandle, operation: String) -> Result<(), Reason> {
         laptops(&app)?.dismiss(&operation).await
+    }
+    #[tauri::command]
+    pub async fn companion_renew(app: AppHandle) -> Result<(), Reason> {
+        laptops(&app)?.renew().await
     }
     #[tauri::command]
     pub async fn companion_forget(app: AppHandle) -> Result<(), Reason> {
