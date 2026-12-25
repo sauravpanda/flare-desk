@@ -88,6 +88,8 @@ pub struct Operation {
     /// The endpoint and the exact body.
     pub target: String,
     pub body: String,
+    /// When it was last sent, by the laptop's gateway's clock and not this
+    /// phone's: it shows when the request can't be accepted any more.
     pub created_at: u64,
 }
 /// Phone access on this laptop. Off until the user turns it on.
