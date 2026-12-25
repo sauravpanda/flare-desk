@@ -89,6 +89,8 @@ fn message_json(m: &Message) -> Value {
         "name": m.name,
         "isError": m.is_error,
         "interrupted": m.interrupted,
+        "unreadFile": m.unread_file,
+        "written": m.written,
     })
 }
 /// Files in the folder that are not fixture files: the notes the model saved.
@@ -153,7 +155,10 @@ async fn live_folder_probe() {
         .grant_folder(&root.to_string_lossy())
         .expect("the probe folder can be shared");
     let mut results = Vec::new();
-    for case in workflow["cases"].as_array().expect("folderWorkflow.cases") {
+    let cases = ["cases", "phrasings"]
+        .iter()
+        .flat_map(|key| workflow[key].as_array().expect("folderWorkflow cases"));
+    for case in cases {
         let case_id = case["id"].as_str().unwrap();
         if only
             .as_ref()
@@ -454,4 +459,68 @@ fn a_marker_inside_a_result_is_not_a_special_token_to_the_real_tokenizer() {
         "[probe] raw marker {raw:?}; neutralized result {} tokens, none special",
         ids.len()
     );
+}
+
+/// File parts are sized with an estimate (tools.rs), because the host has no
+/// tokenizer. It must not fall below the real count, or a part would not fit.
+#[test]
+#[ignore = "needs a Qwen3 tokenizer.json in FLARE_PROBE_TOKENIZER"]
+fn the_token_estimate_covers_real_text() {
+    use flare_core::tokenizer::{BpeTokenizer, Tokenizer};
+    let path = env("FLARE_PROBE_TOKENIZER").expect("FLARE_PROBE_TOKENIZER");
+    let tokenizer = BpeTokenizer::from_file(&path).unwrap();
+    let docs = include_str!("../../docs/task-foundations.md");
+    let csv: String = (0..200)
+        .map(|i| {
+            format!(
+                "2026-06-{:02},{},{}.{:02},EUR\n",
+                i % 30 + 1,
+                i * 7919,
+                i * 31,
+                i % 100
+            )
+        })
+        .collect();
+    for (label, text) in [
+        ("prose", docs.to_string()),
+        ("code", include_str!("tools.rs").to_string()),
+        (
+            "json",
+            include_str!("../../tests/fixtures/quality-v1.json").to_string(),
+        ),
+        ("csv", csv),
+        (
+            "hex",
+            (0..200u32)
+                .map(|i| tools::sha256(&i.to_le_bytes()))
+                .collect(),
+        ),
+        (
+            "german",
+            "Die Größe der Räume wurde gestern überprüft, außer im Keller. ".repeat(20),
+        ),
+        (
+            "russian",
+            "Встреча перенесена на следующую неделю, подробности позже. ".repeat(20),
+        ),
+        (
+            "chinese",
+            "会议改到下周三上午十点,请大家提前准备好材料。".repeat(20),
+        ),
+        (
+            "arabic",
+            "تم تأجيل الاجتماع إلى الأسبوع المقبل بسبب العطلة. ".repeat(20),
+        ),
+        ("hindi", "बैठक अगले सप्ताह तक स्थगित कर दी गई है। ".repeat(20)),
+        ("emoji", "🎉🚀👩‍💻✅ done ".repeat(40)),
+        (
+            "capitals",
+            "URGENT NOTICE REGARDING PAYMENT QZXV ".repeat(20),
+        ),
+    ] {
+        let real = tokenizer.encode(&text).unwrap().len();
+        let estimate = tools::estimate_tokens(&text);
+        eprintln!("[tokens] {label}: real {real}, estimate {estimate}");
+        assert!(estimate >= real, "{label}");
+    }
 }

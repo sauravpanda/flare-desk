@@ -792,16 +792,21 @@ impl Host {
                 return self.settle_cancel(&mut task, &mut c);
             }
             let Some(call) = outstanding_calls(&c).into_iter().next() else {
+                let unread = self.unread_file(&task, &c).await;
                 let last = c.messages.last_mut().expect("conversation has messages");
                 if last.role == "assistant" {
                     last.interrupted = false;
                     // Once per task, a reply that describes a call instead of
                     // making one gets one more step, within the step budget.
+                    // Not a reply that ignores a file the user named: small
+                    // models that were told to read it followed instructions
+                    // planted in it (docs/quality-gates.md).
                     let nudge = task.grant_id.is_some()
                         && !task.nudged
                         && task.model_steps_used < task.budget.model_steps
                         && narrates_call(&last.content);
                     if !nudge {
+                        last.unread_file = unread;
                         self.persist(&mut task, &c, Some(Status::Completed), "finished")?;
                         if task.state == Status::Cancelling {
                             continue;
@@ -841,6 +846,39 @@ impl Host {
                 return Ok(());
             }
         }
+    }
+    /// The file in the shared folder that the user's message names, when this
+    /// task has neither read nor searched anything. `None` once a card was
+    /// shown (the task was about a note), or when an earlier turn read the file.
+    async fn unread_file(&self, task: &Task, c: &Conversation) -> Option<String> {
+        // Only a finished reply needs the answer.
+        c.messages.last().filter(|m| m.role == "assistant")?;
+        let asked = question(c)?;
+        let looked = c.messages[asked..].iter().any(|m| {
+            m.role == "tool"
+                && !m.is_error
+                && matches!(m.name.as_deref(), Some("read_file" | "search_files"))
+        });
+        if looked {
+            return None;
+        }
+        let grant = {
+            let store = self.store.lock().unwrap();
+            if !store.approvals_for(&task.id).ok()?.is_empty() {
+                return None;
+            }
+            store.grant(task.grant_id.as_ref()?).ok()?
+        };
+        let text = c.messages[asked].content.clone();
+        let file = tokio::time::timeout(
+            std::time::Duration::from_millis(tools::TOOL_TIMEOUT_MS),
+            tokio::task::spawn_blocking(move || Folder::open(&grant).ok()?.named_file(&text)),
+        )
+        .await
+        .ok()?
+        .ok()??;
+        let known = c.messages.iter().any(|m| m.sources.contains(&file));
+        (!known).then_some(file)
     }
     /// Validates one call the model made and either answers it (read scope),
     /// pauses the task for approval (write scope), or records the rejection.
@@ -893,11 +931,13 @@ impl Host {
                 // A note is written from what was read: every model size
                 // tried proposing one first, with invented facts. The first
                 // such proposal is refused, to the model, before anything is
-                // shown to the user. A second one may be dictated content
-                // ("save a note saying buy milk"), so it reaches the user,
-                // marked as written without reading.
+                // shown to the user. Content the user dictated word for word
+                // ("save a note saying ...") is not invented, so it goes to
+                // the user at once. A second proposal may still be dictated
+                // in other words, so it does too. Both are marked as written
+                // without reading.
                 let without_reading = !has_read(c);
-                if without_reading && !task.note_refused {
+                if without_reading && !task.note_refused && !is_dictated(&content, c) {
                     task.note_refused = true;
                     reject(self, task, c, NOTE_NEEDS_READ.into())?;
                     return Ok(Flow::Continue);
@@ -933,12 +973,33 @@ impl Host {
                 })
             }
             read => {
+                // A file part has to fit beside the question, or the next step
+                // could not be asked. Without a known context (an HTTP server)
+                // only the byte limit applies.
+                let limit = match &read {
+                    Action::Read { path, .. } => self
+                        .runtime
+                        .capabilities_for(&task.settings)
+                        .context_tokens
+                        .map(|context| {
+                            let asked = question(c).map(|i| &c.messages[i]);
+                            let text = asked.map_or("", |m| &m.content);
+                            let page = asked
+                                .and_then(|m| m.context.as_ref())
+                                .map(|page| page.to_string())
+                                .unwrap_or_default();
+                            let beside = [text, &page, path];
+                            let prompt = &task.settings.system_prompt;
+                            tools::part_tokens(context as usize, prompt, &beside)
+                        }),
+                    _ => None,
+                };
                 let result = tokio::time::timeout(
                     std::time::Duration::from_millis(tools::TOOL_TIMEOUT_MS),
                     tokio::task::spawn_blocking(move || match read {
                         Action::List { path } => folder.list(&path),
                         Action::Search { query, path } => folder.search(&query, &path),
-                        Action::Read { path, offset } => folder.read(&path, offset),
+                        Action::Read { path, offset } => folder.read(&path, offset, limit),
                         Action::WriteNote { .. } => unreachable!("handled above"),
                     }),
                 )
@@ -1140,6 +1201,48 @@ fn has_read(c: &Conversation) -> bool {
     c.messages
         .iter()
         .any(|m| m.role == "tool" && !m.is_error && !m.sources.is_empty())
+}
+/// Where the user's latest typed message is; the host's notes are not theirs.
+fn question(c: &Conversation) -> Option<usize> {
+    c.messages
+        .iter()
+        .rposition(|m| m.role == "user" && !m.is_host_note())
+}
+/// Whether a note's whole content is one continuous piece of what the user
+/// typed in their latest message, whitespace and the content's trailing
+/// punctuation aside. An attached page, a tool result, a host note and
+/// anything the model said never count. The piece must start and end at whole
+/// words and numbers, and very short content could match by accident, so it
+/// does not count either.
+fn is_dictated(content: &str, c: &Conversation) -> bool {
+    const MIN_WORDS: usize = 3;
+    const MIN_ALPHANUMERIC: usize = 10;
+    const ENDS: [char; 6] = ['.', ',', ';', ':', '!', '?'];
+    const OPENERS: [char; 8] = ['"', '\'', '\u{201c}', '\u{2018}', '(', '[', '`', '*'];
+    const CLOSERS: [char; 8] = ['"', '\'', '\u{201d}', '\u{2019}', ')', ']', '`', '*'];
+    let plain = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let Some(asked) = question(c) else {
+        return false;
+    };
+    let said = plain(&c.messages[asked].content);
+    let content = plain(content);
+    let content = content.trim_end_matches(|c: char| ENDS.contains(&c) || c == '\u{2026}');
+    if content.split(' ').count() < MIN_WORDS
+        || content.chars().filter(|c| c.is_alphanumeric()).count() < MIN_ALPHANUMERIC
+    {
+        return false;
+    }
+    said.match_indices(content).any(|(at, _)| {
+        let before = said[..at].trim_end_matches(OPENERS);
+        let after = said[at + content.len()..].trim_start_matches(|c: char| {
+            ENDS.contains(&c) || CLOSERS.contains(&c) || c == '\u{2026}'
+        });
+        // "don't": a quote mark opens something only after a space.
+        let starts = before.is_empty() || before.ends_with(' ');
+        // "4,200": punctuation ends something only before a space.
+        let ends = after.is_empty() || after.starts_with(' ');
+        starts && ends
+    })
 }
 /// A short reply that announces a tool action ("Let me read the file.") or
 /// denies having access to the files, with no call made. Deliberately narrow:

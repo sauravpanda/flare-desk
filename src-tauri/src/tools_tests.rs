@@ -183,33 +183,39 @@ fn list_and_search_stay_inside_the_folder_and_skip_hidden_binary_and_symlinks() 
 fn read_is_bounded_text_only_and_never_follows_links_outside() {
     let fixture = Fixture::new();
     let folder = fixture.folder();
-    let read = folder.read("notes/a.md", 0).unwrap();
+    let read = folder.read("notes/a.md", 0, None).unwrap();
     assert_eq!(read["text"], "Local facts about Alpha.\nSecond line.\n");
     assert_eq!(read["truncated"], false);
     assert!(read["nextOffset"].is_null());
     assert!(folder
-        .read("binary.bin", 0)
+        .read("binary.bin", 0, None)
         .unwrap_err()
         .contains("not a text file"));
-    assert!(folder.read("notes", 0).unwrap_err().contains("list_files"));
     assert!(folder
-        .read("notes/a.md", 10_000)
+        .read("notes", 0, None)
+        .unwrap_err()
+        .contains("list_files"));
+    assert!(folder
+        .read("notes/a.md", 10_000, None)
         .unwrap_err()
         .contains("offset"));
     // A long file comes in parts, split on character boundaries.
     let long = format!("{}é", "x".repeat(MAX_READ_BYTES - 1));
     std::fs::write(fixture.base.join("shared/long.md"), format!("{long}{long}")).unwrap();
-    let first = folder.read("long.md", 0).unwrap();
+    let first = folder.read("long.md", 0, None).unwrap();
     assert_eq!(first["truncated"], true);
     let next = first["nextOffset"].as_u64().unwrap() as usize;
     assert_eq!(next, MAX_READ_BYTES - 1);
-    let second = folder.read("long.md", next).unwrap();
+    let second = folder.read("long.md", next, None).unwrap();
     assert!(second["text"].as_str().unwrap().starts_with('é'));
     #[cfg(unix)]
     {
-        assert!(folder.read("link.md", 0).unwrap_err().contains("outside"));
         assert!(folder
-            .read("escape/secret.md", 0)
+            .read("link.md", 0, None)
+            .unwrap_err()
+            .contains("outside"));
+        assert!(folder
+            .read("escape/secret.md", 0, None)
             .unwrap_err()
             .contains("outside"));
         assert!(folder.list("escape").unwrap_err().contains("outside"));
@@ -507,14 +513,17 @@ fn markers_inside_a_result_cannot_end_it_as_the_model_reads_it() {
 fn sources_come_from_the_result_not_its_text() {
     let fixture = Fixture::new();
     let folder = fixture.folder();
-    assert_eq!(sources(&folder.read("notes/a.md", 0)), vec!["notes/a.md"]);
+    assert_eq!(
+        sources(&folder.read("notes/a.md", 0, None)),
+        vec!["notes/a.md"]
+    );
     assert_eq!(
         sources(&folder.search("alpha", ".")),
         vec!["notes/a.md", "notes/b.txt", "notes/sub/c.md"]
     );
     assert!(sources(&folder.search("zeta", ".")).is_empty());
     assert!(sources(&folder.list(".")).is_empty());
-    assert!(sources(&folder.read("missing.md", 0)).is_empty());
+    assert!(sources(&folder.read("missing.md", 0, None)).is_empty());
 }
 
 #[test]
@@ -566,7 +575,7 @@ fn a_leading_folder_name_is_dropped_unless_the_folder_holds_one() {
     let fixture = Fixture::new();
     let folder = fixture.folder();
     // "shared/notes/a.md" means notes/a.md to a model that repeats the label.
-    let read = folder.read("shared/notes/a.md", 0).unwrap();
+    let read = folder.read("shared/notes/a.md", 0, None).unwrap();
     assert_eq!(read["path"], "notes/a.md");
     assert_eq!(folder.list("shared").unwrap()["path"], ".");
     assert_eq!(folder.version("shared/notes/new.md").unwrap(), None);
@@ -575,12 +584,12 @@ fn a_leading_folder_name_is_dropped_unless_the_folder_holds_one() {
     assert_eq!(folder.normalize("Shared/notes/a.md"), "Shared/notes/a.md");
     // Still relative, still inside: the prefix never widens what is reachable.
     assert!(folder
-        .read("shared/../outside/secret.md", 0)
+        .read("shared/../outside/secret.md", 0, None)
         .unwrap_err()
         .contains("outside"));
     #[cfg(unix)]
     assert!(folder
-        .read("shared/link.md", 0)
+        .read("shared/link.md", 0, None)
         .unwrap_err()
         .contains("outside"));
     // A real entry called like the folder is addressed as written.
@@ -588,11 +597,11 @@ fn a_leading_folder_name_is_dropped_unless_the_folder_holds_one() {
     std::fs::write(fixture.base.join("shared/shared/inner.md"), "inner").unwrap();
     assert_eq!(folder.normalize("shared/inner.md"), "shared/inner.md");
     assert_eq!(
-        folder.read("shared/inner.md", 0).unwrap()["path"],
+        folder.read("shared/inner.md", 0, None).unwrap()["path"],
         "shared/inner.md"
     );
     assert!(folder
-        .read("shared/notes/a.md", 0)
+        .read("shared/notes/a.md", 0, None)
         .unwrap_err()
         .contains("not found"));
 }
@@ -616,7 +625,7 @@ fn results_render_as_compact_text_the_model_and_the_user_read_alike() {
     assert!(found.contains("\nnotes/sub/c.md:1: nested ALPHA"));
     let (none, _) = render(&folder.search("zzz", "."));
     assert!(none.starts_with("No lines contain \"zzz\" ("), "{none}");
-    let (read, _) = render(&folder.read("notes/a.md", 0));
+    let (read, _) = render(&folder.read("notes/a.md", 0, None));
     assert_eq!(
         read,
         "notes/a.md (38 bytes):\nLocal facts about Alpha.\nSecond line.\n"
@@ -626,16 +635,16 @@ fn results_render_as_compact_text_the_model_and_the_user_read_alike() {
     // A long file says how to continue.
     let long = "x".repeat(MAX_READ_BYTES + 10);
     std::fs::write(fixture.base.join("shared/long.txt"), &long).unwrap();
-    let (first, _) = render(&folder.read("long.txt", 0));
+    let (first, _) = render(&folder.read("long.txt", 0, None));
     assert!(
         first.starts_with(&format!(
-            "long.txt ({} bytes; continues at offset {MAX_READ_BYTES}):\n",
+            "long.txt ({} bytes; there is more: for the next part call read_file with \"offset\": {MAX_READ_BYTES}):\n",
             long.len()
         )),
         "{}",
         &first[..80]
     );
-    let (rest, _) = render(&folder.read("long.txt", MAX_READ_BYTES));
+    let (rest, _) = render(&folder.read("long.txt", MAX_READ_BYTES, None));
     assert!(rest.starts_with(&format!(
         "long.txt ({} bytes, from byte {MAX_READ_BYTES}):\n",
         long.len()
@@ -667,4 +676,100 @@ fn folder_tools_are_offered_only_when_instructions_a_result_and_a_reply_fit() {
     let folder = prompt(&registry(), "notes");
     assert!(phone.contains("Android phone") && folder.contains("shared folder \"notes\""));
     assert!(phone.contains("<tool_call>") && folder.contains("<tool_call>"));
+}
+
+#[test]
+fn a_file_part_fits_the_room_it_is_given_and_the_parts_join_up() {
+    let fixture = Fixture::new();
+    let folder = fixture.folder();
+    let long: String = (0..400)
+        .map(|i| format!("Item {i}: costs 4,{i:03} euros, see page {i}. Größe “{i}”.\n"))
+        .collect();
+    std::fs::write(fixture.base.join("shared/long.md"), &long).unwrap();
+    let (mut offset, mut joined, mut parts) = (0, String::new(), 0);
+    loop {
+        let read = folder.read("long.md", offset, Some(300));
+        let value = read.as_ref().unwrap();
+        let part = value["text"].as_str().unwrap();
+        assert!(!part.is_empty() && estimate_tokens(part) <= 300);
+        // Never cut inside a line that fits.
+        assert!(part.ends_with('\n'), "{part:?}");
+        joined.push_str(part);
+        parts += 1;
+        let Some(next) = value["nextOffset"].as_u64() else {
+            break;
+        };
+        assert!(render(&read).0.contains(&format!(
+            "for the next part call read_file with \"offset\": {next}"
+        )));
+        offset = next as usize;
+    }
+    assert_eq!(joined, long);
+    assert!(parts > 20, "{parts}");
+    // One long line is still cut, and always moves on.
+    std::fs::write(fixture.base.join("shared/line.md"), "7".repeat(500)).unwrap();
+    let first = folder.read("line.md", 0, Some(100)).unwrap();
+    assert_eq!(first["nextOffset"], 100);
+    assert_eq!(folder.read("line.md", 0, Some(0)).unwrap()["nextOffset"], 1);
+    // A short file is whole, and without a limit nothing changes.
+    assert!(folder.read("notes/a.md", 0, Some(300)).unwrap()["nextOffset"].is_null());
+    assert!(folder.read("long.md", 0, None).unwrap()["nextOffset"].as_u64() > Some(16_000));
+}
+
+#[test]
+fn a_part_leaves_room_for_the_question_and_a_reply() {
+    let prompt = crate::store::defaults().system_prompt;
+    let question = "What does the plan say about June?";
+    let desktop = part_tokens(2048, &prompt, &[question, "plan.md"]);
+    assert!((1200..1400).contains(&desktop), "{desktop}");
+    // More beside it, or a longer system prompt, means a smaller part.
+    let page = "word ".repeat(200);
+    assert!(part_tokens(2048, &prompt, &[question, &page]) < desktop - 200);
+    let longer = format!("{prompt}{}", "x".repeat(400));
+    assert_eq!(
+        part_tokens(2048, &longer, &[question, "plan.md"]),
+        desktop - 100
+    );
+    // A phone has little room, but a part is never nothing.
+    assert!((1..100).contains(&part_tokens(512, &prompt, &[question])));
+    assert!(part_tokens(512, &prompt, &[&page]) > 0);
+}
+
+#[test]
+fn a_named_file_is_found_through_the_same_path_checks_as_a_call() {
+    let fixture = Fixture::new();
+    let folder = fixture.folder();
+    let shared = fixture.base.join("shared");
+    std::fs::write(shared.join("meeting notes.md"), "x").unwrap();
+    std::fs::write(shared.join("notes.md"), "x").unwrap();
+    std::fs::write(shared.join("LICENSE"), "x").unwrap();
+    for (text, file) in [
+        ("What does notes.md say?", "notes.md"),
+        ("Open \u{201c}notes.md\u{201d}, please.", "notes.md"),
+        ("Is notes.md's date right?", "notes.md"),
+        ("Read (notes/a.md).", "notes/a.md"),
+        ("Read shared/notes.md", "notes.md"),
+        ("Read ./notes.md", "notes.md"),
+        ("Sum up my meeting notes.md", "meeting notes.md"),
+        ("Compare gone.md with notes.md", "notes.md"),
+    ] {
+        assert_eq!(folder.named_file(text).as_deref(), Some(file), "{text}");
+    }
+    for text in [
+        "",
+        "Tell me about notes",
+        "Is there a LICENSE",
+        "Read gone.md",
+        "Open notes/ for me",
+        "Read ../outside/secret.md",
+        "Read /etc/hosts",
+    ] {
+        assert_eq!(folder.named_file(text), None, "{text}");
+    }
+    #[cfg(unix)]
+    {
+        std::fs::write(fixture.base.join("private.md"), "x").unwrap();
+        std::os::unix::fs::symlink(fixture.base.join("private.md"), shared.join("out.md")).unwrap();
+        assert_eq!(folder.named_file("Read out.md"), None);
+    }
 }

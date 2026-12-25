@@ -724,6 +724,18 @@ fn the_view_has_exactly_the_fields_it_should() {
     assert_eq!(keys(&messages[3]), "failed id interrupted role text tool");
 }
 #[test]
+fn the_phone_learns_that_a_named_file_was_not_read() {
+    let mut conversation = conversation();
+    conversation.messages[1].unread_file = Some("team.md".into());
+    // Only an answer can say it.
+    conversation.messages[0].unread_file = Some("team.md".into());
+    let view = view(&task(), &conversation, &[], allowed(&grant()));
+    assert_eq!(view.messages[1].unread_file.as_deref(), Some("team.md"));
+    assert_eq!(view.messages[0].unread_file, None);
+    let wire = serde_json::to_value(&view).unwrap();
+    assert_eq!(wire["messages"][1]["unreadFile"], "team.md");
+}
+#[test]
 fn the_view_keeps_what_the_user_needs() {
     let view = seen(&task(), &approval());
     assert_eq!(view.summary.model, "tiny.gguf");
