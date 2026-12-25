@@ -108,6 +108,8 @@ export type RemoteMessage = {
   failed?: boolean;
   sources?: string[];
   unreadFile?: string;
+  /** The model didn't get earlier files and pages, because a phone asked. */
+  withheld?: boolean;
   page?: { title: string; url: string };
 };
 export type RemoteApproval = {

@@ -608,6 +608,8 @@ fn task() -> Task {
         note_refused: false,
         direct: false,
         review: None,
+        remote: None,
+        limited: false,
     }
 }
 fn approval() -> Approval {

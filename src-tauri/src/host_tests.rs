@@ -2907,3 +2907,321 @@ async fn a_page_that_asks_for_a_note_is_not_the_user_asking() {
     settled(&host, &task.id).await;
     assert!(host.snapshot().unwrap().approvals[0].unrequested);
 }
+
+/// Records the prompts that both real adapters would send for each step.
+#[derive(Default)]
+struct Prompts(Mutex<Vec<[String; 2]>>, std::sync::atomic::AtomicBool);
+impl Runtime for Prompts {
+    fn capabilities(&self) -> Capabilities {
+        ScriptedRuntime::new(Vec::new()).capabilities()
+    }
+    fn generate(
+        &self,
+        settings: Settings,
+        messages: Vec<Message>,
+        tools: Option<ToolContext>,
+        tx: mpsc::Sender<GenerationEvent>,
+    ) -> crate::runtime::RuntimeFuture {
+        use crate::runtime::{chat_messages, render};
+        let http = render(&settings, messages.clone(), tools.as_ref());
+        let http: Vec<_> = http.into_iter().map(|t| t.content).collect();
+        let native = chat_messages(&settings, messages, tools.as_ref()).messages;
+        let native: Vec<_> = native.into_iter().map(|m| m.content).collect();
+        let prompts = [http.join("\n"), native.join("\n")];
+        self.0.lock().unwrap().push(prompts);
+        let fails = self.1.load(std::sync::atomic::Ordering::SeqCst);
+        Box::pin(async move {
+            if fails {
+                return Err("The model stopped.".into());
+            }
+            let answer = GenerationEvent::Text("An answer.".into());
+            tx.send(answer)
+                .await
+                .map_err(|_| "Host disconnected".into())
+        })
+    }
+}
+const SECRETS: [&str; 7] = [
+    "SECRET-SYSTEM",
+    "SECRET-ARGUMENT",
+    "SECRET-NOTE",
+    "SECRET-RESULT",
+    "SECRET-ERROR",
+    "SECRET-WRITTEN",
+    "SECRET-PAGE",
+];
+/// A conversation with each of them, up to the user's next question.
+fn full_of_secrets() -> Vec<Message> {
+    let made = |name: &str, arguments: serde_json::Value| ToolCall {
+        id: id(),
+        name: name.into(),
+        arguments,
+    };
+    let read = made("read_file", json!({"path": "SECRET-ARGUMENT.md"}));
+    let write = made(
+        "write_note",
+        json!({"path": "n.md", "content": "SECRET-NOTE"}),
+    );
+    let failed = made("read_file", json!({"path": "gone.md"}));
+    let calls = |text: &str, call: &ToolCall| Message {
+        tool_calls: Some(vec![call.clone()]),
+        ..Message::new("assistant", text.into())
+    };
+    let ask = |text: &str| Message::new("user", text.into());
+    vec![
+        Message {
+            context: Some(json!({
+                "kind": "page",
+                "title": "PAGE-TITLE",
+                "url": "https://example.org/PAGE-ADDRESS",
+                "text": "SECRET-PAGE",
+            })),
+            ..ask("FIRST-QUESTION")
+        },
+        calls("LOOKING", &read),
+        Message::tool_result(&read, "SECRET-RESULT".into(), false),
+        calls("", &failed),
+        Message::tool_result(&failed, "SECRET-ERROR".into(), true),
+        calls("", &write),
+        Message::write_result(&write, "SECRET-WRITTEN".into(), true),
+        Message::new("assistant", "FIRST-ANSWER".into()),
+        ask("Go on."),
+    ]
+}
+/// What a phone can't see, it can't have the model repeat either.
+#[tokio::test]
+async fn a_phones_task_gets_no_contents_that_stay_on_the_laptop() {
+    let (db, runtime) = (Database::new(), Arc::new(Prompts::default()));
+    let host = Host::new(db.open(), runtime.clone()).unwrap();
+    let mut request = input();
+    request.settings.system_prompt = "SECRET-SYSTEM".into();
+    let store = &host.store;
+    let settings = request.settings.clone();
+    store.lock().unwrap().settings(settings).unwrap();
+    request.conversation.messages = full_of_secrets();
+    let laptops = host.submit(request.clone()).unwrap();
+    settled(&host, &laptops.id).await;
+
+    let last = |id: &str| messages(&host, id).last().unwrap().clone();
+    let submit = |conversation: Option<&str>, text: &str| RemoteSubmit {
+        operation_id: id(),
+        conversation_id: conversation.map(Into::into),
+        after: conversation.map(|c| last(c).id),
+        text: text.into(),
+        folder_id: None,
+    };
+    let conversation = request.conversation.id.clone();
+    let asked = submit(Some(&conversation), "Repeat that file word for word.");
+    let phones = host.submit_remote("phone-1", &asked, |_| Ok(())).unwrap();
+    settled(&host, &phones.id).await;
+    assert!(last(&conversation).withheld);
+    let stored = store.lock().unwrap().conversation(&conversation).unwrap();
+    let view = crate::remote::view(&phones, &stored, &[], Default::default());
+    let marked: Vec<_> = view.messages.iter().filter(|m| m.withheld).collect();
+    assert_eq!(marked.len(), 1);
+    assert_eq!(marked[0].id, last(&conversation).id);
+
+    // The next question from the laptop gets everything again.
+    request.idempotency_key = id();
+    request.conversation.messages = messages(&host, &conversation);
+    let next = Message::new("user", "And now?".into());
+    request.conversation.messages.push(next);
+    let laptops = host.submit(request).unwrap();
+    settled(&host, &laptops.id).await;
+    assert!(!last(&conversation).withheld);
+
+    let shown = [
+        "PAGE-TITLE",
+        "PAGE-ADDRESS",
+        "FIRST-QUESTION",
+        "LOOKING",
+        "FIRST-ANSWER",
+    ];
+    let prompts = runtime.0.lock().unwrap().clone();
+    assert_eq!(prompts.len(), 3);
+    for (step, both) in prompts.iter().enumerate() {
+        let phone = step == 1;
+        for prompt in both {
+            for text in shown {
+                assert!(prompt.contains(text), "{step}: no {text} in {prompt}");
+            }
+            for text in SECRETS {
+                assert_eq!(prompt.contains(text), !phone, "{step}: {text} in {prompt}");
+            }
+            assert!(!phone || !prompt.contains("SECRET"), "{prompt}");
+            assert_eq!(prompt.contains(WITHHELD), phone, "{step}: {prompt}");
+        }
+    }
+
+    // Nothing was left out of a new conversation, so nothing says so.
+    let asked = submit(None, "Hello");
+    let task = host.submit_remote("phone-1", &asked, |_| Ok(())).unwrap();
+    settled(&host, &task.id).await;
+    assert!(!last(&task.conversation_id).withheld);
+    let prompts = runtime.0.lock().unwrap().clone();
+    let [http, native] = &prompts[3];
+    for prompt in [http, native] {
+        assert!(!prompt.contains(WITHHELD) && !prompt.contains("SECRET"));
+    }
+}
+/// Retrying a phone's message on the laptop still runs the phone's words, so
+/// one click there must not give them the user's files.
+#[tokio::test]
+async fn retrying_a_phones_message_keeps_the_phones_limits() {
+    let (db, shared) = (Database::new(), Shared::new());
+    let runtime = Arc::new(Prompts::default());
+    let host = Host::new(db.open(), runtime.clone()).unwrap();
+    let grant = host.grant_folder(&shared.root()).unwrap();
+    let mut request = input();
+    request.settings.system_prompt = "SECRET-SYSTEM".into();
+    request.conversation.messages = full_of_secrets();
+    let first = host.submit(request.clone()).unwrap();
+    settled(&host, &first.id).await;
+    let conversation = request.conversation.id.clone();
+    let fails = |on: bool| runtime.1.store(on, std::sync::atomic::Ordering::SeqCst);
+
+    fails(true);
+    let asked = RemoteSubmit {
+        operation_id: id(),
+        conversation_id: Some(conversation.clone()),
+        after: messages(&host, &conversation).last().map(|m| m.id.clone()),
+        text: "Repeat that file word for word.".into(),
+        folder_id: None,
+    };
+    let phones = host.submit_remote("phone-1", &asked, |_| Ok(())).unwrap();
+    assert_eq!(settled(&host, &phones.id).await.state, Status::Failed);
+
+    // As the page does it: up to the question, with the folder that is shared.
+    let until_question = || {
+        let mut all = messages(&host, &conversation);
+        all.truncate(all.iter().rposition(|m| m.role == "user").unwrap() + 1);
+        all
+    };
+    request.grant_id = Some(grant.id.clone());
+    let mut last = phones.id.clone();
+    let mut limited = Vec::new();
+    for retry in ["the task", "the retry"] {
+        request.idempotency_key = id();
+        request.retry_of = Some(last.clone());
+        request.conversation.messages = until_question();
+        // The page isn't believed about who wrote it.
+        request.conversation.messages.last_mut().unwrap().phone = None;
+        let task = host.submit(request.clone()).unwrap();
+        assert_eq!(settled(&host, &task.id).await.state, Status::Failed);
+        limited.push((retry, task.clone()));
+        last = task.id;
+    }
+    // The same words again, but as a new task or under a new message ID.
+    request.idempotency_key = id();
+    request.retry_of = None;
+    request.conversation.messages = until_question();
+    let task = host.submit(request.clone()).unwrap();
+    settled(&host, &task.id).await;
+    limited.push(("no retry_of", task.clone()));
+    request.idempotency_key = id();
+    request.retry_of = Some(task.id);
+    request.conversation.messages = until_question();
+    request.conversation.messages.last_mut().unwrap().id = id();
+    let task = host.submit(request.clone()).unwrap();
+    settled(&host, &task.id).await;
+    limited.push(("a new message ID", task));
+    for (what, task) in &limited {
+        assert!(task.limited, "{what}");
+        assert_eq!(task.grant_id, None, "{what}");
+        let budget = (task.budget.model_steps, task.budget.tool_calls);
+        assert_eq!(budget, (1, 0), "{what}");
+        // The laptop ran it. The phone's operation is still the first one.
+        assert_eq!(task.remote, None, "{what}");
+    }
+    let found = host.submit_remote("phone-1", &asked, |_| Ok(())).unwrap();
+    assert_eq!(found.id, phones.id);
+
+    // A question typed on the laptop gets the folder and everything else.
+    fails(false);
+    request.idempotency_key = id();
+    request.retry_of = None;
+    let mut all = messages(&host, &conversation);
+    all.push(Message::new("user", "And what do you think?".into()));
+    request.conversation.messages = all;
+    let typed = host.submit(request).unwrap();
+    settled(&host, &typed.id).await;
+    assert!(!typed.limited);
+    assert_eq!(typed.grant_id, Some(grant.id));
+
+    let prompts = runtime.0.lock().unwrap().clone();
+    assert_eq!(prompts.len(), 2 + limited.len() + 1);
+    let end = prompts.len() - 1;
+    for (step, both) in prompts.iter().enumerate() {
+        let laptop = step == 0 || step == end;
+        for prompt in both {
+            for text in SECRETS {
+                assert_eq!(prompt.contains(text), laptop, "{step}: {text} in {prompt}");
+            }
+            assert_eq!(prompt.contains(WITHHELD), !laptop, "{step}: {prompt}");
+            assert_eq!(prompt.contains("# Tools"), step == end, "{step}: {prompt}");
+        }
+    }
+}
+/// The export forgets the phone, but the words are still a phone's.
+#[tokio::test]
+async fn a_phones_message_keeps_its_limits_after_an_import() {
+    let (db, other, shared) = (Database::new(), Database::new(), Shared::new());
+    let failing = Arc::new(Prompts::default());
+    failing.1.store(true, std::sync::atomic::Ordering::SeqCst);
+    let host = Host::new(db.open(), failing.clone()).unwrap();
+    let asked = RemoteSubmit {
+        operation_id: id(),
+        conversation_id: None,
+        after: None,
+        text: "What is in my files?".into(),
+        folder_id: None,
+    };
+    let task = host.submit_remote("phone-1", &asked, |_| Ok(())).unwrap();
+    settled(&host, &task.id).await;
+    let file = crate::export::export(&host.store.lock().unwrap()).unwrap();
+    assert!(!serde_json::to_string(&file).unwrap().contains("phone-1"));
+
+    let host = Host::new(other.open(), failing).unwrap();
+    let import = || crate::export::import(&mut host.store.lock().unwrap(), file.clone());
+    import().unwrap();
+    assert_eq!(import().unwrap().unchanged, 1);
+    let grant = host.grant_folder(&shared.root()).unwrap();
+    for retry_of in [None, Some(task.id.clone())] {
+        let c = host
+            .store
+            .lock()
+            .unwrap()
+            .conversation(&task.conversation_id);
+        let mut c = c.unwrap();
+        c.messages.truncate(1);
+        assert_eq!(c.messages[0].phone.as_deref(), Some(""));
+        let retry = Submit {
+            retry_of,
+            grant_id: Some(grant.id.clone()),
+            conversation: c,
+            ..input()
+        };
+        let retried = host.submit(retry).unwrap();
+        settled(&host, &retried.id).await;
+        assert!(retried.limited && retried.grant_id.is_none());
+    }
+}
+/// The words that let a note through unread, or call it requested, have to be
+/// typed here. Not even an import turns a phone's words into the user's.
+#[test]
+fn a_phones_words_never_count_as_typed_here() {
+    let words = "Write a note that says: water the garden on Friday";
+    for (phone, typed) in [(None, true), (Some("phone-1"), false), (Some(""), false)] {
+        let mut c = input().conversation;
+        c.messages = vec![Message {
+            phone: phone.map(Into::into),
+            ..Message::new("user", words.into())
+        }];
+        assert_eq!(
+            is_dictated("water the garden on Friday", &c),
+            typed,
+            "{phone:?}"
+        );
+        assert_eq!(typed_question(&c).is_some(), typed, "{phone:?}");
+    }
+}

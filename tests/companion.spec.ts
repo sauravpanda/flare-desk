@@ -317,6 +317,12 @@ test("lists, watches and stops a task with the keyboard", async ({ page }) => {
   });
   await expect(page.getByRole("status")).toHaveText("On studio · Stopped");
   await expect(talk.getByText("Response interrupted")).toBeVisible();
+  const withheld = page.getByText(
+    "Earlier files and pages weren’t used for this answer. To use them, ask on studio.",
+  );
+  await expect(withheld).toHaveCount(0);
+  await phone.change((s) => (s.laptop.task.messages.at(-1).withheld = true));
+  await expect(withheld).toBeVisible();
   await expect(button(page, "Stop on studio")).toHaveCount(0);
   await button(page, "Tasks on studio").click();
   // Back where the user was.

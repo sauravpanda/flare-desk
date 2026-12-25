@@ -8,7 +8,7 @@ import {
   useRef,
   type RefObject,
 } from "react";
-import { FilePen, FileX, Flame } from "lucide-react";
+import { FilePen, FileX, Flame, Smartphone } from "lucide-react";
 import Markdown, { type Components } from "react-markdown";
 import { HostNote, ToolCalls, ToolResult } from "./ToolActivity";
 import type { Message } from "./types";
@@ -97,10 +97,13 @@ const MessageItem = memo(
   function MessageItem({
     message: m,
     busy,
+    sender,
     onSaveNote,
   }: {
     message: Message;
     busy: boolean;
+    /** The phone that wrote it; absent when it was typed here. */
+    sender?: string;
     /** Offered on a finished answer while a folder is shared and nothing runs. */
     onSaveNote?: (message: Message) => void;
   }) {
@@ -114,11 +117,17 @@ const MessageItem = memo(
     return (
       <article className={`message ${m.role}`}>
         <div className="message-avatar">
-          {m.role === "assistant" ? <Flame size={18} /> : "Y"}
+          {m.role === "assistant" ? (
+            <Flame size={18} />
+          ) : sender ? (
+            <Smartphone size={16} aria-hidden="true" />
+          ) : (
+            "Y"
+          )}
         </div>
         <div className="message-body">
           <div className="message-name">
-            {m.role === "assistant" ? "Flare" : "You"}
+            {m.role === "assistant" ? "Flare" : (sender ?? "You")}
             {m.role === "assistant" && <span>LOCAL</span>}
           </div>
           {(m.content || !calls.length) && (
@@ -160,6 +169,7 @@ const MessageItem = memo(
   // so a finished message is never re-rendered (or re-parsed) while one streams.
   (prev, next) =>
     sameMessage(prev.message, next.message) &&
+    prev.sender === next.sender &&
     prev.onSaveNote === next.onSaveNote &&
     (prev.busy === next.busy ||
       ((!!next.message.content || !!next.message.toolCalls?.length) &&
@@ -226,12 +236,15 @@ export const MessageList = memo(function MessageList({
   messages,
   busy,
   scroller,
+  phones,
   onSaveNote,
 }: {
   conversationId: string | null;
   messages: Message[];
   busy: boolean;
   scroller: RefObject<HTMLElement | null>;
+  /** The names of paired phones, by ID. */
+  phones?: Record<string, string>;
   onSaveNote?: (message: Message) => void;
 }) {
   const last = messages.at(-1);
@@ -241,7 +254,25 @@ export const MessageList = memo(function MessageList({
     <section className="messages" aria-label="Chat messages" aria-busy={busy}>
       {messages.map((m) => (
         <Fragment key={m.id}>
-          <MessageItem message={m} busy={busy} onSaveNote={onSaveNote} />
+          <MessageItem
+            message={m}
+            busy={busy}
+            sender={
+              m.phone === undefined
+                ? undefined
+                : (phones?.[m.phone] ?? "A phone")
+            }
+            onSaveNote={onSaveNote}
+          />
+          {m.phone !== undefined && (
+            <p className="no-write">
+              <Smartphone size={12} aria-hidden="true" />
+              <span>
+                Sent from {phones?.[m.phone] ?? "a phone"}. Retrying it doesn’t
+                use your files. To use them, ask here.
+              </span>
+            </p>
+          )}
           {withoutWrite.has(m.id) && !(busy && m === last) && (
             <p className="no-write">
               <FileX size={12} aria-hidden="true" />

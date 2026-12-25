@@ -615,6 +615,15 @@ const RemoteMessageItem = memo(
           {m.interrupted && !working && (
             <small className="interrupted">Response interrupted</small>
           )}
+          {m.withheld && (
+            <p className="no-write">
+              <FileX size={12} aria-hidden="true" />
+              <span>
+                Earlier files and pages weren’t used for this answer. To use
+                them, ask on {laptop}.
+              </span>
+            </p>
+          )}
           {m.unreadFile && (
             <p className="no-write">
               <FileX size={12} aria-hidden="true" />
@@ -635,7 +644,8 @@ const RemoteMessageItem = memo(
     prev.message.text === next.message.text &&
     prev.message.interrupted === next.message.interrupted &&
     prev.message.failed === next.message.failed &&
-    prev.message.unreadFile === next.message.unreadFile,
+    prev.message.unreadFile === next.message.unreadFile &&
+    prev.message.withheld === next.message.withheld,
 );
 
 function PendingApproval({

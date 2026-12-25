@@ -1,8 +1,9 @@
 use crate::{
     contract::*,
     note_request::asks_for_note,
+    remote::{conversation_of, operation_key, withhold, ErrorCode, RemoteSubmit, WITHHELD},
     runtime::Runtime,
-    store::{validate_conversation, Store, OUTCOME_UNKNOWN},
+    store::{defaults, validate_conversation, Store, OUTCOME_UNKNOWN},
     tools::{self, Action, Folder},
 };
 use std::{
@@ -40,6 +41,25 @@ impl Drop for Writing {
         self.0.lock().unwrap().remove(&self.1);
     }
 }
+/// Why a task wasn't started: in words for the user here, and as a code for a
+/// phone, which gets no words that could name something private.
+#[derive(Debug)]
+struct Refusal(ErrorCode, String);
+impl Refusal {
+    fn new(code: ErrorCode, message: &str) -> Self {
+        Self(code, message.into())
+    }
+}
+impl From<String> for Refusal {
+    fn from(message: String) -> Self {
+        Self(ErrorCode::Unavailable, message)
+    }
+}
+impl From<&str> for Refusal {
+    fn from(message: &str) -> Self {
+        Self::new(ErrorCode::Unavailable, message)
+    }
+}
 /// Whether a worker keeps going after a step, or the task has settled.
 enum Flow {
     Continue,
@@ -47,6 +67,7 @@ enum Flow {
 }
 const TOOLS_DISABLED: &str = "Unknown or unauthorized tool rejected; tools are disabled for this task. Share a folder to enable them.";
 const STILL_WRITING: &str = "Flare Desk is still trying to write a note. Try again in a moment. If this doesn't change, quit and reopen Flare Desk.";
+const OVER_BUDGET: &str = "Task exceeds the supported input or step budget.";
 const NEEDS_REVIEW: &str =
     "Say whether the last action was saved before continuing this conversation.";
 /// Told to the model when it proposes a note before reading anything.
@@ -101,6 +122,120 @@ impl Host {
         {
             return Ok(existing.clone());
         }
+        self.start(&mut cancel, &mut store, &snapshot, input, budget, None)
+            .map_err(|Refusal(_, message)| message)
+    }
+    /// Starts the task a paired phone asked for, or returns the one it already
+    /// started with this operation. The phone brings one message; the history
+    /// and the settings are this device's own, and no folder is reached.
+    /// `allowed` is asked under the locks that the task is stored under.
+    #[cfg_attr(any(mobile, not(debug_assertions)), allow(dead_code))] // For the gateway.
+    pub fn submit_remote(
+        self: &Arc<Self>,
+        device: &str,
+        request: &RemoteSubmit,
+        allowed: impl FnOnce(&Store) -> Result<(), ErrorCode>,
+    ) -> Result<Task, ErrorCode> {
+        let unavailable = |_: String| ErrorCode::Unavailable;
+        request.validate()?;
+        // Folders come with their own task. Until then none is reachable.
+        if request.folder_id.is_some() {
+            return Err(ErrorCode::Forbidden);
+        }
+        let mut cancel = self.cancel.lock().unwrap();
+        let mut store = self.store.lock().unwrap();
+        allowed(&store)?;
+        let origin = RemoteOrigin {
+            device: device.into(),
+            request_hash: request.hash(),
+        };
+        let key = operation_key(&request.operation_id);
+        // A phone may send many of these, so the whole history is never read,
+        // and nothing of it before the answers that need only a look.
+        if let Some(existing) = store.task_by_key(&key).map_err(unavailable)? {
+            // Whichever phone it is now: the one that asked may have paired again.
+            let asked = existing.remote.as_ref().map(|r| &r.request_hash);
+            return if asked == Some(&origin.request_hash) {
+                Ok(existing)
+            } else {
+                Err(ErrorCode::OperationMismatch)
+            };
+        }
+        let id = match &request.conversation_id {
+            Some(id) => id.clone(),
+            None => conversation_of(&key),
+        };
+        if store.is_deleted(&id).map_err(unavailable)? {
+            return Err(ErrorCode::Deleted);
+        }
+        self.healthy().map_err(unavailable)?;
+        if cancel.is_some() || store.has_active().map_err(unavailable)? {
+            return Err(ErrorCode::Busy);
+        }
+        // Enough for `start`: no task of another conversation is active.
+        let snapshot = store.snapshot_of(&id).map_err(unavailable)?;
+        let stored = snapshot.conversations.iter().find(|c| c.id == id);
+        let mut conversation = match (stored, &request.conversation_id) {
+            (Some(stored), Some(_)) => stored.clone(),
+            (None, Some(_)) => return Err(ErrorCode::NotFound),
+            // Its task is gone, but this operation did start it.
+            (Some(_), None) => return Err(ErrorCode::OperationMismatch),
+            (None, None) => Conversation {
+                id,
+                title: request.text.trim().chars().take(48).collect(),
+                messages: Vec::new(),
+                updated_at: 0,
+            },
+        };
+        if conversation.messages.last().map(|m| &m.id) != request.after.as_ref() {
+            return Err(ErrorCode::ConversationChanged);
+        }
+        let message = Message {
+            phone: Some(device.into()),
+            ..Message::new("user", request.text.clone())
+        };
+        conversation.messages.push(message);
+        conversation.updated_at = now();
+        let input = Submit {
+            idempotency_key: key,
+            conversation,
+            settings: snapshot.settings.clone(),
+            retry_of: None,
+            grant_id: None,
+        };
+        let (budget, origin) = (Budget::default(), Some(origin));
+        self.start(&mut cancel, &mut store, &snapshot, input, budget, origin)
+            .map_err(|Refusal(code, _)| code)
+    }
+    /// The checks and the first commit of every task that a model works on,
+    /// whoever asked for it. The caller holds both locks and has looked for a
+    /// task with the same key.
+    fn start(
+        self: &Arc<Self>,
+        cancel: &mut Option<(String, watch::Sender<bool>)>,
+        store: &mut Store,
+        snapshot: &Snapshot,
+        mut input: Submit,
+        mut budget: Budget,
+        remote: Option<RemoteOrigin>,
+    ) -> Result<Task, Refusal> {
+        // Who wrote the question decides, not who clicked: retrying a phone's
+        // message here still runs the phone's words.
+        if remote.is_none() {
+            keep_authors(&mut input.conversation, snapshot);
+        }
+        let asked = question(&input.conversation).map(|i| &input.conversation.messages[i]);
+        let retried = snapshot
+            .tasks
+            .iter()
+            .find(|t| Some(&t.id) == input.retry_of.as_ref());
+        let limited = remote.is_some()
+            || asked.is_some_and(|m| m.phone.is_some())
+            || retried.is_some_and(|t| t.limited);
+        if limited {
+            input.grant_id = None;
+            budget = Budget::default();
+        }
         if self.fault.lock().unwrap().is_some() {
             return Err(
                 "Storage failed. Restart after repairing storage before submitting more work."
@@ -108,7 +243,10 @@ impl Host {
             );
         }
         if cancel.is_some() || snapshot.tasks.iter().any(|t| t.state.active()) {
-            return Err("A task is already running on this device.".into());
+            return Err(Refusal::new(
+                ErrorCode::Busy,
+                "A task is already running on this device.",
+            ));
         }
         validate_conversation(&input.conversation)?;
         crate::runtime::endpoint(&input.settings.endpoint)?;
@@ -119,12 +257,12 @@ impl Host {
             || budget.model_steps == 0
             || budget.model_steps > MAX_MODEL_STEPS
             || budget.tool_calls > MAX_TOOL_CALLS
-            || serde_json::to_vec(&input)
-                .map_err(|_| "Invalid input")?
-                .len()
-                > budget.input_bytes
         {
-            return Err("Task exceeds the supported input or step budget.".into());
+            return Err(OVER_BUDGET.into());
+        }
+        let bytes = serde_json::to_vec(&input).map_err(|_| "Invalid input")?;
+        if bytes.len() > budget.input_bytes {
+            return Err(Refusal::new(ErrorCode::TooLarge, OVER_BUDGET));
         }
         if let Some(grant_id) = &input.grant_id {
             // The grant is checked here and again before every call: a
@@ -138,7 +276,8 @@ impl Host {
             if !capabilities.tools {
                 return Err(capabilities
                     .tools_note
-                    .unwrap_or_else(|| "The selected runtime does not support tools.".into()));
+                    .unwrap_or_else(|| "The selected runtime does not support tools.".into())
+                    .into());
             }
         }
         if snapshot
@@ -146,14 +285,15 @@ impl Host {
             .iter()
             .any(|t| t.conversation_id == input.conversation.id && t.needs_review)
         {
-            return Err(NEEDS_REVIEW.into());
+            return Err(Refusal::new(ErrorCode::Busy, NEEDS_REVIEW));
         }
         if snapshot.tasks.iter().any(|t| {
             t.conversation_id == input.conversation.id && t.state == Status::WaitingForApproval
         }) {
-            return Err(
-                "Approve or deny the pending action before continuing this conversation.".into(),
-            );
+            return Err(Refusal::new(
+                ErrorCode::Busy,
+                "Approve or deny the pending action before continuing this conversation.",
+            ));
         }
         let attempt = if let Some(previous) = &input.retry_of {
             let t = snapshot
@@ -211,10 +351,12 @@ impl Host {
             note_refused: false,
             direct: false,
             review: None,
+            remote,
+            limited,
         };
         conversation.messages.push(assistant);
         store.save(&mut task, Some(&conversation), "submitted")?;
-        let rx = self.register(&mut cancel, &task.id);
+        let rx = self.register(cancel, &task.id);
         let output = task.clone();
         self.spawn(task, conversation, rx, None);
         Ok(output)
@@ -444,6 +586,8 @@ impl Host {
             note_refused: false,
             direct: true,
             review: None,
+            remote: None,
+            limited: false,
         };
         // Validated before anything is stored: a bad path or a changed file
         // is an error to the user, not a task.
@@ -947,9 +1091,8 @@ impl Host {
                     Ok(approval) => Approval {
                         without_reading,
                         read_files: files_read(c),
-                        unrequested: !question(c).is_some_and(|i| {
-                            asks_for_note(&c.messages[i].content, &approval.target)
-                        }),
+                        unrequested: !typed_question(c)
+                            .is_some_and(|said| asks_for_note(said, &approval.target)),
                         ..approval
                     },
                     Err(message) => {
@@ -1117,7 +1260,19 @@ impl Host {
         c: &mut Conversation,
         cancel: &mut watch::Receiver<bool>,
     ) -> Result<Flow, String> {
-        let messages = c.messages[..c.messages.len() - 1].to_vec();
+        let mut messages = c.messages[..c.messages.len() - 1].to_vec();
+        let mut settings = task.settings.clone();
+        if task.limited {
+            // The phone reads the whole answer, so the model gets nothing that
+            // the phone may not see: it could be asked to repeat it. That goes
+            // for the user's own system prompt too.
+            settings.system_prompt = defaults().system_prompt;
+            if withhold(&mut messages) {
+                settings.system_prompt.push('\n');
+                settings.system_prompt.push_str(WITHHELD);
+                c.messages.last_mut().unwrap().withheld = true;
+            }
+        }
         let tools = match &task.grant_id {
             Some(grant_id) => {
                 let grant = self.store.lock().unwrap().grant(grant_id)?;
@@ -1129,9 +1284,7 @@ impl Host {
             None => None,
         };
         let (tx, mut rx) = mpsc::channel(8);
-        let future = self
-            .runtime
-            .generate(task.settings.clone(), messages, tools, tx);
+        let future = self.runtime.generate(settings, messages, tools, tx);
         tokio::pin!(future);
         let deadline = tokio::time::sleep(std::time::Duration::from_millis(task.budget.timeout_ms));
         tokio::pin!(deadline);
@@ -1216,11 +1369,29 @@ fn files_read(c: &Conversation) -> Vec<String> {
     }
     files
 }
+/// Marks the messages that phones wrote from the stored conversation. The page
+/// sends the whole conversation back, and isn't asked who wrote what.
+fn keep_authors(c: &mut Conversation, snapshot: &Snapshot) {
+    let stored = snapshot.conversations.iter().find(|s| s.id == c.id);
+    let stored = stored.map_or(&[][..], |s| &s.messages);
+    let authors: std::collections::HashMap<_, _> =
+        stored.iter().map(|m| (&m.id, &m.phone)).collect();
+    for m in &mut c.messages {
+        m.phone = authors.get(&m.id).copied().cloned().flatten();
+    }
+}
 /// Where the user's latest typed message is; the host's notes are not theirs.
 fn question(c: &Conversation) -> Option<usize> {
     c.messages
         .iter()
         .rposition(|m| m.role == "user" && !m.is_host_note())
+}
+/// The user's latest message, if it was typed on this device. What a phone sent
+/// is not the user's own word for writing a file here, also not after an
+/// import, when it is no longer known which phone it was.
+fn typed_question(c: &Conversation) -> Option<&str> {
+    let asked = &c.messages[question(c)?];
+    asked.phone.is_none().then_some(&asked.content)
 }
 /// Whether a note's whole content is one continuous piece of what the user
 /// typed in their latest message, whitespace and the content's trailing
@@ -1235,10 +1406,10 @@ fn is_dictated(content: &str, c: &Conversation) -> bool {
     const OPENERS: [char; 8] = ['"', '\'', '\u{201c}', '\u{2018}', '(', '[', '`', '*'];
     const CLOSERS: [char; 8] = ['"', '\'', '\u{201d}', '\u{2019}', ')', ']', '`', '*'];
     let plain = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let Some(asked) = question(c) else {
+    let Some(said) = typed_question(c) else {
         return false;
     };
-    let said = plain(&c.messages[asked].content);
+    let said = plain(said);
     let content = plain(content);
     let content = content.trim_end_matches(|c: char| ENDS.contains(&c) || c == '\u{2026}');
     if content.split(' ').count() < MIN_WORDS

@@ -199,12 +199,17 @@ export default function App() {
   // The review the user put off ("Decide later"), until the app reloads.
   const [reviewLater, setReviewLater] = useState<string | null>(null);
   // Folder tools: a live grant picked here, or the one this conversation's
-  // last task used. Revoked grants drop out of both.
+  // last task from this device used. A phone's message never gets a folder, nor
+  // does retrying one, and that says nothing about the next question here.
+  // Revoked grants drop out of both.
+  const ownTask = host.snapshot?.tasks
+    .filter((t) => t.conversationId === activeId && !t.limited && !t.remote)
+    .at(-1);
   const grants = (host.snapshot?.grants ?? []).filter((g) => !g.revokedAt);
   const [pickedGrant, setPickedGrant] = useState<string | null>(null);
   const grant =
     grants.find((g) => g.id === pickedGrant) ??
-    grants.find((g) => g.id === activeTask?.grantId) ??
+    grants.find((g) => g.id === ownTask?.grantId) ??
     null;
   const needsReview = new Set(
     host.snapshot?.tasks
@@ -698,6 +703,7 @@ export default function App() {
                   messages={messages}
                   busy={busy || waiting}
                   scroller={scroller}
+                  phones={host.snapshot?.phones}
                   onSaveNote={
                     grantId && !busy && !waiting && !activeTask?.needsReview
                       ? openSaveNote

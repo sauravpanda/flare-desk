@@ -577,6 +577,77 @@ test.describe("sharing a folder", () => {
     expect(conversation.messages[0].content).toBe("What does inbox.md say?");
   });
 
+  test("says that retrying a phone's message doesn't use the folder", async ({
+    page,
+  }) => {
+    const asked = (id: string, phone?: string) => ({
+      id,
+      role: "user",
+      content: `Question ${id}`,
+      ...(phone === undefined ? {} : { phone }),
+    });
+    host.snapshot.conversations = [
+      {
+        id: "from-phone",
+        title: "From the phone",
+        updatedAt: 1,
+        messages: [
+          asked("one", "phone-1"),
+          { id: "two", role: "assistant", content: "An answer." },
+          asked("three", ""),
+          { id: "four", role: "assistant", content: "Another." },
+          asked("five"),
+        ],
+      },
+    ];
+    host.snapshot.phones = { "phone-1": "Alex's iPhone" };
+    await host.attach(page);
+    await page
+      .getByRole("button", { name: "From the phone", exact: true })
+      .click();
+    const rule = "Retrying it doesn’t use your files. To use them, ask here.";
+    await expect(page.getByText(/^Sent from /)).toHaveText([
+      `Sent from Alex's iPhone. ${rule}`,
+      // Imported: a phone wrote it, but which is not known here.
+      `Sent from a phone. ${rule}`,
+    ]);
+    // Only what was typed here is the user's.
+    await expect(page.locator(".message.user .message-name")).toHaveText([
+      "Alex's iPhone",
+      "A phone",
+      "You",
+    ]);
+  });
+  test("a phone's message doesn't take the folder from the next question", async ({
+    page,
+  }) => {
+    host.answersPlainly = true;
+    await host.attach(page);
+    await shareFolder(page);
+    await ask(page, "What opens?");
+    await expect(page.getByText(answer).first()).toBeVisible();
+    // A phone goes on in this conversation, and that is retried here.
+    const [conversation] = host.snapshot.conversations;
+    const last = host.snapshot.tasks.at(-1);
+    for (const origin of [
+      { remote: { device: "phone-1", requestHash: "x" }, limited: true },
+      { limited: true },
+    ])
+      host.snapshot.tasks.push({
+        ...last,
+        ...origin,
+        id: `phone-${host.snapshot.tasks.length}`,
+        grantId: null,
+      });
+    // A reload forgets what was picked, so only the tasks can say.
+    await page.reload();
+    await page
+      .getByRole("button", { name: conversation.title, exact: true })
+      .click();
+    await ask(page, "And when?");
+    await expect.poll(() => host.sent("desk_submit").length).toBe(2);
+    expect(host.sent("desk_submit")[1].input.grantId).toBe(last.grantId);
+  });
   test("still shows the folder as shared when stopping fails", async ({
     page,
   }) => {

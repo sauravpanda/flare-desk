@@ -236,8 +236,9 @@ async fn the_simulator_reaches_the_real_gateway_without_serve() {
 /// desktop app's dialog. It is the real host and gateway with a pretend model,
 /// and it lets in whoever uses its code. docs/device-pairing.md says how to use
 /// it. The folder holds what the phone needs, and files that ask for something:
-/// `code` missing makes a new code, `task` missing starts a task, `off` turns
-/// phone access off while it is there, and `end` ends it all.
+/// `code` missing makes a new code, `task` missing starts a task, `approval`
+/// missing makes one that waits for the laptop's user, `off` turns phone access
+/// off while it is there, and `end` ends it all.
 #[tokio::test]
 #[ignore = "waits for a phone; see docs/device-pairing.md"]
 async fn a_laptop_for_the_simulator() {
@@ -273,6 +274,9 @@ async fn a_laptop_for_the_simulator() {
                 Err(_) => on = false,
             }
         }
+        if !there("approval") {
+            write("approval", &waits_for_approval(&real).await);
+        }
         if !there("task") {
             write("task", &real.submit("Count for me, please"));
         }
@@ -281,4 +285,47 @@ async fn a_laptop_for_the_simulator() {
         tokio::time::sleep(Duration::from_millis(700)).await;
     }
     real.access.turn_off().await.unwrap();
+}
+/// A task as it is while a note waits for the laptop's user.
+async fn waits_for_approval(real: &Real) -> String {
+    let task = real.submit("Save who leads the project");
+    real.host.cancel(&task).unwrap();
+    while real.host.busy() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let mut store = real.host.store.lock().unwrap();
+    let grant = Grant {
+        id: id(),
+        device: store.device.clone(),
+        root: "/nowhere".into(),
+        label: "Project".into(),
+        created_at: 1,
+        revoked_at: None,
+    };
+    store.save_grant(&grant).unwrap();
+    let mut waiting = store.task(&task).unwrap();
+    waiting.state = crate::contract::Status::WaitingForApproval;
+    waiting.grant_id = Some(grant.id);
+    let conversation = store.conversation(&waiting.conversation_id).unwrap();
+    let approval = Approval {
+        id: id(),
+        task_id: task.clone(),
+        tool_call_id: id(),
+        device: store.device.clone(),
+        tool: "write_note".into(),
+        arguments: serde_json::json!({"path": "lead.md", "content": "Robin leads the project."}),
+        target: "lead.md".into(),
+        expected_version: None,
+        binding: id(),
+        state: "pending".into(),
+        created_at: 5,
+        decided_at: None,
+        without_reading: false,
+        read_files: vec!["team.md".into()],
+        unrequested: true,
+    };
+    store
+        .save_with_approval(&mut waiting, Some(&conversation), "test", None, &approval)
+        .unwrap();
+    task
 }
