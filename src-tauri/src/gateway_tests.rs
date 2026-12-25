@@ -68,6 +68,7 @@ struct Laptop {
     steady: Arc<AtomicU64>,
     /// What the model says next. Dropping it ends the reply.
     say: Option<mpsc::UnboundedSender<&'static str>>,
+    _claim: std::net::UdpSocket,
     // Last, so that the database is closed before its files go.
     _files: Files,
 }
@@ -88,9 +89,7 @@ impl Laptop {
             }),
         };
         let keys = Arc::new(InMemory::default());
-        // Free a moment ago, which is as good as a test can know.
-        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = free.local_addr().unwrap().port();
+        let (port, claim) = own_port();
         Self {
             access: PhoneAccess::new(host.clone(), keys.clone(), options),
             host,
@@ -99,6 +98,7 @@ impl Laptop {
             wall,
             steady,
             say: Some(say),
+            _claim: claim,
             _files: files,
         }
     }
@@ -409,6 +409,25 @@ async fn raw(port: u16, bytes: &[u8]) -> String {
     let read = tokio::time::timeout(Duration::from_secs(30), read).await;
     let _ = read.expect("the connection stayed open");
     String::from_utf8_lossy(&reply).into()
+}
+/// A port that no other test uses while the claim is held, also in another run
+/// of these tests. The gateway has to open the port itself, so the claim is
+/// the UDP port of the same number, which nothing else needs. The system picks
+/// ports for others from higher numbers, 32768 and up at the lowest.
+fn own_port() -> (u16, std::net::UdpSocket) {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let first = std::process::id() as usize * 101;
+    loop {
+        let port = 20_000 + (first + NEXT.fetch_add(1, Ordering::SeqCst)) % 12_000;
+        let port = port as u16;
+        let Ok(claim) = std::net::UdpSocket::bind(("127.0.0.1", port)) else {
+            continue;
+        };
+        // Some other program may have it.
+        if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return (port, claim);
+        }
+    }
 }
 async fn refused(address: &str, port: u16) -> bool {
     // A firewall may drop the attempt, which leaves it without an answer.
