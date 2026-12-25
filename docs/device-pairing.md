@@ -322,7 +322,7 @@ The write then takes the existing path, with its check of the file's version jus
 
 ### Store: `src-tauri/src/store.rs`
 
-The schema moves to the next free number: 3 today, but other work is in progress. The change only adds tables, and an older app refuses the newer file, as now.
+The schema moves to 3. The change only adds tables, and an older app refuses the newer file, as now. The records and their rules are in `devices.rs`.
 
 ```sql
 CREATE TABLE devices(id TEXT PRIMARY KEY, data TEXT NOT NULL); -- laptop: paired phones
@@ -331,8 +331,8 @@ CREATE TABLE laptops(id TEXT PRIMARY KEY, data TEXT NOT NULL); -- phone: paired 
 
 - A `devices` row has the name, public keys, capabilities, Tailscale login, and the paired, last-seen and revoked times. Last-seen is written at most once a minute.
 - A `laptops` row has the name, address, host ID and public key, this phone's device ID, key labels and any unanswered operation.
-- `meta` gains `gateway`: on or off, the port and the address.
-- `Store` gains the change counter.
+- `meta` gains `gateway`: on or off, the port, the address, and the public half of the laptop's key. Once that is stored, a missing private key is an error to show and not a first run.
+- `Store` gains the change counter. It moves after every commit except a last-seen time.
 
 ### Contract: `contract.rs` and `src/host/contract.ts`
 
@@ -344,6 +344,7 @@ There are two optional fields, so the contract version stays 1: `Task.remote { d
 | ------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `src-tauri/src/remote.rs` (new)                   | Wire types, the projection from host types, signed text, verification, error codes. Built on every platform                                                            |
 | `src-tauri/src/keys.rs` (new)                     | The `KeyStore` trait and its implementations                                                                                                                           |
+| `src-tauri/src/devices.rs` (new)                  | Records of paired phones and laptops, and the rules for changing them                                                                                                  |
 | `src-tauri/src/gateway.rs` (new)                  | Listener, checks, limits, pairing, endpoints, streams. Desktop and tests                                                                                               |
 | `src-tauri/src/companion.rs` (new)                | The phone's client: address rules, hello, signing, reconnecting, unanswered operations. Mobile and tests                                                               |
 | `src-tauri/src/host.rs`                           | `submit_remote` and `approve_remote`, and a shared inner submit. No change to the worker loop                                                                          |
