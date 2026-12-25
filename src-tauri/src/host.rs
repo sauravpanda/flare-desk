@@ -1650,7 +1650,7 @@ fn proposal(
     path: &str,
     content: &str,
 ) -> Result<Approval, String> {
-    let path = folder.normalize(path).into_owned();
+    let path = folder.note_target(path)?;
     let expected = folder.version(&path)?;
     let arguments = serde_json::json!({"path": path, "content": content});
     Ok(Approval {
