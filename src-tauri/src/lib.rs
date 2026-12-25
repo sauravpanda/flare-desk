@@ -9,6 +9,10 @@ mod models;
 // joins the model loop. Not called by the host yet.
 #[allow(dead_code)]
 mod phone_tools;
+// What a paired phone and its laptop exchange. The gateway and the phone client
+// that use it come later.
+#[allow(dead_code)]
+mod remote;
 mod runtime;
 mod store;
 mod tools;
