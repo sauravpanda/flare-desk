@@ -150,7 +150,7 @@ Finish the first setup with a model or server, and ask something to check that i
 
 **⚠ Changes something:** adds the phone to the test app's list, and a key to the phone's Secure Enclave.
 
-The first two attempts are refused on purpose. For each, choose **Pair a phone** on the laptop. A code works once, for five minutes. It is a secret, so don't photograph it.
+The first two attempts are refused on purpose. After each, press **Back** on the phone to get the form again. For each, choose **Pair a phone** on the laptop. A code works once, for five minutes. It is a secret, so don't photograph it.
 
 On the phone, choose **On my laptop**.
 
@@ -180,7 +180,7 @@ Keep a task running on the laptop, and open on the phone.
 
 1. **Lock the phone** for five minutes, then unlock it. **Expect** the same task, and the text catches up.
 2. **Wi-Fi to cellular and back.** **⚠ Changes something:** turn Wi-Fi off, wait, and turn it on again. **Expect** a short "Connection lost" at most, then the text goes on by itself. **Write down** how long it took.
-3. **Tailscale off on the phone.** **⚠ Changes something:** turn it off, look, turn it on, and press **Try again**. **Expect** "Can’t reach studio. Check that it is awake, Flare Desk is open, and Tailscale is on for both.", then "Connected to studio".
+3. **Tailscale off on the phone.** **⚠ Changes something:** turn it off and look, then go back to **Tasks on studio** and look again. Turn it on and press **Try again**. **Expect** "Connection lost" in the running task, "Can’t reach studio. Check that it is awake, Flare Desk is open, and Tailscale is on for both." in the list, then "Connected to studio".
 4. **Laptop asleep.** Close the lid or choose **Sleep** for five minutes, then wake it. **Expect** the phone to connect again without pairing. **Write down** how long it took and whether you had to press **Try again**.
 
 After each, check on the laptop that the task went on or finished there. Losing the phone must not stop it.
@@ -191,7 +191,7 @@ After each, check on the laptop that the task went on or finished there. Losing 
 
 ### F1. Forget the laptop while it can't be told
 
-1. Turn Tailscale off on the phone and choose **Forget this laptop…**.
+1. Turn Tailscale off on the phone and choose **Forget this laptop…**, then **Forget studio**. It can take several seconds, because the phone tries to reach the laptop first.
    **Expect** "studio was forgotten here but still lists this phone. Remove it there too, in Settings → Phones."
 2. Turn Tailscale on. On the laptop, remove the phone. It was the last one, so phone access turns off: turn it on again.
 3. Pair again, as in C3.
@@ -202,7 +202,7 @@ After each, check on the laptop that the task went on or finished there. Losing 
 2. On the laptop, choose **Remove**. Phone access turns off with the last phone, so **turn it on again**. Otherwise the phone only learns that it can't reach the laptop.
 3. Turn Tailscale on and press **Try again** on the phone.
 
-**Expect** "This phone was removed from studio.", no tasks on the screen, and a form to pair again.
+**Expect** "This phone was removed from studio.", no tasks on the screen, and a form to pair again. The text may appear before you press **Try again**. **Forget this laptop…** is gone too, which is intended.
 
 ### F3. Reset the laptop
 
@@ -210,7 +210,7 @@ After each, check on the laptop that the task went on or finished there. Losing 
 2. On the laptop: **Settings → Phones → Reset phone access → Reset…**. **Press Return**. **Expect** that nothing is removed.
 3. Do it again and choose **Remove all and reset**, then turn phone access on again.
 
-**Expect** the phone to say "This is not the laptop you paired with. Nothing was sent." Forget the laptop there. It can't be told, so the message from F1 is right here too.
+**Expect** the phone to say "This is not the laptop you paired with. Nothing was sent." Forget the laptop there. The phone shows the message from F1, but there is nothing left to remove on the laptop.
 
 ## G. Delete the app
 
