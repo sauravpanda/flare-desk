@@ -337,13 +337,13 @@ function Reset({ busy, run }: Controls) {
           </p>
           <button
             type="button"
-            autoFocus
             disabled={busy !== null}
             onClick={() => void reset()}
           >
             Remove all and reset
           </button>
-          <button type="button" onClick={() => setAsking(false)}>
+          {/* So that pressing Return twice removes nothing. */}
+          <button type="button" autoFocus onClick={() => setAsking(false)}>
             Keep phones
           </button>
         </div>

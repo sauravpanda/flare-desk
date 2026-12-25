@@ -417,8 +417,11 @@ test("a reset asks first, removes every phone and turns access off", async ({
   });
   await laptop.open();
   await section(page).getByText("Reset phone access").click();
-  await button(page, "Reset…").click();
-  await button(page, "Keep phones").click();
+  // Pressing Return twice removes nothing.
+  await button(page, "Reset…").press("Enter");
+  await expect(button(page, "Keep phones")).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(button(page, "Remove all and reset")).toHaveCount(0);
   const resets = () =>
     laptop.calls.filter((call) => call.command === "phones_reset").length;
   expect(resets()).toBe(0);

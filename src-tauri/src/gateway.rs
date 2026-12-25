@@ -96,7 +96,6 @@ const PAGE: usize = 50;
 const SERVE_PORT: u16 = 7443;
 /// Ports to try when the usual one is taken.
 const PORTS_TO_TRY: u16 = 20;
-/// The name of the laptop's key in key storage.
 /// The name of the laptop's first key. A reset gives the next one another.
 const HOST_KEY: &str = "main";
 const LOGIN: HeaderName = HeaderName::from_static("tailscale-user-login");

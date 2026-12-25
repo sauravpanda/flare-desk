@@ -157,6 +157,23 @@ export type Connection =
   | "pair-again"
   | "removed"
   | "forgotten";
+export type UnansweredRequest = {
+  id: string;
+  /** The task it would stop. */
+  task: string | null;
+  /** The message it carries, and the conversation that it continues. */
+  text: string | null;
+  conversation: string | null;
+  /** Deleted: it arrived, and its conversation was deleted there since. */
+  delivery: "sending" | "checking" | "not-sent" | "deleted";
+};
+/** What became of a request that was sent. */
+export type Sent = {
+  /** The task to show; null when it is too long for the phone. */
+  task: string | null;
+  /** The message wasn't sent, because the conversation had changed. */
+  changed: boolean;
+};
 /** The laptop as this phone last saw it. Only in memory. */
 export type LaptopView = {
   laptop: string;
@@ -171,11 +188,7 @@ export type LaptopView = {
   notShown: "deleted" | "too-long" | "refused" | null;
   updatedAt: number | null;
   /** A request that got no answer. Only the user can send it again. */
-  unanswered: {
-    id: string;
-    task: string | null;
-    delivery: "checking" | "not-sent";
-  } | null;
+  unanswered: UnansweredRequest | null;
   canStop: boolean;
 };
 export type PairingStage =
@@ -284,8 +297,11 @@ class Laptop {
   refresh = () => invoke<void>("companion_refresh");
   older = () => invoke<void>("companion_older");
   stop = (task: string) => invoke<void>("companion_stop", { task });
+  /** `after`: the conversation, and the last message the user saw there. */
+  send = (text: string, after: [string, string] | null) =>
+    invoke<Sent>("companion_send", { text, after });
   sendAgain = (operation: string) =>
-    invoke<void>("companion_send_again", { operation });
+    invoke<Sent>("companion_send_again", { operation });
   dismiss = (operation: string) =>
     invoke<void>("companion_dismiss", { operation });
   forget = () => invoke<void>("companion_forget");

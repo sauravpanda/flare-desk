@@ -11,6 +11,7 @@ import {
 import {
   AlertTriangle,
   ArrowLeft,
+  ArrowUp,
   Camera,
   ChevronRight,
   FilePen,
@@ -78,6 +79,9 @@ function explain(error: unknown, laptop = "the laptop") {
     "not-found": `The task isn’t on ${laptop} any more.`,
     deleted: `The task isn’t on ${laptop} any more.`,
     "too-many-requests": `${laptop} is busy with other requests. Try again in a moment.`,
+    busy: `${laptop} is working on another task, or this conversation waits for an answer there. Send it when that is done.`,
+    "conversation-changed": `This conversation has changed on ${laptop}. Read it, then send again.`,
+    "too-large": "This is too long to send.",
     unsettled: "Settle the request before this one first.",
   };
   return (
@@ -97,7 +101,7 @@ function connectionText({ connection, name, task }: LaptopView) {
       return `Connected to ${name}`;
     case "unreachable":
       return task && isActive(task.state)
-        ? `Connection lost. The task keeps running on ${name}.`
+        ? `Connection lost. Losing it doesn’t stop the task on ${name}.`
         : explain("unreachable", name);
     case "not-the-laptop":
       return "This is not the laptop you paired with. Nothing was sent.";
@@ -411,28 +415,60 @@ function ConnectionLine({ laptop }: { laptop: LaptopView }) {
   );
 }
 
-/** A request to stop a task that got no answer. */
-function Unanswered({ laptop }: { laptop: LaptopView }) {
+/** A request that got no answer: to stop a task, or a message. */
+function Unanswered({
+  laptop,
+  onOpen,
+}: {
+  laptop: LaptopView;
+  onOpen: OpenTask;
+}) {
   const { name, unanswered, tasks } = laptop;
   const { busy, error, run } = useAction(name);
-  if (!unanswered) return null;
+  // While it is on its way, the message box says so.
+  if (!unanswered || unanswered.delivery === "sending") return null;
+  const { id, text, delivery } = unanswered;
+  const message = text !== null;
   const title = tasks.find((t) => t.id === unanswered.task)?.title;
-  const what = title ? `the request to stop “${title}”` : "your request";
+  const what = message
+    ? "your message"
+    : title
+      ? `the request to stop “${title}”`
+      : "your request";
+  const dismiss = () => void run(() => pairedLaptop!.dismiss(id));
   return (
     <div className="companion-note">
       <p role="status">
-        {unanswered.delivery === "checking"
-          ? `Checking whether ${name} got ${what}…`
-          : `${name} didn’t get ${what}. Send it again?`}
+        {
+          {
+            checking: `Checking whether ${name} got ${what}…`,
+            "not-sent": `${name} didn’t get ${what}. Send it again?`,
+            deleted: `${name} got ${what}, but its conversation was deleted there since.`,
+          }[delivery]
+        }
       </p>
-      {unanswered.delivery === "not-sent" && (
+      {message && <blockquote>{text}</blockquote>}
+      {message && delivery !== "not-sent" && (
+        <button
+          type="button"
+          className="secondary"
+          disabled={busy}
+          onClick={dismiss}
+        >
+          {delivery === "deleted" ? "OK" : "Stop checking"}
+        </button>
+      )}
+      {delivery === "not-sent" && (
         <div className="companion-actions">
           <button
             type="button"
             className="primary"
             disabled={busy}
             onClick={() =>
-              void run(() => pairedLaptop!.sendAgain(unanswered.id))
+              void run(async () => {
+                const sent = await pairedLaptop!.sendAgain(id);
+                if (message && sent.task) onOpen(sent.task, sent.changed);
+              })
             }
           >
             Send again
@@ -441,7 +477,7 @@ function Unanswered({ laptop }: { laptop: LaptopView }) {
             type="button"
             className="secondary"
             disabled={busy}
-            onClick={() => void run(() => pairedLaptop!.dismiss(unanswered.id))}
+            onClick={dismiss}
           >
             Don’t send
           </button>
@@ -561,6 +597,109 @@ function TaskList({
       )}
       <Alert text={error} />
     </section>
+  );
+}
+
+// ---------------------------------------------------------------- Messages
+
+/** The laptop takes this many bytes. */
+const MAX_TEXT = 32 * 1024;
+const encoder = new TextEncoder();
+/** What was typed and not sent, by laptop and conversation, until the app ends. */
+const drafts = new Map<string, string>();
+/** Opens a task, with a word when its conversation wasn't as the user saw it. */
+type OpenTask = (task: string, changed?: boolean) => void;
+
+/** Sends a message to the laptop: a new conversation, or the next in one. */
+function Composer({
+  laptop,
+  task,
+  onOpen,
+}: {
+  laptop: LaptopView;
+  /** The conversation it continues, as shown. */
+  task?: RemoteTask;
+  onOpen: OpenTask;
+}) {
+  const { name, connection, unanswered } = laptop;
+  const place = `${laptop.laptop}/${task?.conversationId ?? ""}`;
+  const [draft, setText] = useState(() => drafts.get(place) ?? "");
+  function setDraft(text: string) {
+    drafts.set(place, text);
+    setText(text);
+  }
+  // Someone who went elsewhere meanwhile stays there.
+  const here = useRef(false);
+  useEffect(() => {
+    here.current = true;
+    return () => {
+      here.current = false;
+    };
+  }, []);
+  const { busy, error, run } = useAction(name);
+  const last = task?.messages.at(-1);
+  const tooLong = encoder.encode(draft).length > MAX_TEXT;
+  const ready =
+    connection === "connected" && !unanswered && !busy && (!task || !!last);
+  // Contents that the model got before, and doesn't get for a phone's message.
+  const files = task?.messages.some((m) => m.role === "tool" || m.page);
+  const label = task ? `Reply on ${name}` : `Ask ${name}`;
+  function submit(e: FormEvent) {
+    e.preventDefault();
+    const text = draft.trim();
+    if (!ready || !text || tooLong) return;
+    void run(async () => {
+      try {
+        const sent = await pairedLaptop!.send(
+          text,
+          task && last ? [task.conversationId, last.id] : null,
+        );
+        if (!sent.changed) setDraft("");
+        if (sent.task && here.current) onOpen(sent.task, sent.changed);
+      } catch (problem) {
+        if (problem !== "unanswered") throw problem;
+        // It is kept, and shown as unanswered instead.
+        setDraft("");
+      }
+    });
+  }
+  return (
+    <form className="companion-composer" onSubmit={submit}>
+      <label className="visually-hidden" htmlFor="companion-message">
+        {label}
+      </label>
+      <textarea
+        id="companion-message"
+        rows={2}
+        placeholder={`${label}…`}
+        value={draft}
+        readOnly={busy}
+        onChange={(e) => setDraft(e.target.value)}
+        onKeyDown={(e) => {
+          if (
+            e.key === "Enter" &&
+            (e.metaKey || e.ctrlKey) &&
+            !e.nativeEvent.isComposing
+          )
+            submit(e);
+        }}
+      />
+      <button
+        type="submit"
+        className="primary"
+        aria-label={busy ? "Sending…" : `Send to ${name}`}
+        disabled={!ready || !draft.trim() || tooLong}
+      >
+        <ArrowUp size={18} aria-hidden="true" />
+      </button>
+      {files && (
+        <small>
+          Files and pages read earlier stay on {name}, so this answer won’t use
+          them.
+        </small>
+      )}
+      <Alert text={tooLong ? explain("too-large", name) : error} />
+    </form>
   );
 }
 
@@ -783,11 +922,16 @@ function notShownText({ notShown, name }: LaptopView) {
 function TaskScreen({
   id,
   laptop,
+  changed,
   onBack,
+  onOpen,
 }: {
   id: string;
   laptop: LaptopView;
+  /** A message wasn't sent, because the user hadn't seen what is here now. */
+  changed: boolean;
   onBack: () => void;
+  onOpen: OpenTask;
 }) {
   const { name } = laptop;
   const scroller = useRef<HTMLDivElement>(null);
@@ -831,8 +975,10 @@ function TaskScreen({
         {laptop.connection !== "connected" && (
           <ConnectionLine laptop={laptop} />
         )}
-        <Unanswered laptop={laptop} />
-        <Alert text={error} />
+        <Unanswered laptop={laptop} onOpen={onOpen} />
+        <Alert
+          text={error || (changed ? explain("conversation-changed", name) : "")}
+        />
         {stoppable && !asked && (
           <button
             type="button"
@@ -851,6 +997,9 @@ function TaskScreen({
             {busy ? "Stopping…" : `Stop on ${name}`}
           </button>
         )}
+        {task && !isActive(task.state) && !task.needsReview && (
+          <Composer laptop={laptop} task={task} onOpen={onOpen} />
+        )}
       </div>
     </>
   );
@@ -865,6 +1014,11 @@ export default function Companion() {
   const laptop = status?.laptop ?? null;
   const pairing = status?.pairing ?? null;
   const [open, setOpen] = useState<string | null>(null);
+  const [changed, setChanged] = useState(false);
+  const openTask: OpenTask = (task, changed = false) => {
+    setOpen(task);
+    setChanged(changed);
+  };
   const [returnTo, setReturnTo] = useState<string | null>(null);
   const usable = !!laptop && !pairing && !needsPairing(laptop);
   const id = laptop?.laptop;
@@ -878,10 +1032,11 @@ export default function Companion() {
       void pairedLaptop!.show(null).catch(() => {});
     };
   }, [task, id]);
-  // An open task has its own stream. The list has none, so it is asked for.
+  // An open task has its own stream. The list has none, so it is asked for, and
+  // with it what became of an unanswered request.
   const listing =
     usable &&
-    !task &&
+    (!task || laptop.unanswered?.delivery === "checking") &&
     ["connecting", "connected", "unreachable"].includes(laptop.connection);
   useEffect(() => {
     if (!listing) return;
@@ -905,6 +1060,8 @@ export default function Companion() {
         key={task}
         id={task}
         laptop={laptop}
+        changed={changed}
+        onOpen={openTask}
         onBack={() => {
           setReturnTo(task);
           setOpen(null);
@@ -924,7 +1081,7 @@ export default function Companion() {
               <Laptop size={20} aria-hidden="true" /> {laptop.name}
             </h1>
             <ConnectionLine laptop={laptop} />
-            <Unanswered laptop={laptop} />
+            <Unanswered laptop={laptop} onOpen={openTask} />
             {needsPairing(laptop) ? (
               <>
                 <h2>Pair again</h2>
@@ -935,11 +1092,14 @@ export default function Companion() {
               </>
             ) : (
               laptop.connection !== "forgotten" && (
-                <TaskList
-                  laptop={laptop}
-                  returnTo={returnTo}
-                  onOpen={setOpen}
-                />
+                <>
+                  <Composer laptop={laptop} onOpen={openTask} />
+                  <TaskList
+                    laptop={laptop}
+                    returnTo={returnTo}
+                    onOpen={openTask}
+                  />
+                </>
               )
             )}
             {laptop.connection !== "removed" && <Forget name={laptop.name} />}
