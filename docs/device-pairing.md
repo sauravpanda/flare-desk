@@ -79,7 +79,7 @@ No secret goes into SQLite, settings, exports, diagnostics or logs. Public keys,
 
 **Why P-256.** It is the only curve the Secure Enclave supports ([Apple](https://developer.apple.com/documentation/security/protecting-keys-with-the-secure-enclave)). `ring`, already in `Cargo.lock` through `rustls`, verifies its signatures and can hold the laptop's key, so no new cryptography library is needed.
 
-**Phone.** `security-framework` 3.7 builds for iOS and exposes Secure Enclave key generation. Items marked `ThisDeviceOnly` do not migrate to a new phone, so a restored backup can't impersonate the old one; it has to pair again. Apple's pages don't say whether keychain items outlive an app deletion, so the first launch with an empty database deletes any leftover companion keys. Apple also doesn't document Secure Enclave support in the Simulator, so Simulator builds use a software key and say so in the interface.
+**Phone.** `security-framework` 3.7 builds for iOS and exposes Secure Enclave key generation. Its `GenerateKeyOptions` leaves out the private key's attributes on iOS, so the key would be neither stored nor tied to an unlocked phone. `keys.rs` therefore builds that request itself. There is no fallback on a real iPhone: if the Secure Enclave can't make a key, pairing fails and says so. Items marked `ThisDeviceOnly` do not migrate to a new phone, so a restored backup can't impersonate the old one; it has to pair again. Apple's pages don't say whether keychain items outlive an app deletion, so the first launch with an empty database deletes any leftover companion keys. Apple also doesn't document Secure Enclave support in the Simulator, so Simulator builds use a software key and say so in the interface.
 
 **Laptop.** macOS has two keychains. The newer data protection keychain needs entitlements authorized by a provisioning profile ([TN3137](https://developer.apple.com/documentation/technotes/tn3137-on-mac-keychains)). Desk has no signed release yet, so it uses the login keychain now and moves when signing exists. The key is read once per run, so greetings to strangers don't each become a keychain request. The keychain item is named after the app's identifier, which keeps a test copy of the app apart from the installed one. If the host key is missing or unreadable, the gateway stays off and says why. It never silently makes a new identity, because that would look like an impostor to every phone.
 
@@ -241,7 +241,7 @@ There is no endpoint for settings, models, files, folders to share, deletion, ex
 `src-tauri/src/remote.rs` defines separate types. A `Snapshot`, `Task` or `Settings` is never serialized to the phone, so a field added to them later can't leak by default.
 
 - **Task:** ID, conversation ID, state, sequence, error, cancellation, `needsReview`, model name, folder label, and the name of the phone that asked for it. No name means the laptop.
-- **Messages:** user and assistant text in full. A tool result has its name, whether it failed and its `sources`, but **not its content**, so files the model read stay on the laptop. An answer that read nothing carries the name of the file the user asked about (`unreadFile`), and one whose model wasn't given earlier contents says so (`withheld`). What the app itself did or wrote is a `host-note`, not a reply: its note to the model, "Save as note", and a file it read because the user named it, with the file's path in the folder but not its content. A page attachment has its title and address only.
+- **Messages:** user and assistant text in full. A tool result has its name, whether it failed and its `sources`, but **not its content**, so files the model read stay on the laptop. An answer that read nothing carries the name of the file the user asked about (`unreadFile`), and one whose model wasn't given earlier contents says so (`withheld`). What the app itself did or wrote is a `host-note`, not a reply: its note to the model, "Save as note", and a file it read because the user named it, with the file's path in the folder but not its content. A page attachment has its title and address only. A message doesn't say yet which device it was written on, so the phone calls every user message "You", also one from another phone. Only the task has that, as `requestedBy`.
 - **Approval:** everything the laptop's card shows, including the full note, plus whether this phone may decide it and, if not, why.
 - **Left out:** absolute paths, grant roots, the endpoint, model paths and the system prompt.
 
@@ -294,6 +294,8 @@ Deleting a conversation on the laptop also records the deletion for every messag
 A new conversation's ID is made from the operation's key. So if the user deletes the conversation before the phone learns that its message arrived, sending it again meets the record of that deletion and gets `410 deleted`, not a second task.
 
 The phone saves an unanswered operation before sending it. If the app dies, on reopening it asks `GET /v1/operations/{id}` and shows either the task or "Not sent. Send again?" It never resends on its own, so an old request can't start by surprise.
+
+Only the answer to that question settles a message: the task, `404` once the request can't arrive any more, or `410`, after which the phone doesn't offer to send it again. A refusal of the message itself settles it only the first time it is sent. After a lost answer, a refusal says nothing about the earlier copy, and a refused question leaves everything open.
 
 A cancel is kept the same way, and the phone asks for the task to learn what became of it. One request can be unanswered at a time; another waits until it is settled. Only a clear refusal, or the task's own state, settles one. If the task is too long for the phone, its entry in the list is enough. A lost or unreadable answer, a server error and `replayed` do not: the last means that a copy of the request may have been carried out. While a request that got no answer could still arrive, for 75 seconds by the laptop's clock, the phone says that it is checking. Only then does it ask once more and say "Not sent". The one exception to resending is step 4 of pairing, which the laptop answers the same way each time.
 
@@ -451,7 +453,7 @@ The phone always names where work runs: **On this phone** or **On Studio**. Lapt
 | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------- |
 | Connecting                  | "Connecting to Studio…"                                                                                                                                |                                                               |
 | Unreachable                 | "Can't reach Studio. Check that it is awake, Flare Desk is open, and Tailscale is on for both." Loaded text stays, marked with its time. **Try again** | The phone's last-seen time                                    |
-| Lost during a task          | "Connection lost. The task keeps running on Studio." Stop is disabled, since it couldn't be delivered                                                  | The task continues                                            |
+| Lost during a task          | "Connection lost. Losing it doesn't stop the task on Studio." Stop is disabled, since it couldn't be delivered                                         | The task continues                                            |
 | Send not confirmed          | "Checking whether Studio got this…", then the task, or "Not sent. Send again?"                                                                         |                                                               |
 | Laptop busy                 | "Studio is working on another task", with a link to it                                                                                                 |                                                               |
 | Conversation changed        | The new messages, with the draft kept                                                                                                                  |                                                               |
@@ -495,7 +497,7 @@ Without anyone to answer the desktop's dialog, a stand-in laptop with a pretend 
 - Laptop sleep and wake, phone suspension for several minutes, and revoking while the phone is offline.
 - A second tailnet device without a key, and the tailnet policy.
 
-The setup guide holds this as a checklist, with the versions used and the date.
+[Testing the phone companion on a real iPhone](real-device-test.md) goes through these in one sitting and says which have to wait.
 
 ## Alternatives considered
 
@@ -610,17 +612,24 @@ Each is one PR. Tasks 1 to 7 are the thin slice: pair, list tasks, watch one, ca
 - [x] A phone's task gets no tool results, calls, page text or custom system prompt, on either runtime. The next task from the laptop gets all of them.
 - [x] Retrying a phone's message on the laptop, or retrying that retry, keeps these limits and gets no folder, also after an export and import.
 - [x] The phone shows `withheld` under an answer.
-- [ ] An app killed while sending never resends by itself.
+- [x] An app killed while sending never resends by itself.
+- [x] A refusal after a lost answer never counts as "not sent". Only the laptop's answer to `GET /v1/operations/{id}` settles that.
+- [x] A changed conversation comes back whole, and the phone shows it before the user sends again.
+- [x] The phone says when a message can't use files and pages that were read earlier.
 
 **9. Hardware keys and rotation.** Files: `keys.rs`, `gateway.rs`, `companion.rs`, `src/PairedPhones.tsx`, `src/Companion.tsx`.
 
-- [ ] Checked on a real iPhone: Secure Enclave key, refused while locked, gone after a restore to another phone.
+- [ ] Checked on a real iPhone:
+  - A key is made, is still there after the app was closed, and signs a request that the laptop accepts.
+  - While the phone is locked, its use is refused, not reported as missing.
+  - `list` names the key, and deleting it works.
+  - After a restore to another phone it is gone. What happens to it when the app is deleted is written down here.
 - [ ] A lost reply during rotation leaves the phone working. The laptop's side is done; the phone's follows in `companion.rs`.
 - [x] A request checked with the old key does nothing once the key is replaced: the key that verified it is passed to `still`, which compares it under the store lock.
 - [ ] The laptop signs its `revoked` answer over the request's nonce, and the phone deletes nothing without that signature. The laptop's side is done.
 - [ ] A key left by an app that was killed in the middle of pairing is found and deleted. `delete_unused_keys` in `devices.rs` does it; the phone has to call it at start.
 - [x] "Reset phone access" gives the laptop a new key and removes every phone, also when the old key is missing.
-- [ ] Release builds for devices can't use the software key.
+- [x] Release builds for devices can't use the software key: naming it there doesn't compile.
 
 **10. Approve from the phone.** Files: `host.rs`, `keys.rs`, `gateway.rs`, `companion.rs`, `contract.rs`, `export.rs`, `src/Companion.tsx`, `project.yml`, `Info.plist`.
 

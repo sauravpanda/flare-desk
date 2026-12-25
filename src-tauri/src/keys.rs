@@ -210,9 +210,10 @@ pub fn platform(identifier: &str, data: &std::path::Path) -> std::sync::Arc<dyn 
     return std::sync::Arc::new(keychain::Keychain::login(identifier));
     #[cfg(all(target_os = "ios", target_abi = "sim"))]
     return std::sync::Arc::new(Software::new(data));
-    // A phone gets Secure Enclave keys with task 9 of the design; Windows and
-    // Linux get their own stores later.
-    #[cfg(not(any(target_os = "macos", all(target_os = "ios", target_abi = "sim"))))]
+    #[cfg(all(target_os = "ios", not(target_abi = "sim")))]
+    return std::sync::Arc::new(enclave::Enclave::new(identifier));
+    // Android, Windows and Linux get their own stores later.
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
     return std::sync::Arc::new(NoStore);
 }
 /// Refuses everything, where no safe place for a key exists yet.
@@ -366,14 +367,174 @@ mod keychain {
         }
     }
     fn error(error: Error) -> KeyError {
-        match error.code() {
-            -25300 => KeyError::Missing, // errSecItemNotFound
-            -25299 => KeyError::Exists,  // errSecDuplicateItem
-            // errSecUserCanceled, errSecAuthFailed, errSecInteractionNotAllowed,
-            // errSecInteractionRequired, errSecNoAccessForItem
-            -128 | -25293 | -25308 | -25315 | -25243 => KeyError::Refused,
-            code => KeyError::Unavailable(code),
+        apple_error(error.code())
+    }
+}
+/// What a status code of Apple's Security framework means here.
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+fn apple_error(code: i32) -> KeyError {
+    match code {
+        -25300 => KeyError::Missing, // errSecItemNotFound
+        -25299 => KeyError::Exists,  // errSecDuplicateItem
+        // errSecUserCanceled, errSecAuthFailed, errSecInteractionNotAllowed,
+        // errSecInteractionRequired, errSecNoAccessForItem
+        -128 | -25293 | -25308 | -25315 | -25243 => KeyError::Refused,
+        code => KeyError::Unavailable(code),
+    }
+}
+
+/// An iPhone's Secure Enclave. The chip makes the key and signs with it, and
+/// nothing can read it out. The system allows its use only while the phone is
+/// unlocked, and doesn't move it to another phone. Approval keys also need the
+/// user to be present for each use, which comes with approving.
+#[cfg(all(target_os = "ios", not(target_abi = "sim")))]
+mod enclave {
+    use super::*;
+    use core_foundation::{
+        base::{CFType, TCFType},
+        boolean::CFBoolean,
+        dictionary::CFDictionary,
+        number::CFNumber,
+        string::{CFString, CFStringRef},
+    };
+    use security_framework::{
+        access_control::{ProtectionMode, SecAccessControl},
+        base::Error,
+        item::{ItemClass, ItemSearchOptions, KeyClass, Limit, Reference, SearchResult},
+        key::{Algorithm, SecKey},
+    };
+    use security_framework_sys::{access_control::kSecAccessControlPrivateKeyUsage, item::*};
+    use std::sync::Mutex;
+
+    #[derive(Debug)]
+    pub struct Enclave {
+        service: String,
+        /// The system would let two keys have one name, so looking for a key
+        /// and making it are one step.
+        making: Mutex<()>,
+    }
+    impl Enclave {
+        pub fn new(identifier: &str) -> Self {
+            Self {
+                service: format!("{identifier}.phone-access."),
+                making: Mutex::default(),
+            }
         }
+        fn label(&self, id: &KeyId) -> String {
+            format!("{}{}", self.service, id.label())
+        }
+        fn search(&self) -> ItemSearchOptions {
+            let mut search = ItemSearchOptions::new();
+            search
+                .class(ItemClass::key())
+                .key_class(KeyClass::private());
+            search
+        }
+        fn load(&self, id: &KeyId) -> Result<SecKey, KeyError> {
+            without_presence(id)?;
+            let mut search = self.search();
+            search.label(&self.label(id)).load_refs(true).limit(1);
+            let found = search.search().map_err(error)?.pop();
+            match found {
+                Some(SearchResult::Ref(Reference::Key(key))) => Ok(key),
+                Some(_) => Err(KeyError::Damaged),
+                None => Err(KeyError::Missing),
+            }
+        }
+    }
+    impl KeyStore for Enclave {
+        fn protection(&self) -> Protection {
+            Protection::Hardware
+        }
+        fn create(&self, id: &KeyId) -> Result<PublicKey, KeyError> {
+            without_presence(id)?;
+            let _making = self.making.lock().unwrap();
+            match self.load(id) {
+                Err(KeyError::Missing) => {}
+                Ok(_) => return Err(KeyError::Exists),
+                Err(other) => return Err(other),
+            }
+            let access = SecAccessControl::create_with_protection(
+                Some(ProtectionMode::AccessibleWhenUnlockedThisDeviceOnly),
+                kSecAccessControlPrivateKeyUsage,
+            );
+            let options = options(&self.label(id), &access.map_err(error)?);
+            // The crate's own `GenerateKeyOptions` leaves out the attributes of
+            // the private key on iOS: the key would be neither stored nor
+            // protected.
+            #[allow(deprecated)]
+            let key = SecKey::generate(options);
+            public(&key.map_err(|e| apple_error(e.code() as i32))?)
+        }
+        fn public_key(&self, id: &KeyId) -> Result<PublicKey, KeyError> {
+            public(&self.load(id)?)
+        }
+        fn sign(&self, id: &KeyId, text: &[u8], consent: Consent) -> Result<Vec<u8>, KeyError> {
+            check_consent(id, consent)?;
+            self.load(id)?
+                .create_signature(Algorithm::ECDSASignatureMessageX962SHA256, text)
+                .map_err(|e| apple_error(e.code() as i32))
+        }
+        fn delete(&self, id: &KeyId) -> Result<(), KeyError> {
+            without_presence(id)?;
+            let mut search = self.search();
+            match search.label(&self.label(id)).delete().map_err(error) {
+                Err(KeyError::Missing) => Ok(()),
+                other => other,
+            }
+        }
+        fn list(&self, role: KeyRole) -> Result<Vec<KeyId>, KeyError> {
+            let mut search = self.search();
+            search.load_attributes(true).limit(Limit::All);
+            let found = match search.search().map_err(error) {
+                Err(KeyError::Missing) => return Ok(Vec::new()),
+                other => other?,
+            };
+            let labels = found
+                .iter()
+                .filter_map(|item| item.simplify_dict()?.remove("labl"));
+            Ok(labels
+                .filter_map(|label| KeyId::labelled(label.strip_prefix(&self.service)?, role))
+                .collect())
+        }
+    }
+    /// A key that the Secure Enclave makes and the system stores.
+    fn options(label: &str, access: &SecAccessControl) -> CFDictionary {
+        // SAFETY: these are constants of the framework.
+        let name = |name: CFStringRef| unsafe { CFString::wrap_under_get_rule(name) };
+        unsafe {
+            let private = CFDictionary::<CFString, CFType>::from_CFType_pairs(&[
+                (
+                    name(kSecAttrIsPermanent),
+                    CFBoolean::true_value().as_CFType(),
+                ),
+                (name(kSecAttrAccessControl), access.as_CFType()),
+                (name(kSecAttrLabel), CFString::new(label).as_CFType()),
+            ]);
+            CFDictionary::<CFString, CFType>::from_CFType_pairs(&[
+                (
+                    name(kSecAttrKeyType),
+                    name(kSecAttrKeyTypeECSECPrimeRandom).as_CFType(),
+                ),
+                (name(kSecAttrKeySizeInBits), CFNumber::from(256).as_CFType()),
+                (
+                    name(kSecAttrTokenID),
+                    name(kSecAttrTokenIDSecureEnclave).as_CFType(),
+                ),
+                (name(kSecPrivateKeyAttrs), private.as_CFType()),
+            ])
+            .into_untyped()
+        }
+    }
+    fn public(key: &SecKey) -> Result<PublicKey, KeyError> {
+        let point = key
+            .public_key()
+            .and_then(|key| key.external_representation());
+        let point = point.ok_or(KeyError::Damaged)?;
+        point.bytes().try_into().map_err(|_| KeyError::Damaged)
+    }
+    fn error(error: Error) -> KeyError {
+        apple_error(error.code())
     }
 }
 

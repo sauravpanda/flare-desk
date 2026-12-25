@@ -957,6 +957,7 @@ name = "flare-desk"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "core-foundation",
  "flarellm-core",
  "flarellm-native",
  "fs2",
@@ -971,6 +972,7 @@ dependencies = [
  "ring",
  "rusqlite",
  "security-framework",
+ "security-framework-sys",
  "serde",
  "serde_json",
  "sha2 0.10.9",
