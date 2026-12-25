@@ -117,6 +117,15 @@ fn state(status: Status) -> String {
         .unwrap_or_default()
 }
 
+/// Where an action with an unknown outcome stands: open, or what the user said.
+fn review(task: &Task) -> Option<&'static str> {
+    match task.review.map(|r| r.outcome) {
+        Some(ReviewOutcome::Saved) => Some("saved"),
+        Some(ReviewOutcome::NotSaved) => Some("not-saved"),
+        None => task.needs_review.then_some("open"),
+    }
+}
+
 pub fn report(snapshot: Result<&Snapshot, &str>, installed: Option<&models::ModelsView>) -> Value {
     let mut report = json!({
         "format": "flare-desk-diagnostics",
@@ -150,6 +159,7 @@ pub fn report(snapshot: Result<&Snapshot, &str>, installed: Option<&models::Mode
             "foldersShared": s.grants.iter().filter(|g| g.revoked_at.is_none()).count(),
             "tasks": s.tasks.len(),
             "tasksByState": count(s.tasks.iter().map(|t| state(t.state))),
+            "uncertainActions": count(s.tasks.iter().filter_map(review)),
             "errorsByCategory": count(s.tasks.iter().filter_map(|t| t.error.as_deref()).map(error_category)),
         });
         let recent = s.tasks.iter().rev().take(RECENT_TASKS);
@@ -160,6 +170,7 @@ pub fn report(snapshot: Result<&Snapshot, &str>, installed: Option<&models::Mode
                     "error": t.error.as_deref().map(error_category),
                     "cancellation": cancellation(&t.cancellation),
                     "needsReview": t.needs_review,
+                    "review": review(t),
                     "runtime": t.settings.runtime,
                     "model": model(&t.settings),
                     "attempt": t.attempt,

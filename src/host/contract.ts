@@ -46,6 +46,15 @@ export type Task = {
   toolCallsUsed?: number;
   /** A host-prepared action the user asked for ("Save as note"); no model step runs. */
   direct?: boolean;
+  /** What the user said about an action whose outcome was unknown. */
+  review?: { outcome: ReviewOutcome; decidedAt: number } | null;
+};
+/** The user's answer for a write whose result was never recorded. */
+export type ReviewOutcome = "saved" | "not-saved";
+/** What the host finds when it looks at that write's file; it changes nothing. */
+export type ActionCheck = {
+  status: "matches" | "unchanged" | "different" | "missing" | "unavailable";
+  message: string;
 };
 /** The user's request to save a finished answer as a note in the shared folder. */
 export type SaveNote = {
@@ -156,6 +165,10 @@ export interface DeskHost {
   /** Decides a pending action; approving resumes the task. */
   approve(approvalId: string): Promise<void>;
   deny(approvalId: string): Promise<void>;
+  /** Looks at the file of an action whose outcome is unknown. */
+  checkAction(taskId: string): Promise<ActionCheck>;
+  /** Records whether that action was saved; never repeats it. */
+  settleAction(taskId: string, outcome: ReviewOutcome): Promise<void>;
   /** "Save as note": the host drafts the note from an answer, then proposes the write. */
   noteDraft(
     conversationId: string,

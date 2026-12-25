@@ -2012,3 +2012,306 @@ async fn a_folder_shared_again_still_takes_the_notes_of_earlier_answers() {
     assert_eq!(settled(&host, &saving.id).await.state, Status::Completed);
     assert!(shared.file("hello.md").exists() && !namesake.file("hello.md").exists());
 }
+
+// ---- Settling an action whose outcome is unknown ----------------------------
+
+/// A host that was killed between approving `note.md` and recording the
+/// result, reopened. `written` is what the write left behind, if anything.
+struct Killed {
+    host: Arc<Host>,
+    runtime: Arc<ScriptedRuntime>,
+    shared: Shared,
+    db: Database,
+    grant: Grant,
+    request: Submit,
+    task: Task,
+}
+const APPROVED: &str = "approved text";
+async fn killed(existing: Option<&str>, after: Vec<Vec<GenerationEvent>>) -> Killed {
+    let shared = Shared::new();
+    let db = Database::new();
+    if let Some(text) = existing {
+        std::fs::write(shared.file("note.md"), text).unwrap();
+    }
+    let host = Host::new(
+        db.open(),
+        ScriptedRuntime::new(vec![vec![
+            call("c0", "read_file", json!({"path": "notes.md"})),
+            call(
+                "c1",
+                "write_note",
+                json!({"path": "note.md", "content": APPROVED}),
+            ),
+        ]]),
+    )
+    .unwrap();
+    let grant = host.grant_folder(&shared.root()).unwrap();
+    let request = with_tools(&grant);
+    let task = host.submit(request.clone()).unwrap();
+    settled(&host, &task.id).await;
+    kill_during_write(&host, &task.id);
+    drop(host);
+    let runtime = ScriptedRuntime::new(after);
+    let host = Host::new(db.reopen().await, runtime.clone()).unwrap();
+    let task = host.store.lock().unwrap().task(&task.id).unwrap();
+    assert!(task.needs_review);
+    Killed {
+        host,
+        runtime,
+        shared,
+        db,
+        grant,
+        request,
+        task,
+    }
+}
+/// The records a process leaves when it dies during an approved write.
+fn kill_during_write(host: &Host, task_id: &str) {
+    let mut store = host.store.lock().unwrap();
+    let mut approval = store.approvals_for(task_id).unwrap().pop().unwrap();
+    approval.state = "approved".into();
+    approval.decided_at = Some(now());
+    let mut task = store.task(task_id).unwrap();
+    task.state = Status::Running;
+    task.step_id = id();
+    let step = Some(("external-action", "pending"));
+    store
+        .save_with_approval(&mut task, None, "action-started", step, &approval)
+        .unwrap();
+}
+fn events_of(host: &Host, task_id: &str) -> Vec<String> {
+    let store = host.store.lock().unwrap();
+    let mut stmt = store
+        .db
+        .prepare(
+            "SELECT json_extract(data,'$.kind') FROM events WHERE task_id=?1 ORDER BY sequence",
+        )
+        .unwrap();
+    let kinds = stmt.query_map([task_id], |r| r.get(0)).unwrap();
+    kinds.map(Result::unwrap).collect()
+}
+/// The same conversation with another message from the user.
+fn follow_up(k: &Killed) -> Submit {
+    let mut conversation = k
+        .host
+        .store
+        .lock()
+        .unwrap()
+        .conversation(&k.request.conversation.id)
+        .unwrap();
+    conversation
+        .messages
+        .push(Message::new("user", "What now?".into()));
+    Submit {
+        idempotency_key: id(),
+        conversation,
+        ..k.request.clone()
+    }
+}
+
+#[tokio::test]
+async fn the_check_says_what_is_in_the_folder_and_changes_nothing() {
+    let look = |k: &Killed| {
+        let (host, id) = (k.host.clone(), k.task.id.clone());
+        async move { host.check_action(&id).await.unwrap() }
+    };
+    let k = killed(Some("earlier"), vec![]).await;
+    let note = k.shared.file("note.md");
+    let found = look(&k).await;
+    assert_eq!(found.status, CheckStatus::Unchanged, "{}", found.message);
+    std::fs::write(&note, APPROVED).unwrap();
+    let found = look(&k).await;
+    assert_eq!(found.status, CheckStatus::Matches);
+    assert_eq!(
+        found.message,
+        "note.md is in shared and matches the text you approved."
+    );
+    std::fs::write(&note, "edited").unwrap();
+    assert_eq!(look(&k).await.status, CheckStatus::Different);
+    std::fs::remove_file(&note).unwrap();
+    let found = look(&k).await;
+    assert_eq!(found.status, CheckStatus::Missing);
+    assert_eq!(found.message, "There is no file named note.md in shared.");
+    // A link is not followed, even to a file with the approved text.
+    #[cfg(unix)]
+    {
+        let outside = k.shared.0.join("outside/secret.md");
+        std::fs::write(&outside, APPROVED).unwrap();
+        std::os::unix::fs::symlink(&outside, &note).unwrap();
+        let found = look(&k).await;
+        assert_eq!(found.status, CheckStatus::Unavailable);
+        assert!(found.message.contains("outside the shared folder"));
+        std::fs::remove_file(&note).unwrap();
+    }
+    // Not shared any more: the host does not look, even at a matching file.
+    std::fs::write(&note, APPROVED).unwrap();
+    k.host.revoke_grant(&k.grant.id).unwrap();
+    let found = look(&k).await;
+    assert_eq!(found.status, CheckStatus::Unavailable);
+    assert!(found.message.contains("no longer shared"));
+    // Shared again, it can.
+    k.host.grant_folder(&k.shared.root()).unwrap();
+    assert_eq!(look(&k).await.status, CheckStatus::Matches);
+    // Looking decided nothing.
+    let task = k.host.store.lock().unwrap().task(&k.task.id).unwrap();
+    assert!(task.needs_review && task.review.is_none());
+    assert_eq!(task.sequence, k.task.sequence);
+}
+
+#[tokio::test]
+async fn text_that_was_already_there_is_not_presented_as_proof() {
+    let k = killed(Some(APPROVED), vec![]).await;
+    let found = k.host.check_action(&k.task.id).await.unwrap();
+    assert_eq!(found.status, CheckStatus::Matches);
+    assert!(found.message.contains("already did"), "{}", found.message);
+}
+
+#[tokio::test]
+async fn a_note_the_user_says_was_saved_is_settled_for_good() {
+    let k = killed(None, vec![vec![text("Next.")]]).await;
+    std::fs::write(k.shared.file("note.md"), APPROVED).unwrap();
+    // Until the user answers, the conversation is held.
+    let held = k.host.submit(follow_up(&k)).unwrap_err();
+    assert!(held.contains("whether the last action was saved"), "{held}");
+    k.host
+        .settle_action(&k.task.id, ReviewOutcome::Saved)
+        .unwrap();
+    let check = |host: &Host| {
+        let s = host.snapshot().unwrap();
+        let task = s.tasks[0].clone();
+        assert_eq!(task.state, Status::Completed);
+        assert!(!task.needs_review);
+        assert_eq!(task.error, None);
+        assert_eq!(task.review.unwrap().outcome, ReviewOutcome::Saved);
+        assert_eq!(s.approvals[0].state, "applied");
+        assert_eq!(events_of(host, &task.id).last().unwrap(), "review-saved");
+    };
+    check(&k.host);
+    // Answered once: it can't be changed, checked again or approved.
+    assert!(k
+        .host
+        .settle_action(&k.task.id, ReviewOutcome::NotSaved)
+        .is_err());
+    assert!(k.host.check_action(&k.task.id).await.is_err());
+    let approval = k.host.snapshot().unwrap().approvals[0].id.clone();
+    assert!(k.host.approve(&approval).is_err());
+    // There is nothing to retry, and the next reply is told what happened.
+    let retry = Submit {
+        idempotency_key: id(),
+        retry_of: Some(k.task.id.clone()),
+        ..k.request.clone()
+    };
+    assert!(k.host.submit(retry).is_err());
+    let next = k.host.submit(follow_up(&k)).unwrap();
+    assert_eq!(settled(&k.host, &next.id).await.state, Status::Completed);
+    let seen = k.runtime.seen.lock().unwrap()[0].0.clone();
+    let told = seen.iter().rfind(|m| m.role == "tool").unwrap();
+    assert_eq!(told.tool_call_id.as_deref(), Some("c1"));
+    assert!(!told.is_error);
+    assert!(told.content.contains("The user says note.md was saved."));
+    // A restart finds nothing uncertain.
+    let Killed {
+        host,
+        runtime,
+        db,
+        shared: _shared,
+        ..
+    } = k;
+    drop((host, runtime));
+    check(&Host::new(db.reopen().await, ScriptedRuntime::new(vec![])).unwrap());
+}
+
+#[tokio::test]
+async fn a_note_the_user_says_was_not_saved_is_only_written_after_a_new_approval() {
+    let again = vec![
+        call("c0", "read_file", json!({"path": "notes.md"})),
+        call(
+            "c1",
+            "write_note",
+            json!({"path": "note.md", "content": APPROVED}),
+        ),
+    ];
+    let k = killed(None, vec![again, vec![text("Saved.")]]).await;
+    k.host
+        .settle_action(&k.task.id, ReviewOutcome::NotSaved)
+        .unwrap();
+    let task = settled(&k.host, &k.task.id).await;
+    assert_eq!(task.state, Status::Interrupted);
+    assert_eq!(task.review.unwrap().outcome, ReviewOutcome::NotSaved);
+    assert_eq!(k.host.snapshot().unwrap().approvals[0].state, "failed");
+    let told = tool_messages(&k.host, &task.conversation_id).pop().unwrap();
+    assert!(told.is_error && told.content.contains("was not saved"));
+    // Settling started nothing.
+    assert!(k.runtime.seen.lock().unwrap().is_empty());
+    assert!(!k.shared.file("note.md").exists());
+    let retry = k
+        .host
+        .submit(Submit {
+            idempotency_key: id(),
+            retry_of: Some(task.id.clone()),
+            ..k.request.clone()
+        })
+        .unwrap();
+    let waiting = settled(&k.host, &retry.id).await;
+    assert_eq!(waiting.state, Status::WaitingForApproval);
+    assert!(!k.shared.file("note.md").exists());
+    let approvals = k.host.snapshot().unwrap().approvals;
+    assert_eq!(approvals.len(), 2);
+    k.host.approve(&approvals[1].id).unwrap();
+    settled(&k.host, &retry.id).await;
+    let written = std::fs::read_to_string(k.shared.file("note.md")).unwrap();
+    assert_eq!(written, APPROVED);
+}
+
+/// A task that ended normally, or waits for an ordinary decision, has nothing
+/// to settle.
+#[tokio::test]
+async fn only_an_uncertain_action_can_be_settled() {
+    let shared = Shared::new();
+    let db = Database::new();
+    let runtime = ScriptedRuntime::new(vec![vec![
+        call("c0", "read_file", json!({"path": "notes.md"})),
+        call("c1", "write_note", json!({"path": "a.md", "content": "a"})),
+    ]]);
+    let host = Host::new(db.open(), runtime).unwrap();
+    let grant = host.grant_folder(&shared.root()).unwrap();
+    let task = host.submit(with_tools(&grant)).unwrap();
+    settled(&host, &task.id).await;
+    assert!(host.settle_action(&task.id, ReviewOutcome::Saved).is_err());
+    assert!(host.check_action(&task.id).await.is_err());
+    assert_eq!(host.snapshot().unwrap().approvals[0].state, "pending");
+}
+
+/// "Save as note": the user's own action, which the model never hears about.
+#[tokio::test]
+async fn an_uncertain_save_as_note_can_be_settled_and_the_answer_saved_again() {
+    let shared = Shared::new();
+    let db = Database::new();
+    let runtime = ScriptedRuntime::new(vec![vec![text("The answer.")]]);
+    let host = Host::new(db.open(), runtime).unwrap();
+    let grant = host.grant_folder(&shared.root()).unwrap();
+    let request = with_tools(&grant);
+    let answered = host.submit(request.clone()).unwrap();
+    let answered = settled(&host, &answered.id).await;
+    let save = || SaveNote {
+        idempotency_key: id(),
+        conversation_id: request.conversation.id.clone(),
+        message_id: answered.assistant_id.clone(),
+        grant_id: grant.id.clone(),
+        path: "answer.md".into(),
+        content: "The answer.".into(),
+    };
+    let saving = host.save_note(save()).unwrap();
+    kill_during_write(&host, &saving.id);
+    drop(host);
+    let host = Host::new(db.reopen().await, ScriptedRuntime::new(vec![])).unwrap();
+    assert!(host
+        .save_note(save())
+        .unwrap_err()
+        .contains("whether the last action was saved"));
+    host.settle_action(&saving.id, ReviewOutcome::NotSaved)
+        .unwrap();
+    let second = host.save_note(save()).unwrap();
+    assert_eq!(second.state, Status::WaitingForApproval);
+    assert!(!shared.file("answer.md").exists());
+}

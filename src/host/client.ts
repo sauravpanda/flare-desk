@@ -2,11 +2,13 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { BrowserHost } from "./browser";
 import { FlareHttpRuntime } from "./runtime";
 import {
+  type ActionCheck,
   type Capabilities,
   isActive,
   type DeskHost,
   type Grant,
   type NoteDraft,
+  type ReviewOutcome,
   type SaveNote,
   type Snapshot,
   type Submit,
@@ -56,6 +58,12 @@ class NativeHost implements DeskHost {
   }
   deny(approvalId: string) {
     return invoke<void>("desk_deny", { approvalId });
+  }
+  checkAction(taskId: string) {
+    return invoke<ActionCheck>("desk_check_action", { taskId });
+  }
+  settleAction(taskId: string, outcome: ReviewOutcome) {
+    return invoke<void>("desk_settle_action", { taskId, outcome });
   }
   noteDraft(conversationId: string, messageId: string, grantId: string) {
     return invoke<NoteDraft>("desk_note_draft", {
@@ -181,6 +189,12 @@ class Client {
   }
   deny(id: string) {
     return this.perform(() => this.host.deny(id));
+  }
+  checkAction(taskId: string) {
+    return this.host.checkAction(taskId);
+  }
+  settleAction(taskId: string, outcome: ReviewOutcome) {
+    return this.perform(() => this.host.settleAction(taskId, outcome));
   }
   noteDraft(conversationId: string, messageId: string, grantId: string) {
     return this.host.noteDraft(conversationId, messageId, grantId);

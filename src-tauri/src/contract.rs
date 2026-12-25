@@ -246,6 +246,46 @@ pub struct Task {
     /// ends when the action is applied, with no model step before or after.
     #[serde(default)]
     pub direct: bool,
+    /// The user's answer for an action whose outcome was unknown after a
+    /// restart (`needs_review`). Absent until they give one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<Review>,
+}
+/// What the user said about an action the host could not account for. The host
+/// never fills this in from its own look at the file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Review {
+    pub outcome: ReviewOutcome,
+    pub decided_at: u64,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ReviewOutcome {
+    Saved,
+    NotSaved,
+}
+/// What the host finds when it looks at the file of an uncertain write, to
+/// help the user decide. It changes nothing.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActionCheck {
+    pub status: CheckStatus,
+    /// The finding in plain words, for the user.
+    pub message: String,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CheckStatus {
+    /// The file holds exactly the approved text.
+    Matches,
+    /// The file is still the version the note was going to replace.
+    Unchanged,
+    /// The file holds neither the approved text nor the earlier version.
+    Different,
+    Missing,
+    /// The host could not look, or was not allowed to.
+    Unavailable,
 }
 /// The user's request to save a finished answer as a note in the shared
 /// folder. The host prepares the note; the model is not involved.

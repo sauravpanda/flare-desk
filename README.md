@@ -16,7 +16,7 @@ _The interface in the browser preview. The reply is scripted demo text, not mode
 - **Chat** with streamed display, stop, retry and custom instructions. Conversations are saved locally; search matches their titles.
 - **Two ways to run a model:** inside the app, or through a Flare server on the same computer.
 - **In-app model downloads:** three Qwen3 choices, with pause, resume and checksum verification.
-- **Durable tasks:** in the native app, work survives a webview reload. After a crash or quit it is marked interrupted, and nothing reruns without an explicit retry.
+- **Durable tasks:** in the native app, work survives a webview reload. After a crash or quit it is marked interrupted, and nothing reruns without an explicit retry. If it stopped while saving a note, Flare Desk shows what it finds in the folder and asks you whether the note was saved.
 - **Folder tools (desktop):** share one folder, and the model can list, search and read text files in it. It can also propose a note, which is written only after you approve it. With the in-app models, looking up a fact works in recorded runs, but the model proposing a note by itself is unreliable. To keep an answer, choose **Save as note** under it: the app prepares the note from the answer, and you edit and approve it before anything is written. See [Limits](#limits).
 - **Page context (Chrome):** attach a page or a selection, review the text, then send it.
 - **Appearance:** light, dark, or follow the system.

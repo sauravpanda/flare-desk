@@ -22,6 +22,8 @@ enum Flow {
     Done,
 }
 const TOOLS_DISABLED: &str = "Unknown or unauthorized tool rejected; tools are disabled for this task. Share a folder to enable them.";
+const NEEDS_REVIEW: &str =
+    "Say whether the last action was saved before continuing this conversation.";
 /// Told to the model when it proposes a note before reading anything.
 pub const NOTE_NEEDS_READ: &str = "No note was proposed: nothing has been read in this conversation. Read or search the files first, then write the note from what you read. If the user gave you the note's content themselves, propose it again as it is.";
 /// The host's one nudge when a reply describes a call but makes none.
@@ -113,7 +115,7 @@ impl Host {
             .iter()
             .any(|t| t.conversation_id == input.conversation.id && t.needs_review)
         {
-            return Err("Review the uncertain action before continuing this conversation.".into());
+            return Err(NEEDS_REVIEW.into());
         }
         if snapshot.tasks.iter().any(|t| {
             t.conversation_id == input.conversation.id && t.state == Status::WaitingForApproval
@@ -177,6 +179,7 @@ impl Host {
             nudged: false,
             note_refused: false,
             direct: false,
+            review: None,
         };
         conversation.messages.push(assistant);
         store.save(&mut task, Some(&conversation), "submitted")?;
@@ -324,9 +327,15 @@ impl Host {
         if cancel.is_some() || snapshot.tasks.iter().any(|t| t.state.active()) {
             return Err("A task is already running on this device.".into());
         }
+        if snapshot
+            .tasks
+            .iter()
+            .any(|t| t.conversation_id == input.conversation_id && t.needs_review)
+        {
+            return Err(NEEDS_REVIEW.into());
+        }
         if snapshot.tasks.iter().any(|t| {
-            t.conversation_id == input.conversation_id
-                && (t.needs_review || t.state == Status::WaitingForApproval)
+            t.conversation_id == input.conversation_id && t.state == Status::WaitingForApproval
         }) {
             return Err(
                 "Approve or deny the pending action before continuing this conversation.".into(),
@@ -388,6 +397,7 @@ impl Host {
             nudged: false,
             note_refused: false,
             direct: true,
+            review: None,
         };
         // Validated before anything is stored: a bad path or a changed file
         // is an error to the user, not a task.
@@ -491,6 +501,100 @@ impl Host {
             None,
             &approval,
         )
+    }
+    /// Looks at the file of an action whose outcome is unknown and says what is
+    /// there. Reads only, and only inside a live grant, through the same path
+    /// and symlink checks as the write. The user decides what it means.
+    pub async fn check_action(&self, task_id: &str) -> Result<ActionCheck, String> {
+        let unavailable = |message: String| ActionCheck {
+            status: CheckStatus::Unavailable,
+            message,
+        };
+        let (approval, grant) = {
+            let store = self.store.lock().unwrap();
+            let (task, approval) = uncertain(&store, task_id)?;
+            let grant = task.grant_id.and_then(|id| store.grant(&id).ok());
+            // Shared again since: the same folder under a new grant.
+            let grant = match grant {
+                Some(old) if old.revoked_at.is_some() => {
+                    Some(active_grant_for(&store, &old.root)?.unwrap_or(old))
+                }
+                grant => grant,
+            };
+            (approval, grant)
+        };
+        let (Some(approval), Some(grant)) = (approval, grant) else {
+            return Ok(unavailable(
+                "Flare Desk has no record of the file, so it can't check. Look for it yourself before you choose.".into(),
+            ));
+        };
+        if grant.revoked_at.is_some() {
+            return Ok(unavailable(format!(
+                "\"{}\" is no longer shared, so Flare Desk did not look at the file. Share it again to check, or look in the folder yourself.",
+                grant.label
+            )));
+        }
+        let found = tokio::time::timeout(
+            std::time::Duration::from_millis(tools::TOOL_TIMEOUT_MS),
+            tokio::task::spawn_blocking(move || look(&approval, &grant)),
+        )
+        .await
+        .map_err(|_| "It took too long to open.".to_string())
+        .and_then(|joined| joined.map_err(|_| "The check stopped unexpectedly.".to_string()))
+        .and_then(|found| found);
+        Ok(found.unwrap_or_else(|reason| {
+            unavailable(format!(
+                "Flare Desk couldn't check the file: {reason} Look in the folder yourself before you choose."
+            ))
+        }))
+    }
+    /// Records the user's answer for an action whose outcome is unknown. The
+    /// answer, the approval and the result the model will see commit together.
+    /// Nothing is written to the folder and no worker starts: trying again is
+    /// a new action with its own approval.
+    pub fn settle_action(&self, task_id: &str, outcome: ReviewOutcome) -> Result<(), String> {
+        let _cancel = self.cancel.lock().unwrap();
+        let mut store = self.store.lock().unwrap();
+        let (mut task, approval) = uncertain(&store, task_id)?;
+        let saved = outcome == ReviewOutcome::Saved;
+        let decided_at = now();
+        task.review = Some(Review {
+            outcome,
+            decided_at,
+        });
+        task.needs_review = false;
+        task.error = None;
+        // Set directly, as recovery does: the state table has no such step for
+        // an ordinary pending approval. A saved note leaves nothing to retry;
+        // one that was not saved is an interrupted attempt.
+        task.state = if saved {
+            Status::Completed
+        } else {
+            Status::Interrupted
+        };
+        let result = if saved { "applied" } else { "failed" };
+        let kind = if saved {
+            "review-saved"
+        } else {
+            "review-not-saved"
+        };
+        let step = ("external-action", result);
+        let Some(mut approval) = approval else {
+            return store.save_step(&mut task, None, kind, step);
+        };
+        approval.state = result.into();
+        let mut c = store.conversation(&task.conversation_id)?;
+        let path = &approval.target;
+        c.messages.push(Message::tool_result(
+            &approval_call(&approval),
+            if saved {
+                format!("Flare Desk stopped before it recorded the result. The user says {path} was saved.")
+            } else {
+                format!("Flare Desk stopped before it recorded the result. The user says {path} was not saved.")
+            },
+            !saved,
+        ));
+        store.save_with_approval(&mut task, Some(&c), kind, Some(step), &approval)
     }
     fn persist(
         &self,
@@ -1164,6 +1268,54 @@ pub fn default_note_path(question: &str) -> String {
         .map(|(i, _)| i)
         .unwrap_or(stem.len());
     format!("{}.md", &stem[..cut])
+}
+/// A task whose action has an unknown outcome, and the approval it was
+/// carrying out (absent only in damaged or very old records).
+fn uncertain(store: &Store, task_id: &str) -> Result<(Task, Option<Approval>), String> {
+    let task = store.task(task_id)?;
+    if !task.needs_review {
+        return Err("This action does not need a review.".into());
+    }
+    let approval = store
+        .approvals_for(task_id)?
+        .into_iter()
+        .rev()
+        .find(|a| a.state == "approved");
+    Ok((task, approval))
+}
+/// Compares the file an approved note was going to with the approved text.
+fn look(approval: &Approval, grant: &Grant) -> Result<ActionCheck, String> {
+    let folder = Folder::open(grant)?;
+    let Action::WriteNote { path, content } = tools::parse(&approval_call(approval))? else {
+        return Err("The action was not a note.".into());
+    };
+    let found = folder.version(&path)?;
+    let before = approval.expected_version.as_deref();
+    let approved = tools::sha256(content.as_bytes());
+    let label = &grant.label;
+    let (status, message) = match found.as_deref() {
+        None => (
+            CheckStatus::Missing,
+            format!("There is no file named {path} in {label}."),
+        ),
+        Some(now) if now == approved && before == Some(now) => (
+            CheckStatus::Matches,
+            format!("{path} is in {label} and matches the text you approved, but it already did before you approved it."),
+        ),
+        Some(now) if now == approved => (
+            CheckStatus::Matches,
+            format!("{path} is in {label} and matches the text you approved."),
+        ),
+        Some(now) if before == Some(now) => (
+            CheckStatus::Unchanged,
+            format!("{path} is in {label}, but it still has its earlier text, not the text you approved."),
+        ),
+        Some(_) => (
+            CheckStatus::Different,
+            format!("{path} is in {label}, but its text is different from what you approved. It may have been edited since."),
+        ),
+    };
+    Ok(ActionCheck { status, message })
 }
 fn approval_call(approval: &Approval) -> ToolCall {
     ToolCall {

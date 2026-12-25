@@ -16,6 +16,8 @@ mod remote;
 mod runtime;
 mod store;
 mod tools;
+#[cfg(all(test, desktop))]
+mod window_tests;
 use contract::*;
 use host::Host;
 use models::{Downloads, ModelsView};
@@ -222,6 +224,24 @@ fn desk_approve(host: tauri::State<ManagedHost>, approval_id: String) -> Result<
 #[tauri::command]
 fn desk_deny(host: tauri::State<ManagedHost>, approval_id: String) -> Result<(), String> {
     host.get()?.deny(&approval_id)
+}
+/// Looks at the file of an action whose outcome is unknown; changes nothing.
+#[tauri::command]
+async fn desk_check_action(
+    host: tauri::State<'_, ManagedHost>,
+    task_id: String,
+) -> Result<ActionCheck, String> {
+    let host = host.get()?.clone();
+    host.check_action(&task_id).await
+}
+/// The user said whether an action with an unknown outcome was saved.
+#[tauri::command]
+fn desk_settle_action(
+    host: tauri::State<ManagedHost>,
+    task_id: String,
+    outcome: ReviewOutcome,
+) -> Result<(), String> {
+    host.get()?.settle_action(&task_id, outcome)
 }
 /// What "Save as note" would write for an answer, for the user to edit.
 #[tauri::command]
@@ -434,6 +454,8 @@ pub fn run() {
             desk_revoke_grant,
             desk_approve,
             desk_deny,
+            desk_check_action,
+            desk_settle_action,
             desk_note_draft,
             desk_save_note,
             desk_export,
@@ -456,18 +478,22 @@ pub fn run() {
         .expect("failed to run Flare Desk");
 }
 
+/// Whether the host is carrying out a task, which closing the window (and so
+/// ending the app) would cut off.
+#[cfg(desktop)]
+fn working(managed: &ManagedHost) -> bool {
+    managed
+        .get()
+        .ok()
+        .and_then(|h| h.snapshot().ok())
+        .is_some_and(|s| s.tasks.iter().any(|t| t.state.active()))
+}
 // Desktop windows can be minimized, so closing one during work keeps the native
 // host (and its worker) alive and the window reachable from the taskbar/dock.
 #[cfg(desktop)]
 fn on_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
     if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-        let managed = window.state::<ManagedHost>();
-        let active = managed
-            .get()
-            .ok()
-            .and_then(|h| h.snapshot().ok())
-            .is_some_and(|s| s.tasks.iter().any(|t| t.state.active()));
-        if active {
+        if working(&window.state::<ManagedHost>()) {
             api.prevent_close();
             let _ = window.minimize();
         }

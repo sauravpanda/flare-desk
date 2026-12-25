@@ -8,6 +8,7 @@ import {
   isActive,
   transition,
   validateTool,
+  type ActionCheck,
   type Budget,
   type DeskHost,
   type Grant,
@@ -145,6 +146,12 @@ export class BrowserHost implements DeskHost {
     throw new Error(desktopOnly);
   }
   async deny(_approvalId: string): Promise<void> {
+    throw new Error(desktopOnly);
+  }
+  async checkAction(): Promise<ActionCheck> {
+    throw new Error(desktopOnly);
+  }
+  async settleAction(): Promise<void> {
     throw new Error(desktopOnly);
   }
   async noteDraft(): Promise<NoteDraft> {

@@ -6,6 +6,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import {
+  AlertTriangle,
   ArrowUp,
   ArrowUpRight,
   Check,
@@ -37,8 +38,10 @@ import {
   isWaiting,
   type Capabilities,
   type NoteDraft,
+  type ReviewOutcome,
 } from "./host/contract";
 import { ApprovalCard } from "./ToolActivity";
+import { ReviewCard } from "./ReviewCard";
 import { SaveNoteDialog } from "./SaveNote";
 import { defaults } from "./types";
 import type { Conversation, Message, Settings, PageContext } from "./types";
@@ -181,7 +184,12 @@ export default function App() {
   const activeTask = host.snapshot?.tasks
     .filter((t) => t.conversationId === activeId)
     .at(-1);
-  const taskError = activeTask?.error ?? "";
+  // An approved write whose result was never recorded. The review card explains
+  // it, so the task's own error line would only repeat it.
+  const reviewTask = activeTask?.needsReview ? activeTask : undefined;
+  const taskError = reviewTask ? "" : (activeTask?.error ?? "");
+  // The review the user put off ("Decide later"), until the app reloads.
+  const [reviewLater, setReviewLater] = useState<string | null>(null);
   // Folder tools: a live grant picked here, or the one this conversation's
   // last task used. Revoked grants drop out of both.
   const grants = (host.snapshot?.grants ?? []).filter((g) => !g.revokedAt);
@@ -190,6 +198,11 @@ export default function App() {
     grants.find((g) => g.id === pickedGrant) ??
     grants.find((g) => g.id === activeTask?.grantId) ??
     null;
+  const needsReview = new Set(
+    host.snapshot?.tasks
+      .filter((t) => t.needsReview)
+      .map((t) => t.conversationId),
+  );
   const waiting = !!activeTask && isWaiting(activeTask);
   const pendingApproval = waiting
     ? (host.snapshot?.approvals ?? []).find(
@@ -251,6 +264,15 @@ export default function App() {
     setError("");
     try {
       await desk[action](pendingApproval.id);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  }
+  async function settle(outcome: ReviewOutcome) {
+    if (!reviewTask) return;
+    setError("");
+    try {
+      await desk.settleAction(reviewTask.id, outcome);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -493,7 +515,11 @@ export default function App() {
                     setError("");
                   }}
                 >
-                  <MessageSquare size={15} />
+                  {needsReview.has(c.id) ? (
+                    <AlertTriangle size={15} aria-label="Needs your review:" />
+                  ) : (
+                    <MessageSquare size={15} />
+                  )}
                   <span>{c.title}</span>
                 </button>
                 <button
@@ -670,6 +696,23 @@ export default function App() {
               onDeny={() => void decide("deny")}
             />
           )}
+          {reviewTask && reviewLater !== reviewTask.id && (
+            <ReviewCard
+              key={reviewTask.id}
+              task={reviewTask}
+              approval={host.snapshot?.approvals?.find(
+                (a) => a.taskId === reviewTask.id && a.state === "approved",
+              )}
+              folder={
+                host.snapshot?.grants?.find((g) => g.id === reviewTask.grantId)
+                  ?.label ?? "the shared folder"
+              }
+              sharedFolders={grants.map((g) => g.id).join()}
+              busy={busy}
+              onSettle={(outcome) => void settle(outcome)}
+              onLater={() => setReviewLater(reviewTask.id)}
+            />
+          )}
           {(error || taskError || storageError) && (
             <div role="alert" className="error-banner">
               <span>{error || taskError || storageError}</span>
@@ -711,6 +754,16 @@ export default function App() {
               {activeTask.needsReview && (
                 <span> · Action outcome unknown; review required.</span>
               )}
+              {reviewTask && reviewLater === reviewTask.id && (
+                <button onClick={() => setReviewLater(null)}>Review</button>
+              )}
+              {activeTask.review && (
+                <span>
+                  {" "}
+                  · You said the note was{" "}
+                  {activeTask.review.outcome === "saved" ? "" : "not "}saved.
+                </span>
+              )}
               {waiting && <span> · Waiting for your decision above.</span>}
               {!!activeTask.toolCallsUsed && (
                 <span>
@@ -721,7 +774,10 @@ export default function App() {
               )}
               {["interrupted", "cancelled"].includes(activeTask.state) &&
                 !taskError &&
-                !activeTask.needsReview && (
+                !activeTask.needsReview &&
+                // "Save as note" is repeated from the answer, not by asking
+                // the question again.
+                !activeTask.direct && (
                   <button disabled={busy} onClick={() => void send(true)}>
                     Retry
                   </button>
@@ -741,11 +797,13 @@ export default function App() {
               placeholder={
                 waiting
                   ? "Approve or deny the proposed note to continue…"
-                  : grant
-                    ? `Ask about the files in ${grant.label}…`
-                    : "Let’s start with a thought…"
+                  : reviewTask
+                    ? "Say whether the note was saved to continue…"
+                    : grant
+                      ? `Ask about the files in ${grant.label}…`
+                      : "Let’s start with a thought…"
               }
-              disabled={waiting}
+              disabled={waiting || !!reviewTask}
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
               onKeyDown={(e) => {
@@ -832,7 +890,7 @@ export default function App() {
                   type="submit"
                   className="send"
                   aria-label="Send message"
-                  disabled={busy || waiting || !draft.trim()}
+                  disabled={busy || waiting || !!reviewTask || !draft.trim()}
                 >
                   <ArrowUp size={19} />
                 </button>
