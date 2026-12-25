@@ -2315,3 +2315,122 @@ async fn an_uncertain_save_as_note_can_be_settled_and_the_answer_saved_again() {
     assert_eq!(second.state, Status::WaitingForApproval);
     assert!(!shared.file("answer.md").exists());
 }
+
+/// Approves the first proposal while its write is held back, and returns what
+/// releases it.
+fn approve_held(host: &Arc<Host>, limit: Duration) -> std::sync::mpsc::Sender<()> {
+    let (release, held) = std::sync::mpsc::channel();
+    *host.hold_write.lock().unwrap() = Some((limit, held));
+    let approvals = host.snapshot().unwrap().approvals;
+    let pending = approvals.iter().find(|a| a.state == "pending").unwrap();
+    host.approve(&pending.id).unwrap();
+    release
+}
+fn propose_note() -> Vec<GenerationEvent> {
+    vec![
+        call("c0", "read_file", json!({"path": "notes.md"})),
+        call(
+            "c1",
+            "write_note",
+            json!({"path": "note.md", "content": APPROVED}),
+        ),
+    ]
+}
+#[tokio::test]
+async fn a_write_that_runs_out_of_time_is_unknown_not_failed() {
+    let shared = Shared::new();
+    let db = Database::new();
+    let runtime = ScriptedRuntime::new(vec![propose_note(), propose_note()]);
+    let host = Host::new(db.open(), runtime).unwrap();
+    let grant = host.grant_folder(&shared.root()).unwrap();
+    // Another conversation has a note waiting for approval.
+    let mut other = with_tools(&grant);
+    other.conversation.id = id();
+    let other = host.submit(other).unwrap();
+    settled(&host, &other.id).await;
+    let waiting = host.snapshot().unwrap().approvals[0].id.clone();
+    let task = host.submit(with_tools(&grant)).unwrap();
+    settled(&host, &task.id).await;
+    let (release, held) = std::sync::mpsc::channel();
+    *host.hold_write.lock().unwrap() = Some((Duration::from_millis(20), held));
+    let mine = host.snapshot().unwrap().approvals[1].id.clone();
+    host.approve(&mine).unwrap();
+    let task = settled(&host, &task.id).await;
+    assert_eq!(task.state, Status::WaitingForApproval);
+    assert!(task.needs_review);
+    assert_eq!(host.snapshot().unwrap().approvals[1].state, "approved");
+    assert_eq!(tool_messages(&host, &task.conversation_id).len(), 1);
+    // The write is still going: no answer would be safe, nor another write.
+    let settle = || host.settle_action(&task.id, ReviewOutcome::NotSaved);
+    assert_eq!(settle().unwrap_err(), STILL_WRITING);
+    assert_eq!(host.approve(&waiting).unwrap_err(), STILL_WRITING);
+    let found = host.check_action(&task.id).await.unwrap();
+    assert_eq!(found.message, STILL_WRITING);
+    // It lands after all, and the user sees that before answering.
+    release.send(()).unwrap();
+    eventually("the late write ends", || {
+        host.writing.lock().unwrap().is_empty()
+    })
+    .await;
+    let found = host.check_action(&task.id).await.unwrap();
+    assert_eq!(found.status, CheckStatus::Matches);
+    host.settle_action(&task.id, ReviewOutcome::Saved).unwrap();
+    assert!(
+        !host
+            .store
+            .lock()
+            .unwrap()
+            .task(&task.id)
+            .unwrap()
+            .needs_review
+    );
+}
+
+#[tokio::test]
+async fn a_write_that_dies_is_unknown() {
+    let shared = Shared::new();
+    let db = Database::new();
+    let host = Host::new(db.open(), ScriptedRuntime::new(vec![propose_note()])).unwrap();
+    let grant = host.grant_folder(&shared.root()).unwrap();
+    let task = host.submit(with_tools(&grant)).unwrap();
+    settled(&host, &task.id).await;
+    drop(approve_held(&host, Duration::from_secs(60)));
+    let task = settled(&host, &task.id).await;
+    assert!(task.needs_review);
+    assert!(host.writing.lock().unwrap().is_empty());
+    host.settle_action(&task.id, ReviewOutcome::NotSaved)
+        .unwrap();
+}
+
+/// Stop pressed while the write is under way: the task is cancelled, but the
+/// record still says the note was written.
+#[tokio::test]
+async fn stopping_during_a_write_keeps_its_result() {
+    for direct in [false, true] {
+        let shared = Shared::new();
+        let db = Database::new();
+        let host = Host::new(db.open(), ScriptedRuntime::new(vec![propose_note()])).unwrap();
+        let grant = host.grant_folder(&shared.root()).unwrap();
+        let task = host.submit(with_tools(&grant)).unwrap();
+        let mut waiting = settled(&host, &task.id).await;
+        waiting.direct = direct;
+        host.store
+            .lock()
+            .unwrap()
+            .save(&mut waiting, None, "test")
+            .unwrap();
+        let release = approve_held(&host, Duration::from_secs(60));
+        eventually("the write starts", || {
+            !host.writing.lock().unwrap().is_empty()
+        })
+        .await;
+        host.cancel(&task.id).unwrap();
+        release.send(()).unwrap();
+        let task = settled(&host, &task.id).await;
+        assert_eq!(task.state, Status::Cancelled);
+        assert_eq!(host.snapshot().unwrap().approvals[0].state, "applied");
+        let result = tool_messages(&host, &task.conversation_id).pop().unwrap();
+        assert!(result.content.contains("Wrote note.md"));
+        assert!(shared.file("note.md").exists());
+    }
+}

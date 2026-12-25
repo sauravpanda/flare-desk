@@ -357,7 +357,7 @@ class FakeHost {
       name: "write_note",
       toolCallId: "write",
       isError: !saved,
-      content: `Flare Desk stopped before it recorded the result. The user says ${approval.target} was ${saved ? "" : "not "}saved.`,
+      content: `Flare Desk could not confirm this write. The user says ${approval.target} was ${saved ? "" : "not "}saved.`,
     });
   }
   private decide(approve: boolean, id: string) {
