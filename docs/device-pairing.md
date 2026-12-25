@@ -328,7 +328,7 @@ All of these must hold, and the laptop checks each one:
 - the request repeats the `binding` of the approval the phone displayed;
 - the **approval key** has signed the approval ID, the binding and the operation ID. iOS asks for Face ID or the passcode for that one signature, with text from the phone's host: "Create team-lead.md in Project on Studio".
 
-The write then takes the existing path, with its check of the file's version just before writing. A note marked `withoutReading` carries the same warning on the phone.
+The write then takes the existing path, with its check of the file's version just before writing. A note marked `withoutReading` or `unrequested` carries the same warning on the phone, and `readFiles` names the files the model had read.
 
 ### Always on the laptop
 

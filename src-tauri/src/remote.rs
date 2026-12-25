@@ -189,6 +189,12 @@ pub struct RemoteApproval {
     pub content: String,
     pub replaces_file: bool,
     pub without_reading: bool,
+    /// Files the model had read, newest first, and whether the user's message
+    /// did not ask for a note: the lines on the laptop's card.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub read_files: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unrequested: bool,
     /// Repeated by the phone when it decides, so it decides what it showed.
     pub binding: String,
     pub created_at: u64,
@@ -457,6 +463,12 @@ fn approval_view(approval: &Approval, task: &Task, context: ViewContext) -> Remo
         content: content.filter(|_| known).unwrap_or_default().into(),
         replaces_file,
         without_reading: approval.without_reading,
+        read_files: if known {
+            approval.read_files.clone()
+        } else {
+            Vec::new()
+        },
+        unrequested: approval.unrequested,
         binding: approval.binding.clone(),
         created_at: approval.created_at,
         laptop_only,

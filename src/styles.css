@@ -1924,6 +1924,13 @@ details code {
   color: var(--warning-text);
   font-size: 12px;
 }
+.approval-source {
+  margin: 0 0 8px;
+  padding: 0 14px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
 .message-actions {
   display: flex;
   gap: 8px;

@@ -108,6 +108,8 @@ fn planted() -> (Store, std::path::PathBuf) {
             created_at: 1,
             decided_at: None,
             without_reading: false,
+            read_files: Vec::new(),
+            unrequested: false,
         };
         store
             .save_with_approval(&mut task, Some(&c), &secret("event"), None, &approval)

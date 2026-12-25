@@ -81,6 +81,8 @@ fn approval(task: &Task, state: &str) -> Approval {
         created_at: 1,
         decided_at: None,
         without_reading: false,
+        read_files: Vec::new(),
+        unrequested: false,
     }
 }
 /// One conversation per state, each with a task; the open ones also have an

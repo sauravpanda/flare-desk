@@ -1,5 +1,6 @@
 use crate::{
     contract::*,
+    note_request::asks_for_note,
     remote::{conversation_of, operation_key, ErrorCode, RemoteSubmit},
     runtime::Runtime,
     store::{validate_conversation, Store, OUTCOME_UNKNOWN},
@@ -561,7 +562,7 @@ impl Host {
         };
         // Validated before anything is stored: a bad path or a changed file
         // is an error to the user, not a task.
-        let approval = proposal(&task, &call, &grant, &folder, &path, &content, false)?;
+        let approval = proposal(&task, &call, &grant, &folder, &path, &content)?;
         c.messages.push(request);
         store.save(&mut task, Some(&c), "submitted")?;
         transition(&mut task, Status::Running)?;
@@ -1057,16 +1058,15 @@ impl Host {
                     reject(self, task, c, NOTE_NEEDS_READ.into())?;
                     return Ok(Flow::Continue);
                 }
-                let approval = match proposal(
-                    task,
-                    call,
-                    &grant,
-                    &folder,
-                    &path,
-                    &content,
-                    without_reading,
-                ) {
-                    Ok(approval) => approval,
+                let approval = match proposal(task, call, &grant, &folder, &path, &content) {
+                    Ok(approval) => Approval {
+                        without_reading,
+                        read_files: files_read(c),
+                        unrequested: !question(c).is_some_and(|i| {
+                            asks_for_note(&c.messages[i].content, &approval.target)
+                        }),
+                        ..approval
+                    },
                     Err(message) => {
                         reject(self, task, c, message)?;
                         return Ok(Flow::Continue);
@@ -1317,6 +1317,20 @@ fn has_read(c: &Conversation) -> bool {
         .iter()
         .any(|m| m.role == "tool" && !m.is_error && !m.sources.is_empty())
 }
+/// The files whose text the model has seen in this conversation, newest first.
+/// Earlier turns count too: what a file said there is still in front of it.
+fn files_read(c: &Conversation) -> Vec<String> {
+    let mut files: Vec<String> = Vec::new();
+    let results = c.messages.iter().rev();
+    for message in results.filter(|m| m.role == "tool" && !m.is_error) {
+        for file in &message.sources {
+            if !files.contains(file) {
+                files.push(file.clone());
+            }
+        }
+    }
+    files
+}
 /// Where the user's latest typed message is; the host's notes are not theirs.
 fn question(c: &Conversation) -> Option<usize> {
     c.messages
@@ -1438,7 +1452,6 @@ fn proposal(
     folder: &Folder,
     path: &str,
     content: &str,
-    without_reading: bool,
 ) -> Result<Approval, String> {
     let path = folder.normalize(path).into_owned();
     let expected = folder.version(&path)?;
@@ -1456,7 +1469,9 @@ fn proposal(
         state: "pending".into(),
         created_at: now(),
         decided_at: None,
-        without_reading,
+        without_reading: false,
+        read_files: Vec::new(),
+        unrequested: false,
     })
 }
 /// A finished answer in the conversation: its text, the question it

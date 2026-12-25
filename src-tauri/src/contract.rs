@@ -388,6 +388,13 @@ pub struct Approval {
     /// result in the conversation; the card says so.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub without_reading: bool,
+    /// Files whose text the model had read or matched when it proposed this
+    /// note, newest first. From the recorded results, never from the model.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub read_files: Vec<String>,
+    /// The user's latest message does not ask for a note (note_request.rs).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unrequested: bool,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

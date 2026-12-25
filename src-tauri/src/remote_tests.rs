@@ -626,6 +626,8 @@ fn approval() -> Approval {
         created_at: 5,
         decided_at: None,
         without_reading: true,
+        read_files: vec!["team.md".into()],
+        unrequested: true,
     }
 }
 fn conversation() -> Conversation {
@@ -679,6 +681,7 @@ fn no_private_field_reaches_the_phone() {
     let mut other_kind = approval();
     other_kind.tool = "PRIVATE_tool".into();
     other_kind.target = "/PRIVATE/target".into();
+    other_kind.read_files = vec!["PRIVATE.md".into()];
     other_kind.arguments = json!({"content": "PRIVATE"});
     let mut other_task = approval();
     other_task.task_id = "task-2".into();
@@ -715,7 +718,7 @@ fn the_view_has_exactly_the_fields_it_should() {
     assert_eq!(keys(&wire), "approvals cancellation conversationId error folder id messages model needsReview requestedBy sequence state title");
     assert_eq!(
         keys(&wire["approvals"][0]),
-        "binding content createdAt id kind laptopOnly replacesFile state target withoutReading"
+        "binding content createdAt id kind laptopOnly readFiles replacesFile state target unrequested withoutReading"
     );
     let messages = &wire["messages"];
     assert_eq!(keys(&messages[0]), "id interrupted page role text");
@@ -752,6 +755,8 @@ fn the_view_keeps_what_the_user_needs() {
     assert_eq!(approval.content, "The whole note.");
     assert_eq!(approval.target, "lead.md");
     assert!(approval.without_reading && !approval.replaces_file);
+    assert!(approval.unrequested);
+    assert_eq!(approval.read_files, ["team.md"]);
     // It survives the trip unchanged.
     let wire = serde_json::to_string(&view).unwrap();
     assert_eq!(serde_json::from_str::<RemoteTask>(&wire).unwrap(), view);
