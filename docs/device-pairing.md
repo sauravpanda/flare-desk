@@ -1,0 +1,520 @@
+# Device pairing and the private gateway
+
+Status: design, not implemented. It covers the first deliverable of M2 in [roadmap #3](https://github.com/sauravpanda/flare-desk/issues/3): a paired phone that can safely submit, watch, approve and cancel tasks on its laptop. It answers [#9](https://github.com/sauravpanda/flare-desk/issues/9) and the paired-laptop part of [#10](https://github.com/sauravpanda/flare-desk/issues/10). Offline queues, history sync and automatic routing ([#11](https://github.com/sauravpanda/flare-desk/issues/11)) come later and are only kept possible here.
+
+## Summary
+
+- The laptop's Rust host runs a small HTTP gateway on `127.0.0.1`. It does not exist until the user turns on pairing. The user publishes it to their tailnet with Tailscale Serve, which supplies HTTPS.
+- Being on the tailnet grants nothing. Every request after pairing is signed by a key that only the paired phone holds, and the laptop stores only the public half.
+- Pairing is a QR code on the laptop, a scan on the phone, and a confirmation on the laptop with a six-digit code to compare.
+- The phone's Rust host makes the connections. Neither webview sees a key, and neither page's content security policy changes.
+- The laptop stays the owner of its tasks. The phone holds a view, sends requests, and never runs or reassigns laptop work.
+- A phone may approve one thing: creating a new note in a folder already shared on the laptop, after Face ID or the passcode, and only if the laptop allowed it.
+
+Words used below: the **laptop** is the desktop app that owns the tasks, and the **phone** is the iOS app. Android is out of scope here. "Host" keeps its meaning from [task foundations](task-foundations.md): the Rust side of either app.
+
+## What exists today
+
+These facts about the current code shape the design.
+
+- `desk_submit` takes a whole `Conversation` and a whole `Settings` from the caller, and `Store::save` replaces the stored conversation with it. That is fine for the app's own page. From a phone it would allow rewriting history, forging assistant or tool messages, and choosing the endpoint, model path and system prompt.
+- `desk_snapshot` returns everything: all conversations, attachment text, absolute folder paths, the endpoint and model paths. It is polled every 150 ms.
+- A host runs one task at a time and refuses a second. It has no queue.
+- `tasks.idempotency_key` is unique, and resubmitting a key returns the existing task.
+- An `Approval` already binds the device, tool, exact arguments and the target file's version in `binding`, and the executor checks it again before writing.
+- Events carry a state and kind with a per-task sequence, but no text and no order across tasks.
+- Closing the desktop window with no active task quits the app. While a task is active, closing minimizes it.
+- When the iOS app leaves the foreground, it interrupts tasks owned by the phone.
+
+## Threat model
+
+### Who can reach the gateway
+
+| Party                                                | Can they connect?                                                       | What stops them                                                                                                              |
+| ---------------------------------------------------- | ----------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| The public internet                                  | No, unless the user turns on Tailscale Funnel                           | Desk never runs Funnel. The Serve port is one Funnel can't use, and requests without a Tailscale identity are refused        |
+| The local network                                    | No                                                                      | The gateway binds to `127.0.0.1` only                                                                                        |
+| Any device on the tailnet                            | Yes. A new tailnet's default policy lets every device reach every other | Request signatures. A narrower tailnet policy is recommended as a second layer                                               |
+| Someone the laptop was shared with through Tailscale | Assume yes. Tailscale's docs don't exclude Serve ports                  | Request signatures and the recorded Tailscale login                                                                          |
+| Any program on the laptop                            | Yes, over loopback                                                      | Request signatures. A program running as the user can already read Desk's database, so the gateway adds no new barrier there |
+| A website open in the laptop's browser               | It can send requests to loopback                                        | `Host` must be the configured name, any `Origin` header is refused, there are no CORS headers, and requests need signatures  |
+
+### Threats and responses
+
+| Threat                                           | Response                                                                                                                                                                                                 | What remains                                                                                            |
+| ------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| **Lost phone, locked**                           | The device key is usable only while the phone is unlocked and can't leave it. The user revokes the phone on the laptop.                                                                                  | Nothing, short of defeating iOS.                                                                        |
+| **Lost phone, unlocked**                         | Approving needs Face ID or the passcode every time. Revoking takes effect on the next request and closes open streams.                                                                                   | Until it is revoked, the finder can read laptop conversations, submit prompts and cancel tasks.         |
+| **Malicious device on the tailnet**              | It has no paired key. Pairing endpoints exist only while the pairing screen is open and need the secret in the QR code. Failed requests change nothing.                                                  | It can waste bandwidth and connection slots. The tailnet policy is the fix.                             |
+| **Someone photographs the QR code**              | The code works once, for five minutes. The laptop must confirm, and the six-digit codes won't match the user's phone.                                                                                    | A user who confirms without comparing.                                                                  |
+| **Another machine answers at the laptop's name** | The QR code carries the laptop's public key. The phone checks a signed greeting before sending anything else, and shows "This is not the laptop you paired with".                                        | See "Trust in Tailscale" below.                                                                         |
+| **Replayed request**                             | Each signature covers the method, path, body, time and a single-use nonce. Side effects are also idempotent by operation ID.                                                                             | None known.                                                                                             |
+| **Compromised phone webview**                    | It can call only the narrow `companion_*` commands. It never gets a key, can't choose an address outside a pairing code, and can't approve: the phone's host writes the Face ID prompt and iOS draws it. | It can read what the phone can view, and submit or cancel. It can show false text around a true prompt. |
+| **Compromised laptop webview**                   | Confirming a phone or widening its permissions uses a dialog the host opens, not a page button.                                                                                                          | It can already submit and approve locally. Pairing doesn't change that.                                 |
+| **Hostile page or file content**                 | It reaches the model as data, as today. Nothing in a message, file or page is parsed as an address, permission or approval. Each view the phone renders is bounded, and links in it open only on a tap.  | A model misled by a file can still propose a bad note. The approval shows the full text.                |
+| **Copied laptop database**                       | It holds only the phones' public keys.                                                                                                                                                                   | The history itself, which is not encrypted at rest today.                                               |
+
+### Trust in Tailscale
+
+Tailscale's control plane, and an administrator of the tailnet, decide which machine a name points to, and the certificate follows the name. A party with that power could sit between the phone and the laptop and read the traffic. It still could not forge a request, because each one is signed for one laptop. Hiding content from that party would need a second encryption layer inside HTTPS. This design does not include one; see [Alternatives](#alternatives-considered).
+
+HTTPS on a tailnet has one public side effect. Certificates come from Let's Encrypt, so the machine's full name appears in public Certificate Transparency logs and can't be removed ([Tailscale HTTPS](https://tailscale.com/docs/how-to/set-up-https-certificates)). The setup screen says so before the user turns it on.
+
+## Identities and secrets
+
+| Secret                 | What it is        | Where it lives                                                                                           | Who sees it                                          |
+| ---------------------- | ----------------- | -------------------------------------------------------------------------------------------------------- | ---------------------------------------------------- |
+| Phone **device key**   | P-256 signing key | Secure Enclave, `WhenUnlockedThisDeviceOnly`                                                             | Never leaves the chip. The laptop has the public key |
+| Phone **approval key** | P-256 signing key | Secure Enclave, same class, plus user presence for each use                                              | As above                                             |
+| Laptop **host key**    | P-256 signing key | macOS login keychain. Windows Credential Manager and the Linux Secret Service through the same interface | The phone has the public key                         |
+| **Pairing secret**     | 32 random bytes   | Laptop memory only, for five minutes, and the QR code                                                    | The phone, once                                      |
+
+No secret goes into SQLite, settings, exports, diagnostics or logs. Public keys, device names and last-seen times go into SQLite.
+
+**Why P-256.** It is the only curve the Secure Enclave supports ([Apple](https://developer.apple.com/documentation/security/protecting-keys-with-the-secure-enclave)). `ring`, already in `Cargo.lock` through `rustls`, verifies its signatures and can hold the laptop's key, so no new cryptography library is needed.
+
+**Phone.** `security-framework` 3.7 builds for iOS and exposes Secure Enclave key generation. Items marked `ThisDeviceOnly` do not migrate to a new phone, so a restored backup can't impersonate the old one; it has to pair again. Apple's pages don't say whether keychain items outlive an app deletion, so the first launch with an empty database deletes any leftover companion keys. Apple also doesn't document Secure Enclave support in the Simulator, so Simulator builds use a software key and say so in the interface.
+
+**Laptop.** macOS has two keychains. The newer data protection keychain needs entitlements authorized by a provisioning profile ([TN3137](https://developer.apple.com/documentation/technotes/tn3137-on-mac-keychains)). Desk has no signed release yet, so it uses the login keychain now and moves when signing exists. If the host key is missing or unreadable, the gateway stays off and says why. It never silently makes a new identity, because that would look like an impostor to every phone.
+
+A `KeyStore` trait hides these behind three implementations: platform, software (Simulator and debug), and in-memory (tests). A release build for a real device can't select the software one.
+
+## Pairing ceremony
+
+### Before pairing: publishing the gateway
+
+Settings → **Phones** on the laptop has a short setup. Desk does not run Tailscale commands itself in this version.
+
+1. **Turn on phone access.** The gateway starts on `127.0.0.1:47615`. If the port is taken, the screen says so and offers another.
+2. **Run one command,** shown with a copy button: `tailscale serve --bg --https=7443 localhost:47615`. It survives restarts until turned off with `tailscale serve --https=7443 off`. Tailscale's own prompt handles enabling HTTPS for the tailnet.
+3. **Paste the address** Tailscale prints, such as `https://studio.yak-bebop.ts.net:7443`. The host accepts only `https`, a name ending in `.ts.net`, and no user name, path or query.
+
+Port 7443 is deliberate. Funnel, Tailscale's public option, can listen only on 443, 8443 and 10000 ([Funnel](https://tailscale.com/docs/features/tailscale-funnel)), so this mapping can't be made public by a mistyped command. App Store and Standalone builds of Tailscale for Mac can both share a port this way ([Serve](https://tailscale.com/docs/features/tailscale-serve)).
+
+### The steps
+
+| Step | Laptop                                                                                                                       | Phone                                                                                                       |
+| ---- | ---------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| 1    | The user presses **Pair a phone**. The host makes a pairing ID and secret, and shows a QR code with a five-minute countdown. |                                                                                                             |
+| 2    |                                                                                                                              | The user opens **My laptop → Pair** and scans it inside the app, or pastes the same code as text.           |
+| 3    |                                                                                                                              | The host checks the laptop's signed greeting against the key in the code, then creates its device key.      |
+| 4    | The host checks the proof and marks the code used.                                                                           | It sends its public key, its name, and an HMAC made with the pairing secret. The secret itself is not sent. |
+| 5    | A native dialog shows the phone's name, its Tailscale login and a six-digit code: "Does your phone show 482 913?"            | The same six digits, and "Confirm on your laptop".                                                          |
+| 6    | The user allows or refuses, and chooses whether this phone may approve notes.                                                | It polls until the answer, then shows the laptop's task list, or "Your laptop said no".                     |
+
+The code holds a format version, the address, the host's ID and public key, the pairing ID and the secret. The six digits come from a hash of both public keys, the pairing ID and nonces from both sides. They reveal the case where someone else used the code first.
+
+Rules:
+
+- There is one pairing at a time, held in memory. Quitting, closing the screen, or five wrong proofs ends it.
+- The device row is written only after the laptop confirms.
+- Scanning uses Tauri's barcode scanner plugin, which needs `NSCameraUsageDescription`. Desk does not register a link scheme for pairing: iOS lets another app claim the same custom scheme, and the link would carry the secret.
+- A phone can pair with several laptops in the data model. The first interface shows one.
+
+### Rotation
+
+- **Phone key.** "Renew this phone's key" creates a second key and sends its public half, signed by both keys. The laptop swaps them in one transaction. The phone keeps both until it gets an answer, so a lost reply can't lock it out.
+- **Laptop key.** "Reset phone access" makes a new host key and revokes every phone. Each has to pair again. This is for a laptop that may have been copied.
+- **Address.** The user can edit the address on the phone when the laptop or tailnet is renamed. The phone accepts it only if the machine there proves it holds the pinned host key, so changing the address needs no new pairing.
+
+- **Approval key.** The laptop accepts the first one from a phone that was given `approve`. Replacing it needs a confirmation on the laptop, so a stolen device key can't add its own approver.
+
+There is no scheduled rotation. The keys can't be exported, so a timer would add failure cases without removing a known risk.
+
+### Revocation
+
+On the laptop, **Remove** sets `revokedAt` on the device row. The row is kept, as a revoked folder grant is, so the activity record stays explainable. From that commit:
+
+- new requests from the phone get `403 revoked`, and its open streams close;
+- an approval it already sent, and the laptop already committed, finishes;
+- its running tasks continue, because the laptop owns them. The dialog offers "Also stop the task this phone started".
+
+When the phone learns it was revoked, it deletes its keys and the views it holds, and offers to pair again. "Forget this laptop" on the phone does the same and also asks the laptop to revoke it. If the laptop can't be reached, the phone says that the laptop still lists it.
+
+## The gateway
+
+### Where it runs
+
+It is a new module, `src-tauri/src/gateway.rs`, in the desktop host's process. It is an `axum` server bound to `127.0.0.1` that calls `Arc<Host>` directly. It starts only when phone access is on, and stops when the last phone is removed or access is turned off. Phone builds don't include it, and the Chrome extension is unaffected.
+
+It works only while Flare Desk is open and the laptop is awake.
+
+### Checks on each request
+
+In this order, so that the cheap checks run first:
+
+1. The connection and size limits below.
+2. `Host` equals the configured name, and there is no `Origin` header.
+3. `Tailscale-User-Login` is present. Serve removes any copy the client sent and adds its own, but leaves it out for Funnel traffic and for tagged devices ([Serve](https://tailscale.com/docs/features/tailscale-serve)). So this refuses Funnel, and a tagged phone can't pair.
+4. The device ID is known, and the signature is valid for its key.
+5. The device isn't revoked, and its login matches the one recorded at pairing.
+6. The time is within 60 seconds and not before the gateway started, and the nonce is new.
+7. The device has the capability this endpoint needs.
+
+A local program can forge the login header, so it counts only as an extra reason to refuse, never as proof.
+
+### Request signature
+
+```
+Authorization: FlareDesk device="<id>", ts="<ms>", nonce="<16 random bytes>", sig="<ECDSA P-256>"
+
+signed text, one field per line:
+flare-desk-request-v1
+<host id>
+<device id>
+<METHOD>
+<path and query>
+<SHA-256 of the body, hex>
+<ts>
+<nonce>
+```
+
+The laptop's greeting is signed the same way, over its own first line (`flare-desk-hello-v1`), the phone's nonce, the address, the host ID and the time, so neither signature can pass for the other. The host ID stops a request for one laptop working on another. Nonces are kept in memory for two minutes; the "not before the gateway started" rule covers a restart. The nonce is recorded only after the signature passes, so strangers can't fill the table. A phone with a wrong clock corrects itself from the time in the laptop's signed greeting.
+
+### Endpoints, version 1
+
+| Endpoint                          | Needs      | Maps to                                                                                  |
+| --------------------------------- | ---------- | ---------------------------------------------------------------------------------------- |
+| `POST /v1/hello`                  | no key     | The laptop signs the phone's nonce, and returns its time, app version and protocol range |
+| `POST /v1/pairings/{id}`          | HMAC       | Step 4 of pairing. Exists only while a code is showing                                   |
+| `GET /v1/pairings/{id}`           | device key | Step 6: waiting, allowed, refused or expired                                             |
+| `GET /v1/tasks?before=`           | `view`     | A page of up to 50 task summaries, newest first, and whether the laptop is busy          |
+| `GET /v1/tasks/{id}`              | `view`     | The task and its conversation as a `RemoteTask`                                          |
+| `GET /v1/tasks/{id}/stream`       | `view`     | The same, live. See below                                                                |
+| `POST /v1/tasks`                  | `submit`   | New `Host::submit_remote`                                                                |
+| `POST /v1/tasks/{id}/cancel`      | `cancel`   | `Host::cancel`, then the task as it now is                                               |
+| `GET /v1/operations/{id}`         | `submit`   | "Did my request arrive?" Returns the task, or 404                                        |
+| `POST /v1/approvals/{id}/approve` | `approve`  | New `Host::approve_remote`                                                               |
+| `POST /v1/approvals/{id}/deny`    | `cancel`   | `Host::deny`, recording which device decided                                             |
+| `POST /v1/device/keys`            | device key | Rotation, and adding the approval key                                                    |
+| `DELETE /v1/device`               | device key | The phone revokes itself                                                                 |
+
+There is no endpoint for settings, models, files, folders to share, deletion, export or other phones. Unknown paths and methods get an empty 404.
+
+### What the phone receives
+
+`src-tauri/src/remote.rs` defines separate types. A `Snapshot`, `Task` or `Settings` is never serialized to the phone, so a field added to them later can't leak by default.
+
+- **Task:** ID, conversation ID, state, sequence, error, cancellation, `needsReview`, model name, folder label, and who asked for it.
+- **Messages:** user and assistant text in full. A tool result has its name, whether it failed and its `sources`, but **not its content**, so files the model read stay on the laptop. A page attachment has its title and address only.
+- **Approval:** everything the laptop's card shows, including the full note, plus whether this phone may decide it and, if not, why.
+- **Left out:** absolute paths, grant roots, the endpoint, model paths and the system prompt.
+
+### Submitting
+
+```
+{ operationId, conversationId | null, after: <last message id> | null, text, folderId | null }
+```
+
+`Host::submit_remote` takes the host's locks in the same order as `submit`, reads the stored conversation, appends one user message, and uses the laptop's own settings. The phone can't send history, settings or a model choice. If the conversation's last message isn't `after`, the laptop returns `409 conversation-changed` with the new one, and nothing runs. The checks for a busy host, budgets, waiting approvals and folder grants are shared with `submit`, so the two can't drift apart.
+
+Text is capped at 32 KiB. `folderId` is accepted only for a device with the `folders` capability and a live grant.
+
+A busy laptop answers `409 busy`. The gateway doesn't queue, and a refused request is never started later.
+
+### Idempotency
+
+| Request         | What makes a repeat safe                                                                                                                                                                         |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Submit          | `idempotencyKey` becomes `remote:<device>:<operationId>`, which is already unique. The task also stores a hash of the request, and the same ID with other contents gets `409 operation-mismatch` |
+| Cancel          | Cancelling a finished or cancelling task changes nothing                                                                                                                                         |
+| Approve or deny | The approval stores the deciding device and operation in the same commit as the decision. A repeat returns the current task; a different decision gets `409 already-decided`                     |
+
+The phone saves an unanswered operation before sending it. If the app dies, on reopening it asks `GET /v1/operations/{id}` and shows either the task or "Not sent. Send again?" It never resends on its own, so an old request can't start by surprise. Losing the connection never cancels a laptop task.
+
+### Streaming and reconnecting
+
+The stream is server-sent events. `Store` gains a change counter, bumped after each commit, so the gateway waits for changes and doesn't poll the database.
+
+- The first event is always the whole `RemoteTask`. Later events add text to one message at a byte offset, or replace the task when its state changes.
+- Each event carries the task's `sequence`. The phone ignores one that isn't newer, and reconnects if an offset doesn't match.
+- Updates are merged to at most four a second. A heartbeat goes out every 15 seconds; after 40 seconds of silence the phone treats the laptop as unreachable.
+- A stream ends after ten minutes, or at once on revocation. Reconnecting takes a newly signed request.
+
+Reconnecting therefore needs no event replay or cursor: it is the same as opening. Cursors across all tasks belong to #11.
+
+Tailscale's documentation doesn't say how Serve treats long responses, so task 1 below tests that first. If Serve buffers them, the fallback is a long poll, `GET /v1/tasks/{id}?after=<sequence>`, with the same payloads.
+
+When iOS suspends the app, the stream drops. On return the phone sends hello, reloads the list and reopens the stream. There are no push notifications in this version.
+
+### Limits
+
+| Limit              | Value                                                   |
+| ------------------ | ------------------------------------------------------- |
+| Request body       | 64 KiB, set explicitly (axum's default is 2 MB)         |
+| Headers            | 16 KiB, read within 5 seconds                           |
+| Connections        | 32 in total. Requests without a valid key use at most 8 |
+| Requests per phone | 10 a second, with bursts to 30                          |
+| Streams per phone  | 2                                                       |
+| Paired phones      | 5                                                       |
+| Pairing code       | One use, 5 minutes, 5 wrong proofs                      |
+
+Failures from strangers never lock out a paired phone.
+
+Errors are `{ code, message }` with a fixed list of codes. Logs hold the endpoint, code, device ID and duration. They never hold bodies, headers, keys, pairing codes or titles. The diagnostic report adds only whether phone access is on and how many phones are paired.
+
+### Versions
+
+The path carries the major version. `hello` returns the protocol range the laptop supports, and the phone picks the highest it shares. With none in common, the phone names the app that needs updating and sends nothing else. Unknown fields are ignored. An unknown task state or approval kind is shown as "Open on your laptop", with no buttons.
+
+### Tailnet policy
+
+This is optional and documented in the setup guide. A new tailnet lets every device reach every other. A grant can limit the port to the user's own devices:
+
+```json
+{
+  "grants": [
+    {
+      "src": ["autogroup:member"],
+      "dst": ["autogroup:self"],
+      "ip": ["tcp:7443"]
+    }
+  ]
+}
+```
+
+It has an effect only once the default allow-all rule is removed, which affects everything else on the tailnet. The guide must explain that and must not offer it as a paste-in fix.
+
+## What a phone may do
+
+Each paired phone has a set of capabilities, kept on its row and checked on the laptop.
+
+| Capability | Allows                                                           | Default                                     |
+| ---------- | ---------------------------------------------------------------- | ------------------------------------------- |
+| `view`     | List and watch tasks and their conversations                     | On                                          |
+| `submit`   | Start a task without folder tools                                | On                                          |
+| `cancel`   | Stop a task, or deny an approval                                 | On                                          |
+| `approve`  | Approve the kind of action below                                 | Off. Offered in the laptop's pairing dialog |
+| `folders`  | Start a task that can read a folder already shared on the laptop | Off. A switch on the laptop                 |
+
+A capability is widened only on the laptop, through a native dialog.
+
+### Approving from the phone
+
+All of these must hold, and the laptop checks each one:
+
+- the phone has `approve`;
+- the tool is `write_note`, on an explicit list, so a tool added later is refused until someone adds it;
+- the note is a **new file**: `expectedVersion` is empty;
+- the folder grant is live, the approval is pending, and the task isn't `needsReview`;
+- the request repeats the `binding` of the approval the phone displayed;
+- the **approval key** has signed the approval ID, the binding and the operation ID. iOS asks for Face ID or the passcode for that one signature, with text from the phone's host: "Create team-lead.md in Project on Studio".
+
+The write then takes the existing path, with its check of the file's version just before writing. A note marked `withoutReading` carries the same warning on the phone.
+
+### Always on the laptop
+
+- Replacing an existing file. The phone can't show what would be lost.
+- Settling an action whose outcome is unknown (`needsReview`).
+- Sharing or removing a folder; settings, models and the system prompt.
+- Deleting, exporting or importing history.
+- Pairing, removing or widening a phone, and resetting the host key.
+- "Save as note" and retry, in this version. Both work on the laptop as today.
+- Any new write tool, including the Android phone-control tools, until its own review.
+
+## Changes to the code
+
+### Store: `src-tauri/src/store.rs`
+
+The schema moves to the next free number: 3 today, but other work is in progress. The change only adds tables, and an older app refuses the newer file, as now.
+
+```sql
+CREATE TABLE devices(id TEXT PRIMARY KEY, data TEXT NOT NULL); -- laptop: paired phones
+CREATE TABLE laptops(id TEXT PRIMARY KEY, data TEXT NOT NULL); -- phone: paired laptops
+```
+
+- A `devices` row has the name, public keys, capabilities, Tailscale login, and the paired, last-seen and revoked times. Last-seen is written at most once a minute.
+- A `laptops` row has the name, address, host ID and public key, this phone's device ID, key labels and any unanswered operation.
+- `meta` gains `gateway`: on or off, the port and the address.
+- `Store` gains the change counter.
+
+### Contract: `contract.rs` and `src/host/contract.ts`
+
+There are two optional fields, so the contract version stays 1: `Task.remote { device, requestHash }` and `Approval.decidedBy { device, operation }`. `ownerDevice` stays the laptop.
+
+### Files
+
+| File                                              | Change                                                                                                                                                                 |
+| ------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `src-tauri/src/remote.rs` (new)                   | Wire types, the projection from host types, signed text, verification, error codes. Built on every platform                                                            |
+| `src-tauri/src/keys.rs` (new)                     | The `KeyStore` trait and its implementations                                                                                                                           |
+| `src-tauri/src/gateway.rs` (new)                  | Listener, checks, limits, pairing, endpoints, streams. Desktop and tests                                                                                               |
+| `src-tauri/src/companion.rs` (new)                | The phone's client: address rules, hello, signing, reconnecting, unanswered operations. Mobile and tests                                                               |
+| `src-tauri/src/host.rs`                           | `submit_remote` and `approve_remote`, and a shared inner submit. No change to the worker loop                                                                          |
+| `src-tauri/src/lib.rs`                            | `phones_*` commands on desktop, `companion_*` on mobile, gateway start-up, and resume and suspend for the companion                                                    |
+| `src-tauri/src/export.rs`, `diagnostics.rs`       | Drop `remote` and `decidedBy` from exports. Add the two diagnostic facts                                                                                               |
+| `src-tauri/Cargo.toml`                            | `axum` (`default-features = false`, with `http1`, `json`, `tokio`), `ring`, `qrcode`, `security-framework` for Apple, `keyring-core` with stores for Windows and Linux |
+| `src-tauri/gen/apple/project.yml`, `Info.plist`   | `NSCameraUsageDescription` and `NSFaceIDUsageDescription`                                                                                                              |
+| `src-tauri/capabilities/companion.json` (new)     | `barcode-scanner:allow-scan` and `allow-cancel`, for iOS only                                                                                                          |
+| `src/host/companion.ts` (new)                     | Typed calls and a subscription to `companion-changed` events                                                                                                           |
+| `src/PairedPhones.tsx`, `src/Companion.tsx` (new) | The laptop's settings section, and the phone's laptop screens                                                                                                          |
+| `src/App.tsx`                                     | The "On this phone / On my laptop" switch                                                                                                                              |
+
+`companion.ts` does not implement `DeskHost`. Most of that interface has no remote meaning, and a shared one would invite sending a laptop task to the phone's own host.
+
+**No change to the content security policy.** #9 asked for a trusted host in the API client and the policy. The connection is made in Rust, so the page needs no network permission, and page content has no way to change the address. `endpoint()` in `runtime.rs` keeps its loopback-only rule. The companion's client is separate: HTTPS only, no redirects, no proxy, and normal certificate checks with no way to skip them. Only a debug Simulator build also accepts `http://127.0.0.1`, and only a debug desktop build started with a developer option accepts it without the Tailscale name and login. Release builds contain neither exception.
+
+**iOS networking.** Apple's definition of a local network leaves out VPN interfaces ([TN3179](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy)), so reaching a tailnet address should not raise the local network prompt. App Transport Security is described for Apple's URL Loading System, which a Rust client doesn't use, and the connection is HTTPS in any case. Both are readings of the documentation, to be checked on a real phone; the Simulator doesn't implement local network privacy. Tailscale for iOS needs iOS 16, one version above Desk's minimum.
+
+## What the interface shows
+
+The phone always names where work runs: **On this phone** or **On Studio**. Laptop views are held in memory only, so an unreachable laptop after a restart shows an empty list and an explanation, not old content. Caching is part of #11.
+
+| State                       | Phone                                                                                                                                                  | Laptop                                                          |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------- |
+| Connecting                  | "Connecting to Studio…"                                                                                                                                |                                                                 |
+| Unreachable                 | "Can't reach Studio. Check that it is awake, Flare Desk is open, and Tailscale is on for both." Loaded text stays, marked with its time. **Try again** | The phone's last-seen time                                      |
+| Lost during a task          | "Connection lost. The task keeps running on Studio." Stop is disabled, since it couldn't be delivered                                                  | The task continues                                              |
+| Send not confirmed          | "Checking whether Studio got this…", then the task, or "Not sent. Send again?"                                                                         |                                                                 |
+| Laptop busy                 | "Studio is working on another task", with a link to it                                                                                                 |                                                                 |
+| Conversation changed        | The new messages, with the draft kept                                                                                                                  |                                                                 |
+| Waiting for approval        | The full note and **Approve** or **Deny**, or "Approve this on Studio" with the reason                                                                 | The usual card. After a decision: "Approved on Saurav's iPhone" |
+| Outcome unknown             | "Check this on Studio", with no buttons                                                                                                                | The usual notice                                                |
+| Revoked                     | "This phone was removed from Studio." Views and keys are deleted. **Pair again**                                                                       | Listed under "Removed"                                          |
+| Different Tailscale account | "This phone is signed in to Tailscale with another account"                                                                                            |                                                                 |
+| Different laptop key        | "This is not the laptop you paired with." Nothing is sent. **Pair again**                                                                              |                                                                 |
+| Version mismatch            | "Update Flare Desk on this phone" or "on Studio"                                                                                                       | "An older phone app tried to connect"                           |
+| Gateway can't start         |                                                                                                                                                        | The reason: port in use, or keychain unavailable                |
+
+"Unreachable" doesn't guess the cause. From the phone, a sleeping laptop, a closed app and Tailscale being off can look the same.
+
+## Testing
+
+### Without two devices
+
+- **Rust, one process:** a real `Host` with the fake runtime, the gateway on a random loopback port, and the companion client with in-memory keys. This covers pairing, listing, watching, cancelling, submitting and approving.
+- **A stand-in for Serve:** a small test proxy that removes and adds the Tailscale headers as documented. It can also drop a reply after the laptop has committed, cut a stream, delay, and repeat a request byte for byte.
+- **Attack cases:** a changed method, path, body, time, nonce or host ID; a replay before and after a restart; an unknown, revoked and under-privileged device; a missing or different login; a wrong `Host`; any `Origin`; oversized and slow requests; a second use of a pairing code; an approval with a stale binding, an existing target or the wrong key.
+- **Leak checks:** fill a store with marker strings in every private field, then assert that none appears in any response, log line, export or diagnostic report.
+- **Interface:** Playwright with simulated IPC, as the current tests do, for each row in the table above.
+- **Two apps on one Mac:** the desktop app and the iOS Simulator over loopback, with a pasted code. This exercises the interface and lifecycle, not Tailscale.
+
+### Still needs real devices
+
+- Secure Enclave keys, Face ID and the locked-phone rule.
+- Scanning with the camera.
+- Serve itself: certificates, streaming, name lookup inside the iOS app, moving between Wi-Fi and cellular.
+- No local network prompt, on iOS and on macOS.
+- Laptop sleep and wake, phone suspension for several minutes, and revoking while the phone is offline.
+- A second tailnet device without a key, and the tailnet policy.
+
+The setup guide holds this as a checklist, with the versions used and the date.
+
+## Alternatives considered
+
+| Decision            | Recommended                                    | Alternatives, and why not                                                                                                                                                                                                                                                                                                                                                  |
+| ------------------- | ---------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Reaching the laptop | Tailscale Serve in front of loopback           | **Binding to the Tailscale address:** Desk would manage certificates, and an address mistake would expose it. **Embedding Tailscale:** a second node and a Go runtime in the app. **Local network with Bonjour:** works only at home and widens who can connect. **A relay of our own:** against the roadmap.                                                              |
+| Authentication      | A signature on every request                   | **A bearer token:** simpler, but whoever answers at the laptop's name collects it, and it can be copied from a phone. **Tailscale identity alone:** the roadmap rules it out, and a local program can forge the header. **Client certificates:** Serve ends TLS before Desk sees them. **A signed login, then a session token:** saves little and adds a stealable secret. |
+| Encryption          | HTTPS from Serve                               | **Noise inside HTTPS** (the `snow` crate) would hide content from a hostile tailnet administrator. For a personal tailnet that is the user. Every request and stream would need its own framing, so revisit it if shared tailnets become a target.                                                                                                                         |
+| Signature format    | One small fixed text                           | **HTTP Message Signatures (RFC 9421):** standard, but its choice of components is flexibility we would have to restrict again.                                                                                                                                                                                                                                             |
+| Phone key           | Secure Enclave                                 | **Tauri's Stronghold plugin:** unlocked by a password that the app would have to store. **A keychain secret:** can be read by code in the app. Kept for the Simulator.                                                                                                                                                                                                     |
+| Pairing             | QR code, plus a confirmation and six digits    | **Typing a short code:** needs a password-authenticated key exchange to be safe. **QR code alone:** a photographed code would pair silently.                                                                                                                                                                                                                               |
+| Live updates        | Server-sent events that begin with a full view | **WebSocket:** two-way, which isn't needed, and it would need its own signing rules. **Event replay:** stored events have no text. **Polling:** repeats up to 64 KiB of text each time. Long polling is the fallback.                                                                                                                                                      |
+| Data shape          | Separate remote types                          | **Reusing `Snapshot`:** leaks paths and settings, today and with each new field.                                                                                                                                                                                                                                                                                           |
+| Server library      | `axum`                                         | **`hyper` alone:** already a dependency, but routing, limits and streaming would be hand-written on a security boundary.                                                                                                                                                                                                                                                   |
+| Running Serve       | Show the command                               | **Desk runs it:** easier, but it changes network exposure on the user's behalf, and the command's location and permissions vary by install. Revisit after real use.                                                                                                                                                                                                        |
+
+## Tasks
+
+Each is one PR. Tasks 1 to 7 are the thin slice: pair, list tasks, watch one, cancel it. Until task 9 lands, phone access sits behind a developer switch and is off in release builds.
+
+| #   | Task                       | Depends on | In parallel with |
+| --- | -------------------------- | ---------- | ---------------- |
+| 1   | Check Serve with a probe   | none       | everything       |
+| 2   | Remote types and signing   | none       | 1, 3             |
+| 3   | Device records and keys    | none       | 1, 2             |
+| 4   | Gateway                    | 2, 3       | 5                |
+| 5   | Phone client               | 2, 3       | 4                |
+| 6   | Laptop interface           | 4          | 7                |
+| 7   | Phone interface            | 5          | 6                |
+| 8   | Submit from the phone      | 6, 7       | 9                |
+| 9   | Hardware keys and rotation | 6, 7       | 8                |
+| 10  | Approve from the phone     | 8, 9       | 11               |
+| 11  | Folder use from the phone  | 8          | 10               |
+| 12  | Release gate               | all        | none             |
+
+**1. Check Serve with a probe.** Files: `scripts/serve-probe.mjs`, `docs/phone-companion-setup.md`. A loopback server that prints headers and sends an event each second.
+
+- [ ] Run on a real tailnet, with versions and date recorded.
+- [ ] Events arrive one by one for ten minutes on a phone, or the fallback is chosen.
+- [ ] Identity headers behave as documented, including a forged one.
+- [ ] The guide covers turning Serve on and off, and the public log of machine names.
+
+**2. Remote types and signing.** Files: `remote.rs`, `remote_tests.rs`, `lib.rs` (module line), `Cargo.toml`.
+
+- [ ] Fixed test vectors for the signed text; every single-field change is rejected.
+- [ ] The marker test shows that no private field survives the projection.
+
+**3. Device records and keys.** Files: `store.rs`, `keys.rs`, `keys_tests.rs`, `lib.rs` (module line), `Cargo.toml`.
+
+- [ ] Schema 1 and 2 databases open with their data intact, and an older app refuses the new schema.
+- [ ] Device records save, load and revoke; the change counter moves after commits only.
+- [ ] The laptop key survives a restart in the macOS keychain. A missing or refused key is an error, not a new identity.
+- [ ] No secret appears in the database file.
+
+**4. Gateway.** Files: `gateway.rs`, `gateway_tests.rs`, `lib.rs`, `Cargo.toml`. Hello, pairing, list, get, stream, cancel, revoke.
+
+- [ ] Nothing listens until phone access is on, and then only on `127.0.0.1`.
+- [ ] Every attack case for these endpoints is refused with no state change.
+- [ ] Revoking closes an open stream within a second. Dropping a stream doesn't cancel the task.
+- [ ] A stream reopened mid-reply ends with exactly the stored text.
+
+**5. Phone client.** Files: `companion.rs`, `companion_tests.rs`, `lib.rs`. Developed against fixed responses from task 2, then run against the gateway by whichever of 4 and 5 lands second.
+
+- [ ] Refuses plain HTTP, redirects, bad certificates, addresses outside `.ts.net`, and a wrong host key.
+- [ ] Reconnects after a cut and after suspension, and reports each state in the table above.
+- [ ] Learning of a revocation deletes the keys and views.
+
+**6. Laptop interface.** Files: `src/PairedPhones.tsx`, `src/host/companion.ts` (laptop calls), `src/App.tsx`, `lib.rs`, `tests/phones.spec.ts`.
+
+- [ ] Setup, QR code with countdown, native confirmation, list, rename and remove.
+- [ ] Removing the last phone stops the gateway and shows the command that turns Serve off.
+
+**7. Phone interface.** Files: `src/Companion.tsx`, `src/host/companion.ts` (phone calls), `src/App.tsx`, the capability and plist files, `tests/companion.spec.ts`. Tasks 6 and 7 share two files; whichever lands second rebases.
+
+- [ ] Scan or paste, list, watch and stop, usable with VoiceOver and the keyboard.
+- [ ] The device that runs the work is always named.
+- [ ] The slice works between the Simulator and the desktop app on one Mac.
+
+**8. Submit from the phone.** Files: `host.rs`, `host_tests.rs`, `gateway.rs`, `companion.rs`, `contract.rs`, `export.rs`, `src/Companion.tsx`.
+
+- [ ] A reply lost after the commit, then a retry, gives one task.
+- [ ] A reused operation ID with other text, a changed conversation and a busy laptop are each refused.
+- [ ] The phone can't affect settings or earlier messages.
+- [ ] An app killed while sending never resends by itself.
+
+**9. Hardware keys and rotation.** Files: `keys.rs`, `gateway.rs`, `companion.rs`, `src/PairedPhones.tsx`, `src/Companion.tsx`.
+
+- [ ] Checked on a real iPhone: Secure Enclave key, refused while locked, gone after a restore to another phone.
+- [ ] A lost reply during rotation leaves the phone working.
+- [ ] Release builds for devices can't use the software key.
+
+**10. Approve from the phone.** Files: `host.rs`, `keys.rs`, `gateway.rs`, `companion.rs`, `contract.rs`, `export.rs`, `src/Companion.tsx`, `project.yml`, `Info.plist`.
+
+- [ ] Approve and deny both record the deciding device, and repeating either is safe.
+- [ ] Every rule under "Approving from the phone" has a test that breaks only that rule.
+- [ ] Deciding on both devices at once gives one decision and at most one write.
+- [ ] Checked on a real iPhone: Face ID each time, with the file, folder and laptop named.
+
+**11. Folder use from the phone.** Files: `gateway.rs`, `remote.rs`, `companion.rs`, `src/Companion.tsx`, `src/PairedPhones.tsx`.
+
+- [ ] Off by default. Shows folder names, never paths.
+- [ ] A grant removed on the laptop is refused at the next call.
+
+**12. Release gate.** Files: `docs/phone-companion-setup.md`, `docs/quality-gates.md`, `docs/task-foundations.md`, `README.md`, `diagnostics.rs`, `lib.rs` (removes the developer switch).
+
+- [ ] The real-device checklist is complete and dated.
+- [ ] A separate security review of tasks 2 to 11 has no open serious finding.
+- [ ] Local-only use and the extension behave as before.
+
+Tasks 3, 8 and 10 touch files that other sessions are changing (`store.rs`, `host.rs`), so each should start from the latest `main`.
+
+## Decisions for the user
+
+Everything else above follows from the roadmap or has a clear default.
+
+1. **May a phone approve notes at all?** Recommended: yes, for new files only, with Face ID each time, and off until chosen in the pairing dialog. The alternative is that approvals stay on the laptop, which drops task 10.
+2. **How much history should a paired phone see?** Recommended: every laptop conversation, without the contents of files the model read. The alternative is only conversations started from that phone, which protects more if the phone is lost unlocked, but means it can't watch work started on the laptop.
+3. **Is it acceptable that the laptop's Tailscale name becomes public?** Recommended: yes, after renaming the machine to something neutral. The name goes into permanent public certificate logs. The alternative is plain HTTP inside Tailscale's encrypted tunnel, which gives up the certificate check and #9's HTTPS requirement.
+4. **Should Flare Desk keep running when its window is closed?** Recommended: not in this version. The phone says that the app must be open. A menu bar mode is useful, but it changes how the desktop app behaves for everyone, so it should be a separate task.
