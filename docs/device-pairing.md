@@ -2,6 +2,12 @@
 
 Status: design, not implemented. It covers the first deliverable of M2 in [roadmap #3](https://github.com/sauravpanda/flare-desk/issues/3): a paired phone that can safely submit, watch, approve and cancel tasks on its laptop. It answers [#9](https://github.com/sauravpanda/flare-desk/issues/9) and the paired-laptop part of [#10](https://github.com/sauravpanda/flare-desk/issues/10). Offline queues, history sync and automatic routing ([#11](https://github.com/sauravpanda/flare-desk/issues/11)) come later and are only kept possible here.
 
+## Question for the user
+
+**Is it acceptable that the laptop's Tailscale name becomes public?** HTTPS on a tailnet puts the machine's full name into permanent public certificate logs. It can't be undone and needs the user's own Tailscale account, so nobody else should decide it. Recommended: yes, after renaming the machine to something neutral. The alternative is plain HTTP inside Tailscale's encrypted tunnel, which gives up the certificate check and #9's HTTPS requirement. Only task 1 and real-device use wait for the answer; tasks 2 to 8 don't.
+
+Every other choice is made below, with its reasons, and can be changed in review.
+
 ## Summary
 
 - The laptop's Rust host runs a small HTTP gateway on `127.0.0.1`. It does not exist until the user turns on pairing. The user publishes it to their tailnet with Tailscale Serve, which supplies HTTPS.
@@ -206,7 +212,7 @@ There is no endpoint for settings, models, files, folders to share, deletion, ex
 { operationId, conversationId | null, after: <last message id> | null, text, folderId | null }
 ```
 
-`Host::submit_remote` takes the host's locks in the same order as `submit`, reads the stored conversation, appends one user message, and uses the laptop's own settings. The phone can't send history, settings or a model choice. If the conversation's last message isn't `after`, the laptop returns `409 conversation-changed` with the new one, and nothing runs. The checks for a busy host, budgets, waiting approvals and folder grants are shared with `submit`, so the two can't drift apart.
+`Host::submit_remote` takes the host's locks in the same order as `submit`, reads the stored conversation, appends one user message, and uses the laptop's own settings. The phone can't send history, settings or a model choice. If the conversation's last message isn't `after`, the laptop returns `409 conversation-changed` with the new one, and nothing runs. A conversation deleted on the laptop answers `410 deleted`. The checks for a busy host, budgets, waiting approvals and folder grants are shared with `submit`, so the two can't drift apart.
 
 Text is capped at 32 KiB. `folderId` is accepted only for a device with the `folders` capability and a live grant.
 
@@ -360,21 +366,21 @@ There are two optional fields, so the contract version stays 1: `Task.remote { d
 
 The phone always names where work runs: **On this phone** or **On Studio**. Laptop views are held in memory only, so an unreachable laptop after a restart shows an empty list and an explanation, not old content. Caching is part of #11.
 
-| State                       | Phone                                                                                                                                                  | Laptop                                                          |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------- |
-| Connecting                  | "Connecting to Studio…"                                                                                                                                |                                                                 |
-| Unreachable                 | "Can't reach Studio. Check that it is awake, Flare Desk is open, and Tailscale is on for both." Loaded text stays, marked with its time. **Try again** | The phone's last-seen time                                      |
-| Lost during a task          | "Connection lost. The task keeps running on Studio." Stop is disabled, since it couldn't be delivered                                                  | The task continues                                              |
-| Send not confirmed          | "Checking whether Studio got this…", then the task, or "Not sent. Send again?"                                                                         |                                                                 |
-| Laptop busy                 | "Studio is working on another task", with a link to it                                                                                                 |                                                                 |
-| Conversation changed        | The new messages, with the draft kept                                                                                                                  |                                                                 |
-| Waiting for approval        | The full note and **Approve** or **Deny**, or "Approve this on Studio" with the reason                                                                 | The usual card. After a decision: "Approved on Saurav's iPhone" |
-| Outcome unknown             | "Check this on Studio", with no buttons                                                                                                                | The usual notice                                                |
-| Revoked                     | "This phone was removed from Studio." Views and keys are deleted. **Pair again**                                                                       | Listed under "Removed"                                          |
-| Different Tailscale account | "This phone is signed in to Tailscale with another account"                                                                                            |                                                                 |
-| Different laptop key        | "This is not the laptop you paired with." Nothing is sent. **Pair again**                                                                              |                                                                 |
-| Version mismatch            | "Update Flare Desk on this phone" or "on Studio"                                                                                                       | "An older phone app tried to connect"                           |
-| Gateway can't start         |                                                                                                                                                        | The reason: port in use, or keychain unavailable                |
+| State                       | Phone                                                                                                                                                  | Laptop                                                        |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------- |
+| Connecting                  | "Connecting to Studio…"                                                                                                                                |                                                               |
+| Unreachable                 | "Can't reach Studio. Check that it is awake, Flare Desk is open, and Tailscale is on for both." Loaded text stays, marked with its time. **Try again** | The phone's last-seen time                                    |
+| Lost during a task          | "Connection lost. The task keeps running on Studio." Stop is disabled, since it couldn't be delivered                                                  | The task continues                                            |
+| Send not confirmed          | "Checking whether Studio got this…", then the task, or "Not sent. Send again?"                                                                         |                                                               |
+| Laptop busy                 | "Studio is working on another task", with a link to it                                                                                                 |                                                               |
+| Conversation changed        | The new messages, with the draft kept                                                                                                                  |                                                               |
+| Waiting for approval        | The full note and **Approve** or **Deny**, or "Approve this on Studio" with the reason                                                                 | The usual card. After a decision: "Approved on Alex's iPhone" |
+| Outcome unknown             | "Check this on Studio", with no buttons                                                                                                                | The usual notice                                              |
+| Revoked                     | "This phone was removed from Studio." Views and keys are deleted. **Pair again**                                                                       | Listed under "Removed"                                        |
+| Different Tailscale account | "This phone is signed in to Tailscale with another account"                                                                                            |                                                               |
+| Different laptop key        | "This is not the laptop you paired with." Nothing is sent. **Pair again**                                                                              |                                                               |
+| Version mismatch            | "Update Flare Desk on this phone" or "on Studio"                                                                                                       | "An older phone app tried to connect"                         |
+| Gateway can't start         |                                                                                                                                                        | The reason: port in use, or keychain unavailable              |
 
 "Unreachable" doesn't guess the cause. From the phone, a sleeping laptop, a closed app and Tailscale being off can look the same.
 
@@ -415,6 +421,31 @@ The setup guide holds this as a checklist, with the versions used and the date.
 | Server library      | `axum`                                         | **`hyper` alone:** already a dependency, but routing, limits and streaming would be hand-written on a security boundary.                                                                                                                                                                                                                                                   |
 | Running Serve       | Show the command                               | **Desk runs it:** easier, but it changes network exposure on the user's behalf, and the command's location and permissions vary by install. Revisit after real use.                                                                                                                                                                                                        |
 
+### Product choices made here
+
+| Choice                                   | Decision                                                                                   | Why, and the alternative                                                                                                                                                                            |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| May a phone approve notes?               | Yes: new files only, Face ID or passcode each time, off until chosen in the pairing dialog | A new file destroys nothing, and the approval shows all of it. Keeping approvals on the laptop is safer still, but leaves a task stuck until the user is back. Dropping task 10 gives that version. |
+| How much history does a phone see?       | All laptop conversations, without the contents of files the model read                     | Watching work started on the laptop is the point of the companion. Showing only the phone's own conversations would protect more if it is lost unlocked. Revocation limits that loss.               |
+| Does the app run with its window closed? | Not in this version. The phone says the app must be open                                   | A menu bar mode changes how the app behaves for everyone and keeps a listener alive unseen. It should be a separate task.                                                                           |
+
+## What sync and routing can build on
+
+[#11](https://github.com/sauravpanda/flare-desk/issues/11) needs these parts, and this version fixes them so that it doesn't have to change them:
+
+| #11 needs                              | Provided here                                                                                                                        | Added by #11                                                                                                       |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------ |
+| Stable device identity                 | `ownerDevice`, the host ID, and a device ID that survives key rotation and address changes                                           | Nothing                                                                                                            |
+| Operations that can be delivered twice | `operationId`, a request hash, and `GET /v1/operations/{id}`                                                                         | A queue on the phone that the user can see and cancel. A queued request is sent only after checking its operation  |
+| Per-device cursors                     | Per-task `sequence`, and one place in `Store` that runs after every commit                                                           | A change log ordered across tasks, written in that same commit, and `GET /v1/changes?after=`                       |
+| Deletions                              | Tombstones already exist for conversations. Submitting to a deleted one answers `410 deleted`, so a late request can't bring it back | Sending tombstones, how long they are kept, and tombstones for operations, whose record goes with the conversation |
+| Conflicts                              | `after` on submit, with `409 conversation-changed`                                                                                   | Rules for edits made offline                                                                                       |
+| Routing                                | The owner is explicit on every task, and the phone names where work runs                                                             | Laptop capabilities and context size in an endpoint, and the Automatic rule                                        |
+| Files                                  | Nothing. File contents stay on the laptop                                                                                            | Resumable transfer, behind its own capability                                                                      |
+| Growth without breaking old apps       | Protocol range, unknown fields ignored, capabilities off by default                                                                  | A new `sync` capability, widened on the laptop. Existing pairings don't gain it by updating                        |
+
+Two rules carry over: only the owner changes a task, and a task with side effects is never moved to another device.
+
 ## Tasks
 
 Each is one PR. Tasks 1 to 7 are the thin slice: pair, list tasks, watch one, cancel it. Until task 9 lands, phone access sits behind a developer switch and is off in release builds.
@@ -445,6 +476,7 @@ Each is one PR. Tasks 1 to 7 are the thin slice: pair, list tasks, watch one, ca
 
 - [ ] Fixed test vectors for the signed text; every single-field change is rejected.
 - [ ] The marker test shows that no private field survives the projection.
+- [ ] Unknown fields are ignored, and an unknown state or approval kind has no actions.
 
 **3. Device records and keys.** Files: `store.rs`, `keys.rs`, `keys_tests.rs`, `lib.rs` (module line), `Cargo.toml`.
 
@@ -480,7 +512,7 @@ Each is one PR. Tasks 1 to 7 are the thin slice: pair, list tasks, watch one, ca
 **8. Submit from the phone.** Files: `host.rs`, `host_tests.rs`, `gateway.rs`, `companion.rs`, `contract.rs`, `export.rs`, `src/Companion.tsx`.
 
 - [ ] A reply lost after the commit, then a retry, gives one task.
-- [ ] A reused operation ID with other text, a changed conversation and a busy laptop are each refused.
+- [ ] A reused operation ID with other text, a changed conversation, a deleted conversation and a busy laptop are each refused.
 - [ ] The phone can't affect settings or earlier messages.
 - [ ] An app killed while sending never resends by itself.
 
@@ -509,12 +541,3 @@ Each is one PR. Tasks 1 to 7 are the thin slice: pair, list tasks, watch one, ca
 - [ ] Local-only use and the extension behave as before.
 
 Tasks 3, 8 and 10 touch files that other sessions are changing (`store.rs`, `host.rs`), so each should start from the latest `main`.
-
-## Decisions for the user
-
-Everything else above follows from the roadmap or has a clear default.
-
-1. **May a phone approve notes at all?** Recommended: yes, for new files only, with Face ID each time, and off until chosen in the pairing dialog. The alternative is that approvals stay on the laptop, which drops task 10.
-2. **How much history should a paired phone see?** Recommended: every laptop conversation, without the contents of files the model read. The alternative is only conversations started from that phone, which protects more if the phone is lost unlocked, but means it can't watch work started on the laptop.
-3. **Is it acceptable that the laptop's Tailscale name becomes public?** Recommended: yes, after renaming the machine to something neutral. The name goes into permanent public certificate logs. The alternative is plain HTTP inside Tailscale's encrypted tunnel, which gives up the certificate check and #9's HTTPS requirement.
-4. **Should Flare Desk keep running when its window is closed?** Recommended: not in this version. The phone says that the app must be open. A menu bar mode is useful, but it changes how the desktop app behaves for everyone, so it should be a separate task.
