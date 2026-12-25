@@ -569,6 +569,95 @@ fn prompt_rendering_puts_tool_results_in_user_turns_and_calls_in_assistant_turns
     let plain = render_turns(&settings, vec![Message::new("user", "Hi".into())], None);
     assert!(!plain[0].content.contains("<tool_call>"));
 }
+/// A program that saves a file at the worst moment: after the last check.
+#[test]
+fn a_new_note_never_replaces_a_file_that_appears_after_the_check() {
+    let fixture = Fixture::new();
+    let folder = fixture.folder();
+    let notes = fixture.base.join("shared/notes");
+    AFTER_CHECK.set(Some(Box::new(|file| {
+        std::fs::write(file, "saved meanwhile").unwrap()
+    })));
+    let error = folder.write_note("notes/new.md", "# Hello", None);
+    assert!(error.unwrap_err().contains("changed after"));
+    assert!(AFTER_CHECK.take().is_none(), "nothing appeared");
+    let kept = std::fs::read_to_string(notes.join("new.md")).unwrap();
+    assert_eq!(kept, "saved meanwhile");
+    let partial = |name: &str| name.contains("partial");
+    let names = std::fs::read_dir(&notes).unwrap();
+    let mut names = names.map(|e| e.unwrap().file_name().into_string().unwrap());
+    assert!(!names.any(|name| partial(&name)));
+}
+#[test]
+fn without_links_a_new_note_is_still_written_and_replaces_nothing() {
+    let fixture = Fixture::new();
+    let (partial, file) = (fixture.base.join("partial"), fixture.base.join("new.md"));
+    std::fs::write(&partial, "# Hello").unwrap();
+    let no_links = |_: &Path, _: &Path| Err(std::io::ErrorKind::Unsupported.into());
+    let publish = || publish_new(&partial, &file, "# Hello", no_links);
+    assert_eq!(publish(), Ok(()));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "# Hello");
+    std::fs::write(&file, "Mine").unwrap();
+    assert_eq!(publish(), Err(Unpublished::Exists));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "Mine");
+    #[cfg(unix)]
+    {
+        // Not through a link that leads nowhere yet, either.
+        let (link, target) = (fixture.base.join("link.md"), fixture.base.join("target.md"));
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let through = publish_new(&partial, &link, "# Hello", no_links);
+        assert_eq!(through, Err(Unpublished::Exists));
+        assert!(!target.exists());
+    }
+}
+#[test]
+fn a_note_goes_to_exactly_the_path_that_was_shown() {
+    let fixture = Fixture::new();
+    let folder = fixture.folder();
+    let target = folder.note_target("shared/shared/new.md").unwrap();
+    assert_eq!(target, "new.md");
+    // One that would still change is not quietly written somewhere else.
+    assert!(folder.version("shared/new.md").is_err());
+    assert!(folder.write_note("shared/new.md", "x", None).is_err());
+    assert!(!fixture.base.join("shared/new.md").exists());
+    // The folder of that name came to be after the user saw the path.
+    std::fs::create_dir(fixture.base.join("shared/shared")).unwrap();
+    folder.write_note(&target, "x", None).unwrap();
+    assert!(fixture.base.join("shared/new.md").exists());
+}
+#[test]
+fn a_note_needs_a_name_that_looks_like_what_it_is_but_reading_does_not() {
+    let fixture = Fixture::new();
+    let folder = fixture.folder();
+    for odd in [
+        "notes/a\nb.md",
+        "notes/a\u{7}b.md",
+        "notes/a\u{202e}dm.md",
+        "notes/a\u{200b}b.md",
+        "no\u{2066}tes/ab.md",
+        "notes/a\u{2028}b.md",
+    ] {
+        let error = folder.note_target(odd).unwrap_err();
+        assert!(!error.contains(odd), "{odd:?}");
+    }
+    for plain in [
+        "notes/Übersicht – 2026.md",
+        "notes/会议 記録.txt",
+        "メモ.md",
+    ] {
+        assert_eq!(folder.note_target(plain).unwrap(), plain);
+    }
+    #[cfg(unix)]
+    {
+        let odd = "notes/a\u{202e}b\n.md";
+        std::fs::write(fixture.base.join("shared").join(odd), "still here").unwrap();
+        let read = folder.read(odd, 0, None).unwrap();
+        assert_eq!(
+            (&read["path"], &read["text"]),
+            (&json!(odd), &json!("still here"))
+        );
+    }
+}
 
 #[test]
 fn a_leading_folder_name_is_dropped_unless_the_folder_holds_one() {
@@ -578,10 +667,12 @@ fn a_leading_folder_name_is_dropped_unless_the_folder_holds_one() {
     let read = folder.read("shared/notes/a.md", 0, None).unwrap();
     assert_eq!(read["path"], "notes/a.md");
     assert_eq!(folder.list("shared").unwrap()["path"], ".");
-    assert_eq!(folder.version("shared/notes/new.md").unwrap(), None);
     assert_eq!(folder.normalize("shared"), ".");
     assert_eq!(folder.normalize("notes/a.md"), "notes/a.md");
     assert_eq!(folder.normalize("Shared/notes/a.md"), "Shared/notes/a.md");
+    // However often it is there, once is enough to normalize it.
+    assert_eq!(folder.normalize("shared/shared/notes/a.md"), "notes/a.md");
+    assert_eq!(folder.normalize("shared/shared"), ".");
     // Still relative, still inside: the prefix never widens what is reachable.
     assert!(folder
         .read("shared/../outside/secret.md", 0, None)

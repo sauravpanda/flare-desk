@@ -5,7 +5,7 @@
 //! its paths are canonicalized and must stay inside the granted folder (through
 //! symlinks and `..` alike), reads are bounded, and the only write waits for an
 //! approval bound to the exact content it will replace.
-use crate::contract::*;
+use crate::{contract::*, devices::shows_as_it_is};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::path::{Component, Path, PathBuf};
@@ -196,31 +196,34 @@ impl Folder {
     /// Small models prefix paths with the folder's own name ("project/team.md"
     /// for `team.md` in a folder called "project"). The prefix is dropped only
     /// when the folder holds nothing of that name, so a real subfolder (or a
-    /// link) called like its parent is never bypassed. The result goes through
-    /// the same checks as any other path.
-    pub fn normalize<'a>(&self, path: &'a str) -> std::borrow::Cow<'a, str> {
+    /// link) called like its parent is never bypassed. It is dropped as often as
+    /// it is there, so normalizing the result again changes nothing. The result
+    /// goes through the same checks as any other path.
+    pub fn normalize(&self, path: &str) -> String {
+        let mut path = path;
         let Some(label) = self.root.file_name() else {
             return path.into();
         };
-        let mut components = Path::new(path).components();
-        match components.next() {
-            Some(Component::Normal(first))
-                if first == label && std::fs::symlink_metadata(self.root.join(first)).is_err() =>
-            {
-                let rest = components.as_path();
-                if rest.as_os_str().is_empty() {
-                    ".".into()
-                } else {
-                    rest.to_string_lossy().into_owned().into()
-                }
+        if std::fs::symlink_metadata(self.root.join(label)).is_ok() {
+            return path.into();
+        }
+        loop {
+            let mut components = Path::new(path).components();
+            match components.next() {
+                Some(Component::Normal(first)) if first == label => {}
+                _ => return path.into(),
             }
-            _ => path.into(),
+            // It was text before, so it still is.
+            path = components.as_path().to_str().unwrap_or_default();
+            if path.is_empty() {
+                return ".".into();
+            }
         }
     }
     /// A path that exists: canonical (symlinks followed) and inside the root.
     fn resolve_existing(&self, path: &str) -> Result<PathBuf, String> {
         check_relative(path)?;
-        let path = &*self.normalize(path);
+        let path = &self.normalize(path);
         let full = self
             .root
             .join(path)
@@ -233,9 +236,10 @@ impl Folder {
     }
     /// A file to create or replace. Its parent must resolve inside the root
     /// and the file itself may not be a symlink (which could point outside).
+    /// The path is taken as it is: it was normalized when it was proposed, and
+    /// what the user approved must not come to mean another file since.
     fn resolve_for_write(&self, path: &str) -> Result<PathBuf, String> {
         check_relative(path)?;
-        let path = &*self.normalize(path);
         let joined = self.root.join(path);
         let (Some(parent), Some(name)) = (joined.parent(), joined.file_name()) else {
             return Err(Self::outside(path));
@@ -425,6 +429,18 @@ impl Folder {
             })
         })
     }
+    /// The path a proposed note will be written to, and shown with. From then on
+    /// it is used as it is.
+    pub fn note_target(&self, path: &str) -> Result<String, String> {
+        // The user decides by this name, so it has to look like what it is.
+        if !shows_as_it_is(path) {
+            return Err(
+                "\"path\" has a line break or an invisible character in it. Use a plain file name."
+                    .into(),
+            );
+        }
+        Ok(self.normalize(path))
+    }
     /// SHA-256 of the file a note would replace; `None` when it does not exist.
     pub fn version(&self, path: &str) -> Result<Option<String>, String> {
         let file = self.resolve_for_write(path)?;
@@ -435,6 +451,9 @@ impl Folder {
         }
     }
     /// Writes the approved note if the file is still exactly what was approved.
+    /// A new note never replaces a file, even one that appears at the last
+    /// moment. For an approved replacement there is no such guarantee: what
+    /// another program saves between the check and the rename is lost.
     pub fn write_note(
         &self,
         path: &str,
@@ -442,24 +461,44 @@ impl Folder {
         expected: Option<&str>,
     ) -> Result<Value, String> {
         let file = self.resolve_for_write(path)?;
-        if self.version(path)?.as_deref() != expected {
-            return Err(format!(
+        let failed = || format!("\"{path}\" could not be written.");
+        let changed = || {
+            format!(
                 "\"{path}\" changed after it was approved. Nothing was written; propose the note again."
-            ));
-        }
+            )
+        };
         let partial = file.with_file_name(format!(
             ".{}.partial-{}",
             file.file_name().unwrap_or_default().to_string_lossy(),
             id()
         ));
-        std::fs::write(&partial, content).map_err(|_| {
-            let _ = std::fs::remove_file(&partial);
-            format!("\"{path}\" could not be written.")
-        })?;
-        std::fs::rename(&partial, &file).map_err(|_| {
-            let _ = std::fs::remove_file(&partial);
-            format!("\"{path}\" could not be written.")
-        })?;
+        let written = (|| {
+            std::fs::write(&partial, content).map_err(|_| failed())?;
+            // As late as possible, with the text already on the disk.
+            if self.version(path)?.as_deref() != expected {
+                return Err(changed());
+            }
+            #[cfg(test)]
+            if let Some(meanwhile) = AFTER_CHECK.take() {
+                meanwhile(&file);
+            }
+            if expected.is_some() {
+                return std::fs::rename(&partial, &file).map_err(|_| failed());
+            }
+            match publish_new(&partial, &file, content, |from, to| {
+                std::fs::hard_link(from, to)
+            }) {
+                Ok(()) => Ok(()),
+                Err(Unpublished::Exists) => Err(changed()),
+                Err(Unpublished::Failed) => Err(failed()),
+                Err(Unpublished::Incomplete) => Err(format!(
+                    "\"{path}\" could not be written completely. Part of the note may be there."
+                )),
+            }
+        })();
+        // After a rename it is gone already.
+        let _ = std::fs::remove_file(&partial);
+        written?;
         Ok(json!({
             "path": self.display(&file),
             "bytes": content.len(),
@@ -467,6 +506,47 @@ impl Folder {
             "written": true,
         }))
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// What another program does between the last check and the write.
+    #[allow(clippy::type_complexity)]
+    static AFTER_CHECK: std::cell::Cell<Option<Box<dyn FnOnce(&Path)>>> =
+        const { std::cell::Cell::new(None) };
+}
+#[derive(Debug, PartialEq)]
+enum Unpublished {
+    Exists,
+    Failed,
+    Incomplete,
+}
+/// Gives a complete new file its name, without ever replacing one. A second name
+/// for the same file does that at once, and fails when the name is taken.
+/// Some file systems (exFAT, some network shares) have no such links. There the
+/// file is created under its name, which also fails when it is taken, and then
+/// filled. So for a moment, or after a crash, it can be incomplete.
+fn publish_new(
+    partial: &Path,
+    file: &Path,
+    content: &str,
+    link: impl Fn(&Path, &Path) -> std::io::Result<()>,
+) -> Result<(), Unpublished> {
+    use std::io::{ErrorKind::AlreadyExists, Write};
+    match link(partial, file) {
+        Ok(()) => return Ok(()),
+        Err(e) if e.kind() == AlreadyExists => return Err(Unpublished::Exists),
+        Err(_) => {}
+    }
+    let mut created = std::fs::File::create_new(file).map_err(|e| match e.kind() {
+        AlreadyExists => Unpublished::Exists,
+        _ => Unpublished::Failed,
+    })?;
+    // It stays if this fails: by now the name could be another program's file.
+    created
+        .write_all(content.as_bytes())
+        .and_then(|()| created.sync_all())
+        .map_err(|_| Unpublished::Incomplete)
 }
 
 fn is_text(bytes: &[u8]) -> bool {
