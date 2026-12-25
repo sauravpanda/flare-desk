@@ -100,6 +100,7 @@ export function checkFolderTranscript(fixture, result) {
     failures.push("too many tool calls");
   if (
     spec.requireRead &&
+    !result.sources?.length &&
     !calls.some((c) =>
       ["list_files", "search_files", "read_file"].includes(c.name),
     )
