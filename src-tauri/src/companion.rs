@@ -96,6 +96,12 @@ pub struct Options {
     /// machine, but the connection is HTTPS with the normal checks.
     #[cfg(test)]
     pub stand_in: Option<reqwest::Certificate>,
+    /// Stands in for Tailscale Serve, which the Simulator can't use: requests go
+    /// straight to the gateway's port on the same machine, with the headers that
+    /// Serve would add. The address, the pinned key and every signature stay the
+    /// same, and the laptop has no exception for it. No other app build has this.
+    #[cfg(any(test, all(debug_assertions, target_os = "ios", target_abi = "sim")))]
+    pub loopback: Option<u16>,
 }
 
 /// Why something didn't work.
@@ -155,6 +161,8 @@ struct Client {
     limits: Limits,
     keys: Arc<dyn KeyStore>,
     address: String,
+    /// The same, except in the Simulator.
+    base: String,
     host_id: String,
     host_key: Vec<u8>,
     device: String,
@@ -201,8 +209,36 @@ fn http(address: &str, options: &Options) -> Result<reqwest::Client, Problem> {
             .add_root_certificate(authority.clone())
             .resolve(name_in(address), ([127, 0, 0, 1], 0).into()),
     };
+    #[cfg(any(test, all(debug_assertions, target_os = "ios", target_abi = "sim")))]
+    let builder = match options.loopback {
+        None => builder,
+        Some(_) => {
+            let host = address.strip_prefix("https://").unwrap_or_default();
+            let host = header::HeaderValue::from_str(host).map_err(|_| Problem::BadCode)?;
+            let login = header::HeaderValue::from_static("simulator@example.invalid");
+            let serve = [
+                (header::HOST, host),
+                (
+                    header::HeaderName::from_static("tailscale-user-login"),
+                    login,
+                ),
+            ];
+            builder
+                .https_only(false)
+                .default_headers(serve.into_iter().collect())
+        }
+    };
     let _ = address;
     builder.build().map_err(|_| Problem::Unreachable)
+}
+/// Where requests for an address go, which is that address.
+fn base(address: &str, options: &Options) -> String {
+    #[cfg(any(test, all(debug_assertions, target_os = "ios", target_abi = "sim")))]
+    if let Some(port) = options.loopback {
+        return format!("http://127.0.0.1:{port}");
+    }
+    let _ = options;
+    address.into()
 }
 /// The machine's full name in an address `serve_address` accepted.
 fn name_in(address: &str) -> &str {
@@ -226,7 +262,7 @@ impl Client {
             };
             let sent = self
                 .http
-                .post(format!("{}/v1/hello", self.address))
+                .post(format!("{}/v1/hello", self.base))
                 .json(&request)
                 .send()
                 .await;
@@ -276,7 +312,7 @@ impl Client {
         call: Call<'_>,
         signed: bool,
     ) -> Result<Response, Problem> {
-        let url = format!("{}{}", self.address, call.target);
+        let url = format!("{}{}", self.base, call.target);
         let mut request = self.http.request(call.method.clone(), url);
         if signed {
             let header = self.sign(greeting, &call).await?;
@@ -522,6 +558,10 @@ fn read_code(text: &str) -> Result<PairingCode, Problem> {
         && unhex(&code.secret).is_some_and(|secret| secret.len() == 32);
     valid.then_some(code).ok_or(Problem::BadCode)
 }
+/// The ID of the laptop a pairing code is from.
+pub fn laptop_in(code: &str) -> Result<String, Problem> {
+    read_code(code).map(|code| code.host_id)
+}
 /// Accepts an address only in the one spelling that the laptop signs.
 fn address(address: &str) -> Result<(), Problem> {
     match crate::remote::serve_address(address) {
@@ -748,6 +788,7 @@ fn client(laptop: &Laptop, keys: Arc<dyn KeyStore>, options: &Options) -> Result
         limits: options.limits.clone(),
         keys,
         address: laptop.address.clone(),
+        base: base(&laptop.address, options),
         host_id: laptop.id.clone(),
         host_key: unhex(&laptop.public_key).ok_or(Problem::BadCode)?,
         device: laptop.device_id.clone(),

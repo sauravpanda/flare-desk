@@ -1,0 +1,516 @@
+import { test, expect, type Page } from "@playwright/test";
+
+test.use({
+  userAgent:
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148",
+  viewport: { width: 390, height: 844 },
+});
+const settings = {
+  endpoint: "http://127.0.0.1:8080",
+  model: "flare-local",
+  systemPrompt: "Helpful",
+  runtime: "http",
+};
+const summary = (id: string, title: string, state: string, more = {}) => ({
+  id,
+  conversationId: `c-${id}`,
+  title,
+  state,
+  sequence: 1,
+  error: null,
+  cancellation: "none",
+  needsReview: false,
+  model: "m",
+  folder: null,
+  requestedBy: null,
+  ...more,
+});
+const message = (id: string, role: string, text: string, more = {}) => ({
+  id,
+  role,
+  text,
+  interrupted: false,
+  ...more,
+});
+const view = (more = {}): any => ({
+  laptop: "host-1",
+  name: "studio",
+  connection: "connected",
+  tasks: [
+    summary("t1", "Plan the week", "running", { folder: "Notes" }),
+    summary("t2", "Sort the photos", "completed", {
+      requestedBy: "Alex's iPhone",
+    }),
+  ],
+  more: false,
+  busy: true,
+  task: null,
+  live: false,
+  notShown: null,
+  updatedAt: 1_700_000_000_000,
+  unanswered: null,
+  canStop: false,
+  ...more,
+});
+/** Stands in for the phone's Rust host, which owns the connection. */
+class Phone {
+  calls: { command: string; args: any }[] = [];
+  refuse: Record<string, string> = {};
+  answers: Record<string, unknown> = {};
+  status: any = {
+    canPair: true,
+    softwareKey: false,
+    laptop: null,
+    pairing: null,
+    notice: null,
+  };
+  /** What the laptop has. */
+  conversations: Record<string, any> = {
+    t1: {
+      messages: [
+        message("m1", "user", "Plan my week"),
+        message("m2", "tool", "", { tool: "read_file", sources: ["a.md"] }),
+        // Marked so until it is finished, as the host does.
+        message("m3", "assistant", "Monday: **rest**", { interrupted: true }),
+      ],
+      approvals: [],
+    },
+  };
+  constructor(readonly page: Page) {}
+  commands(command: string) {
+    return this.calls.filter((c) => c.command === command);
+  }
+  /** Changes the state, and tells the page as the host does. */
+  async change(change: (status: any) => void) {
+    change(this.status);
+    await this.page.evaluate(() => (window as any).emitChange());
+  }
+  private async reply(command: string, args: any): Promise<unknown> {
+    if (command === "desk_initialize" || command === "desk_snapshot")
+      return {
+        version: 1,
+        deviceId: "phone",
+        conversations: [
+          { id: "local", title: "Kept here", updatedAt: 1, messages: [] },
+        ],
+        tasks: [],
+        settings,
+      };
+    if (command === "desk_models") return { models: [], freeBytes: 1 };
+    if (command === "companion_status") {
+      if (this.refuse[command]) throw this.refuse[command];
+      return this.status;
+    }
+    if (!/^(companion_|plugin:barcode)/.test(command)) return;
+    this.calls.push({ command, args });
+    if (this.refuse[command]) throw this.refuse[command];
+    if (command === "companion_watch") {
+      const { laptop } = this.status;
+      const row = laptop.tasks.find((t: any) => t.id === args.task);
+      const conversation = this.conversations[args.task];
+      if (conversation) {
+        laptop.task = { ...row, ...conversation };
+        laptop.live = true;
+        laptop.canStop = row.state === "running";
+      }
+      void this.change(() => {});
+    }
+    if (command === "companion_unwatch" && this.status.laptop)
+      Object.assign(this.status.laptop, {
+        task: null,
+        live: false,
+        canStop: false,
+      });
+    return this.answers[command];
+  }
+  async open() {
+    await this.page.route("**/v1/models", (route) =>
+      route.fulfill({ json: { data: [{ id: "flare-local" }] } }),
+    );
+    await this.page.exposeFunction("nativeCommand", (command: string, a: any) =>
+      this.reply(command, a),
+    );
+    await this.page.addInitScript(() => {
+      const callbacks: ((event: unknown) => void)[] = [];
+      let changed = -1;
+      Object.assign(window, {
+        isTauri: true,
+        emitChange: () => callbacks[changed]?.({ payload: null }),
+        __TAURI_INTERNALS__: {
+          transformCallback: (callback: (event: unknown) => void) =>
+            callbacks.push(callback) - 1,
+          invoke: (command: string, args: any) => {
+            if (command === "plugin:event|listen") {
+              if (args.event === "companion-changed") changed = args.handler;
+              return Promise.resolve(1);
+            }
+            return (window as any).nativeCommand(command, args ?? {});
+          },
+        },
+        __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: () => {} },
+      });
+    });
+    await this.page.goto("/");
+  }
+  async openLaptop() {
+    await this.open();
+    await this.page
+      .getByRole("radio", { name: /^On (studio|my laptop)$/ })
+      .check();
+  }
+}
+const button = (page: Page, name: string | RegExp) =>
+  page.getByRole("button", { name, exact: true });
+
+test("pairs with a pasted code and shows the digits", async ({ page }) => {
+  const phone = new Phone(page);
+  await phone.openLaptop();
+  await expect(button(page, "Pair with this code")).toBeDisabled();
+  phone.refuse.companion_pair = "bad-code";
+  await page.getByLabel("Or paste the code as text").fill("nonsense");
+  await button(page, "Pair with this code").click();
+  await expect(page.getByRole("alert")).toContainText("isn’t a pairing code");
+  phone.refuse = {};
+  await page.getByLabel("Or paste the code as text").fill('{"v":1}');
+  await page.getByLabel("This phone’s name on the laptop").fill("Alex's phone");
+  await button(page, "Pair with this code").click();
+  await expect
+    .poll(() => phone.commands("companion_pair").at(-1)?.args)
+    .toEqual({ code: '{"v":1}', name: "Alex's phone" });
+
+  await phone.change((s) => (s.pairing = { stage: "connecting" }));
+  await expect(
+    page.getByRole("heading", { name: "Pairing with your laptop" }),
+  ).toBeFocused();
+  await phone.change(
+    (s) => (s.pairing = { stage: "confirm", digits: "482913" }),
+  );
+  await expect(page.getByText("482 913")).toBeVisible();
+  await expect(page.getByText("Digits: 4 8 2 9 1 3")).toBeAttached();
+  await expect(page.getByRole("status")).toContainText(
+    "Confirm on your laptop",
+  );
+  await phone.change(
+    (s) => (s.pairing = { stage: "no-answer", digits: "482913" }),
+  );
+  await button(page, "Try again").click();
+  await expect.poll(() => phone.commands("companion_ask_again").length).toBe(1);
+  for (const [stage, text] of [
+    [{ stage: "refused" }, "Your laptop said no."],
+    [{ stage: "expired" }, "The code has expired."],
+    [{ stage: "failed", reason: "pairing-used" }, "Another phone used this"],
+  ] as const) {
+    await phone.change((s) => (s.pairing = stage));
+    await expect(page.getByRole("status")).toContainText(text);
+  }
+  await button(page, "Back").click();
+  await expect
+    .poll(() => phone.commands("companion_end_pairing").length)
+    .toBe(1);
+  // Paired: the tasks there, and what is left over from before.
+  await phone.change((s) => {
+    s.pairing = null;
+    s.laptop = view();
+    s.notice = { kind: "listed-twice", laptop: "studio" };
+  });
+  await expect(
+    page.getByText(/still list this phone from before/),
+  ).toBeVisible();
+  await button(page, "OK").click();
+  await expect
+    .poll(() => phone.commands("companion_dismiss_notice").length)
+    .toBe(1);
+  await expect(page.getByRole("radio", { name: "On studio" })).toBeChecked();
+  await expect(
+    page.getByRole("region", { name: "Tasks on studio" }),
+  ).toBeVisible();
+});
+
+test("scans a code, and the camera can be cancelled", async ({ page }) => {
+  const phone = new Phone(page);
+  const scan = "plugin:barcode-scanner|scan";
+  const ask = "plugin:barcode-scanner|request_permissions";
+  phone.answers[ask] = { camera: "denied" };
+  await phone.openLaptop();
+  await button(page, "Scan the code").click();
+  await expect(page.getByRole("alert")).toContainText("may not use the camera");
+  expect(phone.commands(scan)).toHaveLength(0);
+
+  phone.answers[ask] = { camera: "granted" };
+  let found = (_: unknown) => {};
+  let failed = (_: unknown) => {};
+  phone.answers[scan] = new Promise((resolve, reject) => {
+    found = resolve;
+    failed = reject;
+  });
+  await button(page, "Scan the code").click();
+  const camera = page.getByRole("dialog", { name: /Point the camera/ });
+  await expect(camera).toBeVisible();
+  // The camera's picture is behind the page.
+  await expect(page.locator("html")).toHaveClass("scanning");
+  await expect(page.locator("#root")).toBeHidden();
+  await page.keyboard.press("Escape");
+  await expect(camera).toHaveCount(0);
+  await expect
+    .poll(() => phone.commands("plugin:barcode-scanner|cancel").length)
+    .toBe(1);
+  failed("cancelled");
+  await expect(page.locator("html")).not.toHaveClass("scanning");
+  await expect(page.getByRole("alert")).toHaveCount(0);
+
+  phone.answers[scan] = new Promise((resolve) => (found = resolve));
+  await button(page, "Scan the code").click();
+  await expect(camera).toBeVisible();
+  found({ content: "the code" });
+  await expect
+    .poll(() => phone.commands("companion_pair").at(-1)?.args.code)
+    .toBe("the code");
+  await expect(camera).toHaveCount(0);
+
+  // The Simulator has no camera, and says where its key is.
+  await phone.change((s) => (s.softwareKey = true));
+  await expect(button(page, "Scan the code")).toHaveCount(0);
+  await expect(page.getByText(/key is in a plain file/)).toBeVisible();
+  // A phone with no place for a key can't pair at all.
+  await phone.change((s) => (s.canPair = false));
+  await expect(page.getByLabel(/code as text/)).toHaveCount(0);
+  await expect(page.getByText(/no safe place for its key/)).toBeVisible();
+});
+
+test("lists, watches and stops a task with the keyboard", async ({ page }) => {
+  const phone = new Phone(page);
+  phone.status.laptop = view({ more: true });
+  await phone.openLaptop();
+  await expect(page.getByText("Connected to studio")).toBeVisible();
+  const row = page.getByRole("button", { name: /Plan the week/ });
+  await expect(row).toContainText("Running · Folder: Notes");
+  await expect(
+    page.getByRole("button", { name: /Sort the photos/ }),
+  ).toContainText("Done · From Alex's iPhone");
+  await button(page, "Show older tasks").click();
+  await expect.poll(() => phone.commands("companion_older").length).toBe(1);
+
+  await row.focus();
+  await page.keyboard.press("Enter");
+  await expect(
+    page.getByRole("heading", { name: "Plan the week" }),
+  ).toBeFocused();
+  await expect(page.getByRole("status")).toHaveText("On studio · Running");
+  const talk = page.getByRole("region", { name: "Conversation on studio" });
+  await expect(talk).toContainText("Monday: rest");
+  await expect(talk).toContainText("ON STUDIO");
+  await expect(talk).toContainText("read_file ran on studio: a.md");
+  await phone.change((s) => {
+    s.laptop.task.messages.at(-1).text += "\n\nTuesday: work";
+  });
+  await expect(talk).toContainText("Tuesday: work");
+
+  await button(page, "Stop on studio").focus();
+  await page.keyboard.press("Enter");
+  await expect
+    .poll(() => phone.commands("companion_stop").at(-1)?.args)
+    .toEqual({ task: "t1" });
+  await phone.change((s) => {
+    s.laptop.tasks[0].state = "cancelled";
+    s.laptop.task.state = "cancelled";
+    s.laptop.canStop = false;
+  });
+  await expect(page.getByRole("status")).toHaveText("On studio · Stopped");
+  await expect(talk.getByText("Response interrupted")).toBeVisible();
+  await expect(button(page, "Stop on studio")).toHaveCount(0);
+  await button(page, "Tasks on studio").click();
+  // Back where the user was.
+  await expect(row).toBeFocused();
+  await expect
+    .poll(() => phone.commands("companion_unwatch").length)
+    .toBeGreaterThan(0);
+});
+
+test("a lost connection keeps the text and disables stopping", async ({
+  page,
+}) => {
+  const phone = new Phone(page);
+  phone.status.laptop = view();
+  await phone.openLaptop();
+  await page.getByRole("button", { name: /Plan the week/ }).click();
+  await expect(button(page, "Stop on studio")).toBeEnabled();
+  await phone.change((s) =>
+    Object.assign(s.laptop, {
+      connection: "unreachable",
+      live: false,
+      canStop: false,
+    }),
+  );
+  await expect(
+    page.getByText("Connection lost. The task keeps running on studio."),
+  ).toBeVisible();
+  await expect(page.getByText(/Last updated at/)).toBeVisible();
+  await expect(page.getByText("Response interrupted")).toHaveCount(0);
+  await expect(page.getByText("Monday: rest")).toBeVisible();
+  await expect(button(page, "Stop on studio")).toBeDisabled();
+  const before = phone.commands("companion_refresh").length;
+  await button(page, "Try again").click();
+  await expect
+    .poll(() => phone.commands("companion_refresh").length)
+    .toBeGreaterThan(before);
+
+  // The request to stop it got no answer.
+  await phone.change((s) => {
+    s.laptop.connection = "connected";
+    s.laptop.unanswered = { id: "op", task: "t1", delivery: "checking" };
+  });
+  await expect(page.getByText(/Checking whether studio got/)).toBeVisible();
+  await expect(button(page, "Send again")).toHaveCount(0);
+  await expect(button(page, "Stop on studio")).toHaveCount(0);
+  await phone.change((s) => (s.laptop.unanswered.delivery = "not-sent"));
+  expect(phone.commands("companion_send_again")).toHaveLength(0);
+  await button(page, "Send again").click();
+  await expect
+    .poll(() => phone.commands("companion_send_again").at(-1)?.args)
+    .toEqual({ operation: "op" });
+  await button(page, "Don’t send").click();
+  await expect
+    .poll(() => phone.commands("companion_dismiss").at(-1)?.args)
+    .toEqual({ operation: "op" });
+});
+
+test("says what has to happen on the laptop, without offering it here", async ({
+  page,
+}) => {
+  const phone = new Phone(page);
+  const note = {
+    id: "a1",
+    kind: "write-note",
+    state: "pending",
+    target: "week.md",
+    content: "Rest on Monday",
+    replacesFile: true,
+    withoutReading: false,
+    laptopOnly: "replaces-file",
+  };
+  phone.status.laptop = view({
+    tasks: [
+      summary("t1", "Write it down", "waiting-for-approval"),
+      summary("t3", "Lost track", "interrupted", { needsReview: true }),
+      summary("t4", "Very long", "completed"),
+    ],
+  });
+  phone.conversations = {
+    t1: { messages: [message("m1", "user", "Write")], approvals: [note] },
+    t3: { messages: [message("m1", "user", "Write")], approvals: [note] },
+  };
+  await phone.openLaptop();
+  await page.getByRole("button", { name: /Write it down/ }).click();
+  const card = page.getByRole("region", { name: "Approve this on studio" });
+  await expect(card).toContainText("replace a file");
+  await expect(card).toContainText("Rest on Monday");
+  await expect(card.getByRole("button")).toHaveCount(0);
+  await button(page, "Tasks on studio").click();
+  await page.getByRole("button", { name: /Lost track/ }).click();
+  await expect(page.getByText(/Check this on studio/)).toBeVisible();
+  await expect(card).toHaveCount(0);
+  await expect(button(page, "Stop on studio")).toHaveCount(0);
+  await button(page, "Tasks on studio").click();
+  await page.getByRole("button", { name: /Very long/ }).click();
+  await phone.change((s) => (s.laptop.notShown = "too-long"));
+  await expect(page.getByText(/too long for the phone/)).toBeVisible();
+});
+
+test("each problem with the laptop says what to do", async ({ page }) => {
+  const phone = new Phone(page);
+  phone.status.laptop = view({ tasks: [] });
+  await phone.openLaptop();
+  for (const [connection, text, pairAgain] of [
+    ["connecting", "Connecting to studio…", false],
+    ["unreachable", "Can’t reach studio.", false],
+    ["other-account", "Tailscale with another account", false],
+    ["update-phone", "Update Flare Desk on this phone.", false],
+    ["update-laptop", "Update Flare Desk on studio.", false],
+    ["not-the-laptop", "This is not the laptop you paired with.", true],
+    ["pair-again", "studio doesn’t know this phone", true],
+    ["removed", "This phone was removed from studio.", true],
+  ] as const) {
+    await phone.change((s) => (s.laptop.connection = connection));
+    await expect(page.getByRole("status").first()).toContainText(text);
+    await expect(button(page, "Pair with this code")).toHaveCount(
+      pairAgain ? 1 : 0,
+    );
+  }
+});
+
+test("losing the laptop closes the open task, and forgetting it says what is left", async ({
+  page,
+}) => {
+  const phone = new Phone(page);
+  phone.status.laptop = view();
+  await phone.openLaptop();
+  await page.getByRole("button", { name: /Plan the week/ }).click();
+  await expect(page.getByText("Monday: rest")).toBeVisible();
+  await phone.change((s) => {
+    s.laptop = view({ connection: "removed", tasks: [], updatedAt: null });
+  });
+  await expect(page.getByText("Monday: rest")).toHaveCount(0);
+  await expect(
+    page.getByText("This phone was removed from studio."),
+  ).toBeVisible();
+
+  await phone.change((s) => (s.laptop = view()));
+  await button(page, "Forget this laptop…").click();
+  await expect(button(page, "Keep it")).toBeFocused();
+  await button(page, "Keep it").click();
+  await button(page, "Forget this laptop…").click();
+  phone.refuse.companion_forget = "key";
+  await button(page, "Forget studio").click();
+  await expect(page.getByRole("alert")).toContainText("key can’t be used");
+  phone.refuse = {};
+  await button(page, "Forget studio").click();
+  await expect.poll(() => phone.commands("companion_forget").length).toBe(2);
+  await phone.change((s) => {
+    s.laptop = null;
+    s.notice = { kind: "still-listed", laptop: "studio" };
+  });
+  await expect(page.getByText(/still lists this phone/)).toBeVisible();
+  await expect(button(page, "Pair with this code")).toBeVisible();
+});
+
+test("work on the phone stays apart, and the background lets go", async ({
+  page,
+}) => {
+  const phone = new Phone(page);
+  phone.status.laptop = view();
+  await phone.openLaptop();
+  await expect(page.getByLabel("Message Flare")).toHaveCount(0);
+  await button(page, "New conversation").click();
+  await expect(
+    page.getByRole("radio", { name: "On this phone" }),
+  ).toBeChecked();
+  await expect(page.getByLabel("Message Flare")).toBeVisible();
+  await expect(page.getByText("Plan the week")).toHaveCount(0);
+
+  const visibility = (state: string) =>
+    page.evaluate((state) => {
+      Object.defineProperty(document, "visibilityState", {
+        value: state,
+        configurable: true,
+      });
+      document.dispatchEvent(new Event("visibilitychange"));
+    }, state);
+  await visibility("hidden");
+  await expect
+    .poll(() => phone.commands("companion_background").length)
+    .toBe(1);
+  expect(phone.commands("companion_foreground")).toHaveLength(0);
+  await visibility("visible");
+  await expect
+    .poll(() => phone.commands("companion_foreground").length)
+    .toBe(1);
+});
+
+test("an app without it shows nothing about a laptop", async ({ page }) => {
+  const phone = new Phone(page);
+  phone.refuse.companion_status = "Command companion_status not found";
+  await phone.open();
+  await expect(page.getByLabel("Message Flare")).toBeVisible();
+  await expect(page.getByRole("radio")).toHaveCount(0);
+  await expect(page.getByRole("alert")).toHaveCount(0);
+});

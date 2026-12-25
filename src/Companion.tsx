@@ -1,0 +1,984 @@
+import {
+  memo,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type FormEvent,
+  type ReactNode,
+} from "react";
+import {
+  AlertTriangle,
+  ArrowLeft,
+  Camera,
+  ChevronRight,
+  FilePen,
+  FileX,
+  Flame,
+  Laptop,
+  Square,
+  Wrench,
+} from "lucide-react";
+import Markdown from "react-markdown";
+import {
+  pairedLaptop,
+  scanner,
+  type LaptopNotice,
+  type LaptopView,
+  type PairingStage,
+  type RemoteApproval,
+  type RemoteMessage,
+  type RemoteState,
+  type RemoteSummary,
+  type RemoteTask,
+} from "./host/companion";
+import { markdownComponents, useFollowEnd } from "./MessageList";
+
+const REFRESH_MS = 10_000;
+const stateNames: Record<RemoteState, string> = {
+  queued: "Waiting to start",
+  running: "Running",
+  "waiting-for-approval": "Waiting for approval",
+  cancelling: "Stopping",
+  cancelled: "Stopped",
+  completed: "Done",
+  failed: "Failed",
+  interrupted: "Interrupted",
+  unknown: "Unknown state",
+};
+const isActive = (state: RemoteState) =>
+  ["queued", "running", "waiting-for-approval", "cancelling"].includes(state);
+const time = (ms: number) =>
+  new Date(ms).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+
+/** What the host's word for a problem means. `laptop` is its name. */
+function explain(error: unknown, laptop = "the laptop") {
+  const reasons: Record<string, string> = {
+    unreachable: `Can’t reach ${laptop}. Check that it is awake, Flare Desk is open, and Tailscale is on for both.`,
+    unanswered: `${laptop} didn’t answer. Try again.`,
+    "not-the-laptop":
+      "That isn’t the laptop the code or this pairing belongs to.",
+    "update-phone": "Update Flare Desk on this phone.",
+    "update-laptop": `Update Flare Desk on ${laptop}.`,
+    "other-laptop": `That code is from another laptop. Forget ${laptop} first.`,
+    "no-key-store": "This phone has no safe place for its key yet.",
+    key: "This phone’s key can’t be used. Unlock the phone and try again.",
+    storage: "This phone’s storage failed. Restart the app and try again.",
+    "bad-code":
+      "That isn’t a pairing code. Copy all of it from Settings → Phones on your laptop.",
+    "bad-name": "Use a name of up to 64 plain characters.",
+    "pairing-used": "Another phone used this code. Make a new one.",
+    unauthorized: "The code is no longer valid. Make a new one.",
+    "identity-changed":
+      "This phone is signed in to Tailscale with another account.",
+    revoked: `This phone was removed from ${laptop}.`,
+    forbidden: `${laptop} doesn’t allow this phone to do that.`,
+    "not-found": `The task isn’t on ${laptop} any more.`,
+    deleted: `The task isn’t on ${laptop} any more.`,
+    "too-many-requests": `${laptop} is busy with other requests. Try again in a moment.`,
+    unsettled: "Settle the request before this one first.",
+  };
+  return (
+    (typeof error === "string" && reasons[error]) ||
+    `Something went wrong with ${laptop}. Try again.`
+  );
+}
+
+/** A problem that only pairing again can solve. */
+const needsPairing = ({ connection }: LaptopView) =>
+  ["not-the-laptop", "pair-again", "removed"].includes(connection);
+function connectionText({ connection, name, task }: LaptopView) {
+  switch (connection) {
+    case "connecting":
+      return `Connecting to ${name}…`;
+    case "connected":
+      return `Connected to ${name}`;
+    case "unreachable":
+      return task && isActive(task.state)
+        ? `Connection lost. The task keeps running on ${name}.`
+        : explain("unreachable", name);
+    case "not-the-laptop":
+      return "This is not the laptop you paired with. Nothing was sent.";
+    case "other-account":
+      return explain("identity-changed");
+    case "update-phone":
+    case "update-laptop":
+      return explain(connection, name);
+    case "pair-again":
+      return `${name} doesn’t know this phone any more.`;
+    case "removed":
+      return `This phone was removed from ${name}.`;
+    case "forgotten":
+      return `${name} isn’t fully removed from this phone yet.`;
+  }
+}
+
+/** One action at a time, and what went wrong with the last one. */
+function useAction(laptop?: string) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  async function run(action: () => Promise<unknown>) {
+    setBusy(true);
+    setError("");
+    try {
+      await action();
+    } catch (problem) {
+      setError(explain(problem, laptop));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return { busy, error, run, setError };
+}
+const Alert = ({ text }: { text: string }) =>
+  text ? (
+    <p role="alert" className="companion-error">
+      {text}
+    </p>
+  ) : null;
+
+/** A heading that takes the focus when its screen opens, for screen readers. */
+function ScreenTitle({ children }: { children: ReactNode }) {
+  const title = useRef<HTMLHeadingElement>(null);
+  useEffect(() => title.current?.focus({ preventScroll: true }), []);
+  return (
+    <h1 ref={title} tabIndex={-1}>
+      {children}
+    </h1>
+  );
+}
+
+// ------------------------------------------------------------------ Pairing
+
+/** The camera's picture is behind the page, so all but this is hidden. */
+function ScanDialog({ onCancel }: { onCancel: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const root = document.documentElement;
+    root.classList.add("scanning");
+    dialog.current?.showModal();
+    return () => root.classList.remove("scanning");
+  }, []);
+  return (
+    <dialog
+      ref={dialog}
+      className="scan-dialog"
+      aria-labelledby="scan-title"
+      onCancel={(e) => {
+        e.preventDefault();
+        onCancel();
+      }}
+    >
+      <p id="scan-title">Point the camera at the code on your laptop.</p>
+      <button type="button" className="secondary" onClick={onCancel}>
+        Cancel
+      </button>
+    </dialog>
+  );
+}
+
+const usualName = () =>
+  /iPad|Macintosh/.test(navigator.userAgent)
+    ? "iPad"
+    : /Android/.test(navigator.userAgent)
+      ? "Android phone"
+      : "iPhone";
+
+function PairForm({
+  laptop,
+  softwareKey,
+}: {
+  laptop?: string;
+  softwareKey: boolean;
+}) {
+  const [code, setCode] = useState("");
+  const [name, setName] = useState(usualName);
+  const [scanning, setScanning] = useState(false);
+  const { busy, error, run, setError } = useAction(laptop);
+  const scan = useRef(0);
+  // Leaving the screen turns the camera off.
+  useEffect(
+    () => () => {
+      if (scan.current) void scanner?.cancel().catch(() => {});
+    },
+    [],
+  );
+  const pair = (text: string) =>
+    run(() => pairedLaptop!.pair(text, name.trim()));
+  async function startScan() {
+    const number = Date.now();
+    scan.current = number;
+    setError("");
+    try {
+      const allowed = await scanner!.allowed();
+      if (scan.current !== number) return;
+      if (!allowed) {
+        scan.current = 0;
+        setError(
+          "Flare Desk may not use the camera. Allow it in the Settings app, or paste the code.",
+        );
+        return;
+      }
+      setScanning(true);
+      const text = await scanner!.scan();
+      if (scan.current !== number) return;
+      endScan();
+      await pair(text);
+    } catch {
+      // Cancelling ends here too, after it has cleared the number.
+      if (scan.current !== number) return;
+      endScan();
+      setError("The camera didn’t start. Paste the code instead.");
+    }
+  }
+  function endScan() {
+    scan.current = 0;
+    setScanning(false);
+  }
+  function submit(e: FormEvent) {
+    e.preventDefault();
+    if (!busy && code.trim() && name.trim()) void pair(code);
+  }
+  return (
+    <form className="companion-pair" onSubmit={submit}>
+      <p>On your laptop, open Settings → Phones and choose “Pair a phone”.</p>
+      <label>
+        This phone’s name on the laptop
+        <input
+          required
+          maxLength={64}
+          autoComplete="off"
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+        />
+      </label>
+      {/* The Simulator, the only app with such a key, has no camera. */}
+      {scanner && !softwareKey && (
+        <button
+          type="button"
+          className="primary"
+          disabled={busy || !name.trim()}
+          onClick={() => void startScan()}
+        >
+          <Camera size={16} aria-hidden="true" /> Scan the code
+        </button>
+      )}
+      <label>
+        {scanner && !softwareKey
+          ? "Or paste the code as text"
+          : "Paste the code as text"}
+        <textarea
+          rows={3}
+          value={code}
+          autoCapitalize="off"
+          autoComplete="off"
+          autoCorrect="off"
+          spellCheck={false}
+          onChange={(e) => setCode(e.target.value)}
+        />
+      </label>
+      <button
+        type="submit"
+        className="secondary"
+        disabled={busy || !code.trim() || !name.trim()}
+      >
+        Pair with this code
+      </button>
+      <Alert text={error} />
+      {scanning && (
+        <ScanDialog
+          onCancel={() => {
+            endScan();
+            void scanner!.cancel().catch(() => {});
+          }}
+        />
+      )}
+    </form>
+  );
+}
+
+function PairingProgress({
+  progress,
+  laptop,
+}: {
+  progress: PairingStage;
+  laptop?: string;
+}) {
+  const digits = "digits" in progress ? progress.digits : "";
+  const text = {
+    connecting: "Connecting to your laptop…",
+    confirm:
+      "Confirm on your laptop. Allow it only if it shows the same digits.",
+    "no-answer":
+      "Your laptop stopped answering. If you allowed this phone there, try again.",
+    refused: "Your laptop said no.",
+    expired: "The code has expired. Make a new one on your laptop.",
+    failed: progress.stage === "failed" ? explain(progress.reason, laptop) : "",
+  }[progress.stage];
+  const waiting = ["connecting", "confirm"].includes(progress.stage);
+  return (
+    <section className="companion-pair" aria-labelledby="pairing-title">
+      <ScreenTitle>
+        <span id="pairing-title">Pairing with your laptop</span>
+      </ScreenTitle>
+      <p role="status">{text}</p>
+      {digits && (
+        <p className="companion-digits">
+          <span aria-hidden="true">
+            {digits.slice(0, 3)} {digits.slice(3)}
+          </span>
+          <span className="visually-hidden">
+            Digits: {digits.split("").join(" ")}
+          </span>
+        </p>
+      )}
+      <div className="companion-actions">
+        {progress.stage === "no-answer" && (
+          <button
+            type="button"
+            className="primary"
+            onClick={() => void pairedLaptop!.askAgain().catch(() => {})}
+          >
+            Try again
+          </button>
+        )}
+        <button
+          type="button"
+          className="secondary"
+          onClick={() => void pairedLaptop!.endPairing().catch(() => {})}
+        >
+          {waiting || progress.stage === "no-answer" ? "Cancel" : "Back"}
+        </button>
+      </div>
+    </section>
+  );
+}
+
+function Notice({ notice }: { notice: LaptopNotice }) {
+  const { laptop, kind } = notice;
+  const text = {
+    "listed-twice": `${laptop} may still list this phone from before as well. You can remove the old entry there, in Settings → Phones.`,
+    "still-listed": `${laptop} was forgotten here but still lists this phone. Remove it there too, in Settings → Phones.`,
+    "maybe-listed": `${laptop} was forgotten here but may still list this phone. Check there, in Settings → Phones.`,
+  }[kind];
+  return (
+    <div className="companion-note" role="status">
+      <p>{text}</p>
+      <button
+        type="button"
+        className="secondary"
+        onClick={() => void pairedLaptop!.dismissNotice().catch(() => {})}
+      >
+        OK
+      </button>
+    </div>
+  );
+}
+
+// --------------------------------------------------------------- The laptop
+
+function ConnectionLine({ laptop }: { laptop: LaptopView }) {
+  const { connection, name, updatedAt } = laptop;
+  const { busy, run } = useAction(name);
+  const connected = connection === "connected";
+  return (
+    <div className={`companion-connection ${connected ? "is-connected" : ""}`}>
+      <p role="status">{connectionText(laptop)}</p>
+      {!connected && updatedAt !== null && (
+        <small>Last updated at {time(updatedAt)}</small>
+      )}
+      {[
+        "unreachable",
+        "other-account",
+        "update-phone",
+        "update-laptop",
+      ].includes(connection) && (
+        <button
+          type="button"
+          className="secondary"
+          disabled={busy}
+          // What comes of it is shown as the connection.
+          onClick={() =>
+            void run(() => pairedLaptop!.refresh().catch(() => {}))
+          }
+        >
+          {busy ? "Trying…" : "Try again"}
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** A request to stop a task that got no answer. */
+function Unanswered({ laptop }: { laptop: LaptopView }) {
+  const { name, unanswered, tasks } = laptop;
+  const { busy, error, run } = useAction(name);
+  if (!unanswered) return null;
+  const title = tasks.find((t) => t.id === unanswered.task)?.title;
+  const what = title ? `the request to stop “${title}”` : "your request";
+  return (
+    <div className="companion-note">
+      <p role="status">
+        {unanswered.delivery === "checking"
+          ? `Checking whether ${name} got ${what}…`
+          : `${name} didn’t get ${what}. Send it again?`}
+      </p>
+      {unanswered.delivery === "not-sent" && (
+        <div className="companion-actions">
+          <button
+            type="button"
+            className="primary"
+            disabled={busy}
+            onClick={() =>
+              void run(() => pairedLaptop!.sendAgain(unanswered.id))
+            }
+          >
+            Send again
+          </button>
+          <button
+            type="button"
+            className="secondary"
+            disabled={busy}
+            onClick={() => void run(() => pairedLaptop!.dismiss(unanswered.id))}
+          >
+            Don’t send
+          </button>
+        </div>
+      )}
+      <Alert text={error} />
+    </div>
+  );
+}
+
+function Forget({ name }: { name: string }) {
+  const [asking, setAsking] = useState(false);
+  const { busy, error, run } = useAction(name);
+  return (
+    <div className="companion-forget">
+      {asking ? (
+        <>
+          <p>
+            Forget {name}? Its tasks and conversations stay there. To see them
+            here again, you have to pair again.
+          </p>
+          <div className="companion-actions">
+            <button
+              type="button"
+              className="secondary danger"
+              disabled={busy}
+              onClick={() => void run(() => pairedLaptop!.forget())}
+            >
+              {busy ? "Forgetting…" : `Forget ${name}`}
+            </button>
+            <button
+              type="button"
+              className="secondary"
+              autoFocus
+              disabled={busy}
+              onClick={() => setAsking(false)}
+            >
+              Keep it
+            </button>
+          </div>
+        </>
+      ) : (
+        <button
+          type="button"
+          className="secondary"
+          onClick={() => setAsking(true)}
+        >
+          Forget this laptop…
+        </button>
+      )}
+      <Alert text={error} />
+    </div>
+  );
+}
+
+const summaryLine = (task: RemoteSummary) =>
+  [
+    task.needsReview ? "Needs your review there" : stateNames[task.state],
+    task.folder && `Folder: ${task.folder}`,
+    task.requestedBy && `From ${task.requestedBy}`,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
+function TaskList({
+  laptop,
+  returnTo,
+  onOpen,
+}: {
+  laptop: LaptopView;
+  /** The task that was open, which gets the focus back. */
+  returnTo: string | null;
+  onOpen: (task: string) => void;
+}) {
+  const { name, tasks, more, connection } = laptop;
+  const { busy, error, run } = useAction(name);
+  const before = useRef<HTMLButtonElement>(null);
+  useEffect(() => before.current?.focus(), []);
+  const connected = connection === "connected";
+  return (
+    <section aria-label={`Tasks on ${name}`}>
+      <h2>Tasks on {name}</h2>
+      {tasks.length > 0 ? (
+        <ul className="companion-tasks">
+          {tasks.map((task) => (
+            <li key={task.id}>
+              <button
+                type="button"
+                ref={task.id === returnTo ? before : undefined}
+                onClick={() => onOpen(task.id)}
+              >
+                <span>
+                  <strong>{task.title}</strong>
+                  <small>{summaryLine(task)}</small>
+                </span>
+                <ChevronRight size={16} aria-hidden="true" />
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p>
+          {connected
+            ? `No tasks on ${name} yet.`
+            : `Tasks appear here once this phone reaches ${name}.`}
+        </p>
+      )}
+      {more && (
+        <button
+          type="button"
+          className="secondary"
+          disabled={busy || !connected}
+          onClick={() => void run(() => pairedLaptop!.older())}
+        >
+          {busy ? "Loading…" : "Show older tasks"}
+        </button>
+      )}
+      <Alert text={error} />
+    </section>
+  );
+}
+
+// ----------------------------------------------------------------- One task
+
+const RemoteMessageItem = memo(
+  function RemoteMessageItem({
+    message: m,
+    laptop,
+    working,
+  }: {
+    message: RemoteMessage;
+    laptop: string;
+    /** This is the answer being written. */
+    working: boolean;
+  }) {
+    if (m.role === "tool" || m.role === "host-note")
+      return (
+        <p className="host-note">
+          {m.failed ? (
+            <AlertTriangle size={12} aria-hidden="true" />
+          ) : (
+            <Wrench size={12} aria-hidden="true" />
+          )}
+          <span>
+            {m.role === "host-note"
+              ? m.text
+              : `${m.tool ?? "A tool"} ${m.failed ? "failed" : "ran"} on ${laptop}`}
+            {!!m.sources?.length && `: ${m.sources.join(", ")}`}
+          </span>
+        </p>
+      );
+    const answer = m.role === "assistant";
+    // A turn that only used tools says nothing itself.
+    if (!m.text && !working && !m.interrupted && !m.page) return null;
+    return (
+      <article className={`message ${answer ? "assistant" : "user"}`}>
+        <div className="message-avatar" aria-hidden="true">
+          {answer ? <Flame size={18} /> : "Y"}
+        </div>
+        <div className="message-body">
+          <div className="message-name">
+            {answer ? "Flare" : m.role === "user" ? "You" : "Message"}
+            {answer && <span>ON {laptop.toUpperCase()}</span>}
+          </div>
+          <div className="markdown">
+            <Markdown components={markdownComponents}>
+              {m.text || (working ? "Thinking…" : "")}
+            </Markdown>
+          </div>
+          {m.page && <small>With the page “{m.page.title}”</small>}
+          {m.interrupted && !working && (
+            <small className="interrupted">Response interrupted</small>
+          )}
+          {m.unreadFile && (
+            <p className="no-write">
+              <FileX size={12} aria-hidden="true" />
+              <span>
+                No file was read for this answer, not even {m.unreadFile}.
+              </span>
+            </p>
+          )}
+        </div>
+      </article>
+    );
+  },
+  // Every update brings new objects. Only the text of the last one grows.
+  (prev, next) =>
+    prev.laptop === next.laptop &&
+    prev.working === next.working &&
+    prev.message.id === next.message.id &&
+    prev.message.text === next.message.text &&
+    prev.message.interrupted === next.message.interrupted &&
+    prev.message.failed === next.message.failed &&
+    prev.message.unreadFile === next.message.unreadFile,
+);
+
+function PendingApproval({
+  approval,
+  laptop,
+}: {
+  approval: RemoteApproval;
+  laptop: string;
+}) {
+  const why = {
+    "not-allowed": "This phone may not approve notes.",
+    "replaces-file":
+      "The note would replace a file, which this phone can’t show.",
+    "folder-not-shared": "The folder is no longer shared.",
+    "not-offered": "",
+    unknown: "",
+  }[approval.laptopOnly ?? "not-allowed"];
+  return (
+    <section className="approval-card" aria-label={`Approve this on ${laptop}`}>
+      <header>
+        <FilePen size={16} aria-hidden="true" />
+        <div>
+          <strong>Approve this on {laptop}</strong>
+          <small>{why}</small>
+        </div>
+      </header>
+      {approval.kind === "write-note" && (
+        <>
+          <p className="approval-source">
+            {approval.replacesFile ? "Replaces" : "Creates"} {approval.target}
+          </p>
+          {approval.withoutReading && (
+            <p className="approval-warning">
+              <AlertTriangle size={13} aria-hidden="true" />
+              <span>Written without reading any file in the folder.</span>
+            </p>
+          )}
+          <pre>{approval.content}</pre>
+        </>
+      )}
+    </section>
+  );
+}
+
+function Conversation({
+  task,
+  laptop,
+}: {
+  task: RemoteTask;
+  laptop: LaptopView;
+}) {
+  const { name } = laptop;
+  const last = task.messages.at(-1);
+  // By its state, not the connection: a task goes on while the phone is away,
+  // and until it ends the laptop marks its answer as interrupted.
+  const working = isActive(task.state);
+  return (
+    <>
+      {/* Not a live region: a growing answer would be read out all the time. */}
+      <section
+        className="messages"
+        aria-label={`Conversation on ${name}`}
+        aria-busy={working}
+      >
+        {task.messages.map((message) => (
+          <RemoteMessageItem
+            key={message.id}
+            message={message}
+            laptop={name}
+            working={
+              working && message === last && message.role === "assistant"
+            }
+          />
+        ))}
+      </section>
+      <div className="companion-body">
+        {task.needsReview ? (
+          <div className="companion-note">
+            <p>
+              Check this on {name}. It isn’t known whether the last action there
+              was carried out.
+            </p>
+          </div>
+        ) : (
+          task.state === "waiting-for-approval" &&
+          task.approvals
+            .filter((a) => a.state === "pending")
+            .map((a) => (
+              <PendingApproval key={a.id} approval={a} laptop={name} />
+            ))
+        )}
+        {task.error && !task.needsReview && (
+          <p className="companion-error">{task.error}</p>
+        )}
+        {task.cancellation === "client-disconnected-backend-unconfirmed" && (
+          <p>
+            The request was closed. It isn’t confirmed that the model stopped.
+          </p>
+        )}
+      </div>
+    </>
+  );
+}
+
+function notShownText({ notShown, name }: LaptopView) {
+  switch (notShown) {
+    case "deleted":
+      return `This task isn’t on ${name} any more.`;
+    case "too-long":
+      return `This conversation is too long for the phone. Read it on ${name}.`;
+    case "refused":
+      return `${name} doesn’t show this task to the phone.`;
+    default:
+      return "Loading the conversation…";
+  }
+}
+
+function TaskScreen({
+  id,
+  laptop,
+  onBack,
+}: {
+  id: string;
+  laptop: LaptopView;
+  onBack: () => void;
+}) {
+  const { name } = laptop;
+  const scroller = useRef<HTMLDivElement>(null);
+  const task = laptop.task?.id === id ? laptop.task : null;
+  const summary = task ?? laptop.tasks.find((t) => t.id === id);
+  const { busy, error, run } = useAction(name);
+  useFollowEnd(
+    scroller,
+    task ? id : null,
+    task?.messages.length ?? 0,
+    task?.messages.at(-1)?.text,
+  );
+  // A request to stop it is on its way or unsettled.
+  const asked = laptop.unanswered?.task === id;
+  const stoppable =
+    task &&
+    !task.needsReview &&
+    ["queued", "running", "waiting-for-approval"].includes(task.state);
+  return (
+    <>
+      <div className="companion-top">
+        <button type="button" className="companion-back" onClick={onBack}>
+          <ArrowLeft size={16} aria-hidden="true" /> Tasks on {name}
+        </button>
+        <ScreenTitle>{summary?.title ?? "Task"}</ScreenTitle>
+        <p role="status">
+          On {name}
+          {summary && ` · ${stateNames[summary.state]}`}
+        </p>
+      </div>
+      <div className="main-content" ref={scroller}>
+        {task ? (
+          <Conversation task={task} laptop={laptop} />
+        ) : (
+          <p className="companion-body" role="status">
+            {notShownText(laptop)}
+          </p>
+        )}
+      </div>
+      <div className="companion-bar">
+        {laptop.connection !== "connected" && (
+          <ConnectionLine laptop={laptop} />
+        )}
+        <Unanswered laptop={laptop} />
+        <Alert text={error} />
+        {stoppable && !asked && (
+          <button
+            type="button"
+            className="secondary"
+            disabled={busy || !laptop.canStop}
+            onClick={() =>
+              void run(() =>
+                pairedLaptop!.stop(id).catch((problem) => {
+                  // The unanswered request is shown instead.
+                  if (problem !== "unanswered") throw problem;
+                }),
+              )
+            }
+          >
+            <Square size={14} fill="currentColor" aria-hidden="true" />
+            {busy ? "Stopping…" : `Stop on ${name}`}
+          </button>
+        )}
+      </div>
+    </>
+  );
+}
+
+/** The laptop this phone is paired with: pairing, its tasks, and one of them. */
+export default function Companion() {
+  const { status, problem } = useSyncExternalStore(
+    pairedLaptop!.subscribe,
+    pairedLaptop!.getState,
+  );
+  const laptop = status?.laptop ?? null;
+  const pairing = status?.pairing ?? null;
+  const [open, setOpen] = useState<string | null>(null);
+  const [returnTo, setReturnTo] = useState<string | null>(null);
+  const usable = !!laptop && !pairing && !needsPairing(laptop);
+  const id = laptop?.laptop;
+  const task = usable && laptop.connection !== "forgotten" ? open : null;
+  // Pairing, or losing the laptop, closes what was open.
+  if (open && status && !task) setOpen(null);
+  useEffect(() => {
+    if (!task) return;
+    void pairedLaptop!.show(task).catch(() => {});
+    return () => {
+      void pairedLaptop!.show(null).catch(() => {});
+    };
+  }, [task, id]);
+  // An open task has its own stream. The list has none, so it is asked for.
+  const listing =
+    usable &&
+    !task &&
+    ["connecting", "connected", "unreachable"].includes(laptop.connection);
+  useEffect(() => {
+    if (!listing) return;
+    let timer: ReturnType<typeof setTimeout>;
+    let current = true;
+    async function refresh() {
+      if (document.visibilityState === "visible")
+        await pairedLaptop!.refresh().catch(() => {});
+      if (current) timer = setTimeout(refresh, REFRESH_MS);
+    }
+    void refresh();
+    return () => {
+      current = false;
+      clearTimeout(timer);
+    };
+  }, [listing, id]);
+
+  if (laptop && task)
+    return (
+      <TaskScreen
+        key={task}
+        id={task}
+        laptop={laptop}
+        onBack={() => {
+          setReturnTo(task);
+          setOpen(null);
+        }}
+      />
+    );
+  return (
+    <div className="main-content">
+      <div className="companion-body">
+        <Alert text={problem && explain(problem)} />
+        {status?.notice && <Notice notice={status.notice} />}
+        {pairing ? (
+          <PairingProgress progress={pairing} laptop={laptop?.name} />
+        ) : laptop ? (
+          <>
+            <h1>
+              <Laptop size={20} aria-hidden="true" /> {laptop.name}
+            </h1>
+            <ConnectionLine laptop={laptop} />
+            <Unanswered laptop={laptop} />
+            {needsPairing(laptop) ? (
+              <>
+                <h2>Pair again</h2>
+                <PairForm
+                  laptop={laptop.name}
+                  softwareKey={!!status?.softwareKey}
+                />
+              </>
+            ) : (
+              laptop.connection !== "forgotten" && (
+                <TaskList
+                  laptop={laptop}
+                  returnTo={returnTo}
+                  onOpen={setOpen}
+                />
+              )
+            )}
+            {laptop.connection !== "removed" && <Forget name={laptop.name} />}
+          </>
+        ) : (
+          status && (
+            <>
+              <h1>
+                <Laptop size={20} aria-hidden="true" /> Your laptop
+              </h1>
+              <p>
+                Follow the tasks on your laptop from here, over your own
+                Tailscale network. They run there, not on this phone.
+              </p>
+              {status.canPair ? (
+                <PairForm softwareKey={status.softwareKey} />
+              ) : (
+                <p role="status">{explain("no-key-store")}</p>
+              )}
+            </>
+          )
+        )}
+        {status?.softwareKey && (
+          <p>
+            <small>
+              Test app: this phone’s key is in a plain file, not in secure
+              hardware.
+            </small>
+          </p>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export type Place = "phone" | "laptop";
+/** Where the work in front of the user runs. Nothing without a paired laptop's host. */
+export function PlaceSwitch({
+  place,
+  onChange,
+}: {
+  place: Place;
+  onChange: (place: Place) => void;
+}) {
+  // Only the name, so a streaming answer doesn't render the whole app again.
+  const name = useSyncExternalStore(pairedLaptop!.subscribe, () => {
+    const { status } = pairedLaptop!.getState();
+    return status ? (status.laptop?.name ?? "my laptop") : null;
+  });
+  if (name === null) return null;
+  return (
+    <fieldset className="place-switch">
+      <legend className="visually-hidden">Where work runs</legend>
+      <div className="segmented">
+        {(["phone", "laptop"] as const).map((value) => (
+          <label key={value}>
+            <input
+              type="radio"
+              name="place"
+              value={value}
+              checked={place === value}
+              onChange={() => onChange(value)}
+            />
+            <span>On {value === "phone" ? "this phone" : name}</span>
+          </label>
+        ))}
+      </div>
+    </fieldset>
+  );
+}

@@ -121,7 +121,8 @@ Rules:
 - Nothing in the ceremony names the laptop. The phone calls it by the first part of its address, such as "studio", which is only a label on the phone.
 - The device row is written only after the laptop confirms.
 - Scanning uses Tauri's barcode scanner plugin, which needs `NSCameraUsageDescription`. Desk does not register a link scheme for pairing: iOS lets another app claim the same custom scheme, and the link would carry the secret.
-- A phone can pair with several laptops in the data model. The first interface shows one.
+- A phone can pair with several laptops in the data model. The first interface shows one, and refuses a code from another laptop until the first is forgotten, so no pairing is out of sight.
+- The camera is drawn behind the page, which becomes see-through except for a label and **Cancel**. The plugin's own full-screen view has no way to cancel.
 
 ### Pairing again
 
@@ -381,27 +382,28 @@ There are two optional fields, so the contract version stays 1: `Task.remote { d
 
 ### Files
 
-| File                                              | Change                                                                                                                                                                                         |
-| ------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `src-tauri/src/remote.rs` (new)                   | Wire types, the projection from host types, signed text, verification, error codes. Built on every platform                                                                                    |
-| `src-tauri/src/keys.rs` (new)                     | The `KeyStore` trait and its implementations                                                                                                                                                   |
-| `src-tauri/src/devices.rs` (new)                  | Records of paired phones and laptops, and the rules for changing them                                                                                                                          |
-| `src-tauri/src/gateway.rs` (new)                  | Listener, checks, limits, pairing, endpoints, streams. Desktop and tests                                                                                                                       |
-| `src-tauri/src/phones.rs` (new)                   | The `phones_*` commands, the dialog that asks about a phone, and the drawing of the code. Desktop                                                                                              |
-| `src-tauri/src/companion.rs` (new)                | The phone's client: address rules, hello, signing, reconnecting, unanswered operations. Mobile and tests                                                                                       |
-| `src-tauri/src/host.rs`                           | `submit_remote` and `approve_remote`, and a shared inner submit. No change to the worker loop                                                                                                  |
-| `src-tauri/src/lib.rs`                            | `companion_*` commands on mobile, gateway start-up, and resume and suspend for the companion                                                                                                   |
-| `src-tauri/src/export.rs`, `diagnostics.rs`       | Drop `remote` and `decidedBy` from exports. Add the two diagnostic facts                                                                                                                       |
-| `src-tauri/Cargo.toml`                            | `axum` (`default-features = false`, with `http1`, `json`, `tokio`) and `hyper` for desktop, `ring`, `qrcode`, `security-framework` for Apple, `keyring-core` with stores for Windows and Linux |
-| `src-tauri/gen/apple/project.yml`, `Info.plist`   | `NSCameraUsageDescription` and `NSFaceIDUsageDescription`                                                                                                                                      |
-| `src-tauri/capabilities/companion.json` (new)     | `barcode-scanner:allow-scan` and `allow-cancel`, for iOS only                                                                                                                                  |
-| `src/host/companion.ts` (new)                     | Typed calls and a subscription to `companion-changed` events                                                                                                                                   |
-| `src/PairedPhones.tsx`, `src/Companion.tsx` (new) | The laptop's settings section, and the phone's laptop screens                                                                                                                                  |
-| `src/App.tsx`                                     | The "On this phone / On my laptop" switch                                                                                                                                                      |
+| File                                                | Change                                                                                                                                                                                                      |
+| --------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `src-tauri/src/remote.rs` (new)                     | Wire types, the projection from host types, signed text, verification, error codes. Built on every platform                                                                                                 |
+| `src-tauri/src/keys.rs` (new)                       | The `KeyStore` trait and its implementations                                                                                                                                                                |
+| `src-tauri/src/devices.rs` (new)                    | Records of paired phones and laptops, and the rules for changing them                                                                                                                                       |
+| `src-tauri/src/gateway.rs` (new)                    | Listener, checks, limits, pairing, endpoints, streams. Desktop and tests                                                                                                                                    |
+| `src-tauri/src/phones.rs` (new)                     | The `phones_*` commands, the dialog that asks about a phone, and the drawing of the code. Desktop                                                                                                           |
+| `src-tauri/src/companion.rs` (new)                  | The phone's client: address rules, hello, signing, reconnecting, unanswered operations. Mobile and tests                                                                                                    |
+| `src-tauri/src/laptop.rs` (new)                     | The `companion_*` commands, the one open laptop, and how far a pairing is. Mobile and tests                                                                                                                 |
+| `src-tauri/src/host.rs`                             | `submit_remote` and `approve_remote`, and a shared inner submit. No change to the worker loop                                                                                                               |
+| `src-tauri/src/lib.rs`                              | `companion_*` commands on mobile, and start-up of the gateway and the companion. The page says when it is hidden or shown again, since iOS reports a glance at Control Center as leaving but not the return |
+| `src-tauri/src/export.rs`, `diagnostics.rs`         | Drop `remote` and `decidedBy` from exports. Add the two diagnostic facts                                                                                                                                    |
+| `src-tauri/Cargo.toml`                              | `axum` (`default-features = false`, with `http1`, `json`, `tokio`) and `hyper` for desktop, `ring`, `qrcode`, `security-framework` for Apple, `keyring-core` with stores for Windows and Linux              |
+| `src-tauri/gen/apple/project.yml`, `Info.plist`     | `NSCameraUsageDescription` and `NSFaceIDUsageDescription`                                                                                                                                                   |
+| `src-tauri/capabilities/debug/companion.json` (new) | `barcode-scanner:allow-scan`, `allow-cancel` and `allow-request-permissions`, for iOS debug builds only                                                                                                     |
+| `src/host/companion.ts` (new)                       | Typed calls and a subscription to `companion-changed` events                                                                                                                                                |
+| `src/PairedPhones.tsx`, `src/Companion.tsx` (new)   | The laptop's settings section, and the phone's laptop screens                                                                                                                                               |
+| `src/App.tsx`                                       | The "On this phone / On my laptop" switch                                                                                                                                                                   |
 
 `companion.ts` does not implement `DeskHost`. Most of that interface has no remote meaning, and a shared one would invite sending a laptop task to the phone's own host.
 
-**No change to the content security policy.** #9 asked for a trusted host in the API client and the policy. The connection is made in Rust, so the page needs no network permission, and page content has no way to change the address. `endpoint()` in `runtime.rs` keeps its loopback-only rule. The companion's client is separate: HTTPS only, no redirects, no proxy, and normal certificate checks with no way to skip them. Only a debug Simulator build also accepts `http://127.0.0.1`, and only a debug desktop build started with a developer option accepts it without the Tailscale name and login. Release builds contain neither exception.
+**No change to the content security policy.** #9 asked for a trusted host in the API client and the policy. The connection is made in Rust, so the page needs no network permission, and page content has no way to change the address. `endpoint()` in `runtime.rs` keeps its loopback-only rule. The companion's client is separate: HTTPS only, no redirects, no proxy, and normal certificate checks with no way to skip them. The one exception is a debug build for the Simulator, which can reach the gateway on the same Mac without Tailscale: see [Two apps on one Mac](#two-apps-on-one-mac). The laptop has no exception.
 
 **iOS networking.** Apple's definition of a local network leaves out VPN interfaces ([TN3179](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy)), so reaching a tailnet address should not raise the local network prompt. App Transport Security is described for Apple's URL Loading System, which a Rust client doesn't use, and the connection is HTTPS in any case. Both are readings of the documentation, to be checked on a real phone; the Simulator doesn't implement local network privacy. Tailscale for iOS needs iOS 16, one version above Desk's minimum.
 
@@ -437,6 +439,16 @@ The phone always names where work runs: **On this phone** or **On Studio**. Lapt
 - **Leak checks:** fill a store with marker strings in every private field, then assert that none appears in any response, log line, export or diagnostic report.
 - **Interface:** Playwright with simulated IPC, as the current tests do, for each row in the table above.
 - **Two apps on one Mac:** the desktop app and the iOS Simulator over loopback, with a pasted code. This exercises the interface and lifecycle, not Tailscale.
+
+#### Two apps on one Mac
+
+A debug Simulator build started with `FLARE_DESK_LOOPBACK=<port>` stands in for Tailscale Serve itself. It sends its requests to `http://127.0.0.1:<port>` with the `Host` and `Tailscale-User-Login` headers that Serve would add. Everything else stays: the address in the code, the pinned key, the signed greeting and every signature. The gateway needs no exception, since [any program on the laptop can already do this](#checks-on-each-request), and gains nothing by it without a key. Release builds and builds for a phone don't contain it.
+
+1. Start the desktop app with `FLARE_DESK_PHONE_ACCESS=1`, open **Settings → Phones** and set it up without running the command. Any address of the right form will do, such as `https://studio.example.ts.net:7443`. Note the port in the command.
+2. Build the app with `npm run tauri ios build -- --debug --target aarch64-sim` and install it. Then start it with `SIMCTL_CHILD_FLARE_DESK_LOOPBACK=<port> xcrun simctl launch booted com.flarellm.desk`.
+3. Choose **On my laptop** and paste the code.
+
+Without anyone to answer the desktop's dialog, a stand-in laptop with a pretend model can take its place: `FLARE_DESK_STAND_IN=<empty folder> cargo test --lib a_laptop_for_the_simulator -- --ignored`. It writes the port, the code and the digits to that folder.
 
 ### Still needs real devices
 
@@ -491,7 +503,7 @@ Two rules carry over: only the owner changes a task, and a task with side effect
 
 ## Tasks
 
-Each is one PR. Tasks 1 to 7 are the thin slice: pair, list tasks, watch one, cancel it. Until task 9 lands, phone access sits behind a developer switch and is off in release builds: the gateway is compiled only into debug and test builds, and a debug build listens only when it is started with `FLARE_DESK_PHONE_ACCESS=1` and phone access is on. The controls that turn it on (Settings → Phones) are under the same switch. The exception for plain HTTP over loopback comes with the first task that needs it.
+Each is one PR. Tasks 1 to 7 are the thin slice: pair, list tasks, watch one, cancel it. Until task 9 lands, phone access sits behind a developer switch and is off in release builds: the gateway is compiled only into debug and test builds, and a debug build listens only when it is started with `FLARE_DESK_PHONE_ACCESS=1` and phone access is on. The controls that turn it on (Settings → Phones) are under the same switch. On the phone, the client, its commands, the camera and the screens are in debug builds only. The camera's usage text is in every build's `Info.plist`, which has no debug variant.
 
 | #   | Task                       | Depends on | In parallel with |
 | --- | -------------------------- | ---------- | ---------------- |
@@ -546,13 +558,13 @@ Each is one PR. Tasks 1 to 7 are the thin slice: pair, list tasks, watch one, ca
 - [x] Setup, QR code with countdown, native confirmation, list, rename and remove.
 - [x] Removing the last phone stops the gateway and shows the command that turns Serve off.
 
-**7. Phone interface.** Files: `src/Companion.tsx`, `src/host/companion.ts` (phone calls), `src/App.tsx`, the capability and plist files, `tests/companion.spec.ts`. Tasks 6 and 7 share two files; whichever lands second rebases.
+**7. Phone interface.** Files: `laptop.rs`, `laptop_tests.rs`, `src/Companion.tsx`, `src/host/companion.ts` (phone calls), `src/App.tsx`, the capability and plist files, `tests/companion.spec.ts`. Tasks 6 and 7 share two files; whichever lands second rebases.
 
-- [ ] The app keeps one `Companion` for each laptop, and opens a new one after pairing again.
-- [ ] After pairing again, or after forgetting a laptop, the screen says when the laptop may still list the old entry.
-- [ ] Scan or paste, list, watch and stop, usable with VoiceOver and the keyboard.
-- [ ] The device that runs the work is always named.
-- [ ] The slice works between the Simulator and the desktop app on one Mac.
+- [x] The app keeps one `Companion` for each laptop, and opens a new one after pairing again.
+- [x] After pairing again, or after forgetting a laptop, the screen says when the laptop may still list the old entry.
+- [ ] Scan or paste, list, watch and stop, usable with VoiceOver and the keyboard. Paste, list, watch and stop work in the Simulator, and with the keyboard in browser tests. Scanning needs a real phone, and VoiceOver has not been tried.
+- [x] The device that runs the work is always named.
+- [ ] The slice works between the Simulator and the desktop app on one Mac. Done with the real host and gateway, but with the stand-in laptop above in place of the desktop window and its dialog.
 
 **8. Submit from the phone.** Files: `host.rs`, `host_tests.rs`, `gateway.rs`, `companion.rs`, `contract.rs`, `export.rs`, `src/Companion.tsx`.
 
