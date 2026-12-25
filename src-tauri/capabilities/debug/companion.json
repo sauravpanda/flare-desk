@@ -1,0 +1,12 @@
+{
+  "$schema": "../../gen/schemas/mobile-schema.json",
+  "identifier": "companion",
+  "description": "Scanning a laptop's pairing code. iOS only, and only in debug builds: build.rs leaves this folder out of release builds. Pasting the code needs no permission.",
+  "windows": ["main"],
+  "platforms": ["iOS"],
+  "permissions": [
+    "barcode-scanner:allow-scan",
+    "barcode-scanner:allow-cancel",
+    "barcode-scanner:allow-request-permissions"
+  ]
+}

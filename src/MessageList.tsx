@@ -87,7 +87,8 @@ export function endsWithoutWrite(messages: Message[]): Set<string> {
   return ends;
 }
 
-const markdownComponents: Components = {
+/** Nothing in a reply loads or opens anything. */
+export const markdownComponents: Components = {
   img: ({ alt }) => <span>[Image: {alt || "image"}]</span>,
   a: ({ children }) => <span>{children}</span>,
 };
@@ -176,26 +177,16 @@ const MessageItem = memo(
 );
 
 /**
- * The conversation transcript. Memoized so typing in the composer does not
- * re-render it. It scrolls its own container, never the document (on iOS that
- * fights the keyboard), and only while the reader is already at the bottom.
+ * Keeps a growing transcript's end in view. It scrolls its own container, never
+ * the document (on iOS that fights the keyboard), and only while the reader is
+ * already at the bottom.
  */
-export const MessageList = memo(function MessageList({
-  conversationId,
-  messages,
-  busy,
-  scroller,
-  phones,
-  onSaveNote,
-}: {
-  conversationId: string | null;
-  messages: Message[];
-  busy: boolean;
-  scroller: RefObject<HTMLElement | null>;
-  /** The names of paired phones, by ID. */
-  phones?: Record<string, string>;
-  onSaveNote?: (message: Message) => void;
-}) {
+export function useFollowEnd(
+  scroller: RefObject<HTMLElement | null>,
+  conversationId: string | null,
+  count: number,
+  lastText: string | undefined,
+) {
   // Geometry as of the last time this list laid out. Whether the reader was
   // at the bottom is judged against it, before new content or a resize (the
   // iOS keyboard opening) moves the goalposts; scroll events can arrive late.
@@ -225,17 +216,40 @@ export const MessageList = memo(function MessageList({
     observer.observe(el);
     return () => observer.disconnect();
   }, [scroller, follow]);
-  const last = messages.at(-1);
-  const withoutWrite = useMemo(() => endsWithoutWrite(messages), [messages]);
   // Before paint, so a new token and its scroll land in the same frame.
   useLayoutEffect(() => {
     // Opening a conversation or sending a message always shows the end.
     const force =
       seen.current.conversationId !== conversationId ||
-      messages.length > seen.current.count;
-    seen.current = { conversationId, count: messages.length };
+      count > seen.current.count;
+    seen.current = { conversationId, count };
     follow(force);
-  }, [follow, conversationId, messages.length, last?.content]);
+  }, [follow, conversationId, count, lastText]);
+}
+
+/**
+ * The conversation transcript. Memoized so typing in the composer does not
+ * re-render it.
+ */
+export const MessageList = memo(function MessageList({
+  conversationId,
+  messages,
+  busy,
+  scroller,
+  phones,
+  onSaveNote,
+}: {
+  conversationId: string | null;
+  messages: Message[];
+  busy: boolean;
+  scroller: RefObject<HTMLElement | null>;
+  /** The names of paired phones, by ID. */
+  phones?: Record<string, string>;
+  onSaveNote?: (message: Message) => void;
+}) {
+  const last = messages.at(-1);
+  const withoutWrite = useMemo(() => endsWithoutWrite(messages), [messages]);
+  useFollowEnd(scroller, conversationId, messages.length, last?.content);
   return (
     <section className="messages" aria-label="Chat messages" aria-busy={busy}>
       {messages.map((m) => (

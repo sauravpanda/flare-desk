@@ -966,7 +966,7 @@ dialog textarea:focus {
   background: var(--surface-muted);
   border: 1px solid var(--border);
 }
-dialog .segmented label {
+:is(dialog, .place-switch) .segmented label {
   position: relative;
   margin: 0;
   display: flex;
@@ -983,7 +983,7 @@ dialog .segmented label {
     color 0.15s,
     box-shadow 0.15s;
 }
-dialog .segmented input {
+:is(dialog, .place-switch) .segmented input {
   position: absolute;
   inset: 0;
   width: 100%;
@@ -992,13 +992,13 @@ dialog .segmented input {
   opacity: 0;
   cursor: pointer;
 }
-dialog .segmented label:has(input:checked) {
+:is(dialog, .place-switch) .segmented label:has(input:checked) {
   background: var(--control-selected);
   color: var(--text-strong);
   font-weight: 550;
   box-shadow: var(--shadow-1);
 }
-dialog .segmented label:has(input:focus-visible) {
+:is(dialog, .place-switch) .segmented label:has(input:focus-visible) {
   outline: 2px solid var(--focus-ring);
   outline-offset: 1px;
 }
@@ -1154,44 +1154,9 @@ details code {
     font-size: 7px;
   }
 }
+/* Narrow windows. The conversation list stays: only a layout with a button that
+   opens it may hide it, which are the phone and extension shells below. */
 @media (max-width: 720px) {
-  .sidebar {
-    width: 62px;
-    padding: 25px 8px 16px;
-  }
-  .brand {
-    font-size: 0;
-    padding: 0 9px 27px;
-    gap: 0;
-  }
-  .brand-icon {
-    margin: 0;
-  }
-  .brand-desk,
-  .alpha,
-  .new-chat kbd,
-  .search,
-  .section-label,
-  .conversations,
-  .local-note {
-    display: none;
-  }
-  .new-chat {
-    font-size: 0;
-    padding: 12px;
-    gap: 0;
-  }
-  .sidebar-bottom {
-    margin-top: auto;
-  }
-  .settings-button {
-    font-size: 0;
-    gap: 0;
-    padding: 13px;
-  }
-  .settings-button span {
-    display: none;
-  }
   main > header {
     height: 64px;
     padding: 0 20px;
@@ -1332,6 +1297,16 @@ details code {
 .extension-shell .sidebar .settings-button {
   font-size: 12px;
   gap: 8px;
+}
+.extension-shell .sidebar .new-chat {
+  padding: 12px;
+}
+.extension-shell .sidebar .settings-button {
+  padding: 13px;
+}
+.extension-shell .sidebar .new-chat kbd,
+.extension-shell .sidebar .settings-button span {
+  display: none;
 }
 .extension-shell .sidebar .search,
 .extension-shell .sidebar .section-label {
@@ -1502,6 +1477,9 @@ details code {
   min-height: 44px;
   margin: -2px 40px 18px 0;
   padding: 0 10px;
+}
+.phone-shell .brand-icon {
+  margin: 0;
 }
 .phone-shell .search,
 .phone-shell .section-label,
@@ -2371,4 +2349,255 @@ dialog.save-note textarea {
   max-width: 100%;
   margin: 0 0 10px;
   border-radius: 8px;
+}
+
+/* The phone's screens for its laptop. */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.place-switch {
+  min-width: 0;
+  margin: 0;
+  padding: 8px calc(var(--safe-right, 0px) + 12px) 8px
+    calc(var(--safe-left, 0px) + 12px);
+  border: 0;
+}
+.place-switch .segmented {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.place-switch .segmented label {
+  min-height: 44px;
+  padding: 0 8px;
+  font-size: 14px;
+}
+.place-switch span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.companion-body,
+.companion-bar,
+.companion-top {
+  width: 100%;
+  max-width: 795px;
+  margin: 0 auto;
+  padding: 12px calc(var(--safe-right, 0px) + 16px) 12px
+    calc(var(--safe-left, 0px) + 16px);
+}
+.companion-body {
+  display: grid;
+  gap: 16px;
+  align-content: start;
+}
+.companion-bar {
+  display: grid;
+  gap: 10px;
+  padding-bottom: calc(var(--safe-bottom, 0px) + 12px);
+}
+.companion-body h1,
+.companion-top h1 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 20px;
+  color: var(--text-strong);
+  overflow-wrap: anywhere;
+}
+.companion-top h1 {
+  font-size: 17px;
+}
+.companion-body h1:focus,
+.companion-top h1:focus {
+  outline: none;
+}
+.companion-body h2 {
+  margin: 0 0 10px;
+  font-size: 15px;
+  color: var(--text-strong);
+}
+.companion-body p,
+.companion-bar p,
+.companion-top p {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+.companion-body small,
+.companion-bar small {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.companion-body .companion-error,
+.companion-bar .companion-error {
+  color: var(--danger-text);
+}
+.companion-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--link);
+  font-size: 14px;
+}
+.companion-body .primary,
+.companion-body .secondary,
+.companion-bar .primary,
+.companion-bar .secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 0 16px;
+  font-size: 14px;
+}
+.companion-body .secondary,
+.companion-bar .secondary,
+.scan-dialog .secondary {
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--surface-raised);
+  color: var(--text);
+}
+.companion-body .danger {
+  color: var(--danger-text);
+}
+.companion-body button:disabled,
+.companion-bar button:disabled {
+  opacity: 0.55;
+}
+.companion-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.companion-pair {
+  display: grid;
+  gap: 14px;
+}
+.companion-pair label {
+  display: grid;
+  gap: 6px;
+  font-size: 14px;
+  color: var(--text-secondary);
+}
+/* Below 16px, iOS zooms the page into a focused field. */
+.companion-pair input,
+.companion-pair textarea {
+  width: 100%;
+  padding: 11px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--surface-raised);
+  color: var(--text);
+  font-size: 16px;
+}
+.companion-digits span:first-child {
+  font-size: 40px;
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: 3px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-strong);
+}
+.companion-note {
+  display: grid;
+  gap: 10px;
+  justify-items: start;
+  padding: 12px;
+  border: 1px solid var(--warning-border);
+  border-radius: 8px;
+  background: var(--warning-surface);
+}
+.companion-note p,
+.companion-body .approval-warning {
+  color: var(--warning-text);
+}
+.companion-body .approval-card p {
+  margin-bottom: 8px;
+}
+.companion-connection {
+  display: grid;
+  gap: 6px;
+  justify-items: start;
+}
+.companion-tasks {
+  display: grid;
+  gap: 8px;
+  margin: 0 0 12px;
+  padding: 0;
+  list-style: none;
+}
+.companion-tasks button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  min-height: 60px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-raised);
+  color: var(--text);
+  text-align: left;
+}
+.companion-tasks span {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+.companion-tasks strong {
+  overflow: hidden;
+  font-size: 14px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.companion-forget {
+  display: grid;
+  gap: 10px;
+  justify-items: start;
+}
+/* The camera's picture is behind the web view, so everything over it goes. */
+html.scanning,
+html.scanning body {
+  background: transparent;
+}
+html.scanning #root {
+  visibility: hidden;
+}
+.scan-dialog {
+  visibility: visible;
+  display: grid;
+  gap: 12px;
+  justify-items: center;
+  margin: auto auto calc(env(safe-area-inset-bottom, 0px) + 24px);
+  padding: 16px;
+  border-radius: 12px;
+  text-align: center;
+}
+.scan-dialog::backdrop {
+  background: transparent;
+}
+.scan-dialog p {
+  margin: 0;
+  font-size: 15px;
+  color: var(--text);
+}
+.scan-dialog .secondary {
+  min-height: 44px;
+  padding: 0 24px;
+  font-size: 15px;
 }

@@ -58,6 +58,7 @@ targets:
           - UIInterfaceOrientationLandscapeRight
         CFBundleShortVersionString: 0.1.0
         CFBundleVersion: "0.1.0"
+        NSCameraUsageDescription: Flare Desk uses the camera to scan your laptop's pairing code.
     entitlements:
       path: flare-desk_iOS/flare-desk_iOS.entitlements
     scheme:
