@@ -5,11 +5,13 @@
 //! Only public keys are here. Private keys are named, never held: the system's
 //! key storage has them.
 use crate::{
+    keys::{KeyError, KeyId, KeyRole, KeyStore},
     remote::unhex,
     store::{err, Store},
 };
 use rusqlite::{params, OptionalExtension};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use std::sync::Mutex;
 
 /// Phones that can be paired at once. Removed ones don't count.
 pub const MAX_DEVICES: usize = 5;
@@ -75,6 +77,10 @@ pub struct Laptop {
     /// This phone's ID there, and the name its keys have in key storage.
     pub device_id: String,
     pub key_name: String,
+    /// A key that may already have replaced that one there. Set before the
+    /// laptop is asked, and until it has said so.
+    #[serde(default)]
+    pub next_key_name: Option<String>,
     /// Sent, or about to be, with no answer yet.
     #[serde(default)]
     pub unanswered: Option<Operation>,
@@ -103,6 +109,8 @@ pub struct Gateway {
     /// The public half of this laptop's key. Once it is set, a missing private
     /// key is an error to show, not a first run.
     pub public_key: Option<String>,
+    /// That key's name in key storage. None for the first one.
+    pub key_name: Option<String>,
     /// A time, in milliseconds, that the gateway's own clock hasn't reached in
     /// any run. The next run starts from it, so no old request is new again.
     pub reserved: u64,
@@ -114,6 +122,7 @@ impl Default for Gateway {
             port: DEFAULT_PORT,
             address: None,
             public_key: None,
+            key_name: None,
             reserved: 0,
         }
     }
@@ -201,11 +210,18 @@ impl Store {
         }
         Ok(())
     }
-    /// Removes every phone and records the laptop's new key, or none of it.
-    /// For a laptop whose old key can't be trusted any more.
-    pub fn reset_phone_access(&mut self, public_key: &str, now: u64) -> Result<(), String> {
+    /// Removes every phone, turns phone access off and records the laptop's new
+    /// key, or none of it. For a laptop whose old key can't be trusted any more.
+    pub fn reset_phone_access(
+        &mut self,
+        public_key: &str,
+        key_name: &str,
+        now: u64,
+    ) -> Result<(), String> {
         let mut gateway = self.gateway()?;
+        gateway.enabled = false;
         gateway.public_key = Some(public_key.into());
+        gateway.key_name = Some(key_name.into());
         validate_gateway(&gateway)?;
         let devices = self.devices()?;
         let tx = self.db.transaction().map_err(err)?;
@@ -298,6 +314,25 @@ impl Store {
     fn put(&self, table: &str, id: &str, value: &impl Serialize) -> Result<(), String> {
         put(&self.db, table, id, value)
     }
+}
+/// Deletes this phone's keys that no record of a laptop names: a pairing or a
+/// change of keys was cut short, or the app was deleted and installed again. To
+/// be called before a pairing can begin, because a new key has no record yet.
+pub fn delete_unused_keys(store: &Mutex<Store>, keys: &dyn KeyStore) -> Result<(), String> {
+    // Without the records, any key could be in use.
+    let laptops = store.lock().unwrap().laptops()?;
+    let used = |key: &KeyId| {
+        let key = Some(key.name());
+        laptops
+            .iter()
+            .any(|l| key == Some(&l.key_name) || key == l.next_key_name.as_deref())
+    };
+    let found = keys.list(KeyRole::Device).map_err(|e| e.to_string())?;
+    let unused = found.iter().filter(|key| !used(key));
+    // One that can't be deleted doesn't keep the others.
+    let results: Vec<_> = unused.map(|key| keys.delete(key)).collect();
+    let result: Result<(), KeyError> = results.into_iter().collect();
+    result.map_err(|e| e.to_string())
 }
 const NOT_PAIRED: &str = "This phone is not paired with this laptop.";
 fn put(

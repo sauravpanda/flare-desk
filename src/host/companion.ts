@@ -63,5 +63,7 @@ export const pairedPhones = desktopTools
       rename: (id: string, name: string) =>
         invoke<void>("phones_rename", { id, name }),
       remove: (id: string) => invoke<void>("phones_remove", { id }),
+      /** Removes every phone and gives this laptop a new key. */
+      reset: () => invoke<void>("phones_reset"),
     }
   : null;

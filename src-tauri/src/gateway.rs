@@ -16,9 +16,9 @@ use crate::{
     keys::{Consent, KeyError, KeyId, KeyRole, KeyStore},
     remote::{
         conversation_of, hex, is_id, operation_key, serve_address, summary, unhex, view,
-        Authorization, ErrorCode, Hello, HelloRequest, PairingAnswer, PairingCode, PairingRequest,
-        PairingState, PairingStatus, RemoteChanged, RemoteError, RemoteSubmit, RemoteTask,
-        RemoteTasks, RemoteUpdate, Request, ViewContext,
+        Authorization, ErrorCode, Hello, HelloRequest, KeyChange, KeyChanged, PairingAnswer,
+        PairingCode, PairingRequest, PairingState, PairingStatus, RemoteChanged, RemoteError,
+        RemoteRevoked, RemoteSubmit, RemoteTask, RemoteTasks, RemoteUpdate, Request, ViewContext,
     },
     store::{err, Store},
 };
@@ -96,6 +96,7 @@ const SERVE_PORT: u16 = 7443;
 /// Ports to try when the usual one is taken.
 const PORTS_TO_TRY: u16 = 20;
 /// The name of the laptop's key in key storage.
+/// The name of the laptop's first key. A reset gives the next one another.
 const HOST_KEY: &str = "main";
 const LOGIN: HeaderName = HeaderName::from_static("tailscale-user-login");
 
@@ -385,6 +386,33 @@ impl PhoneAccess {
         let host = self.host.clone();
         blocking(move || turn_off(&mut host.store.lock().unwrap())).await?
     }
+    /// Gives this laptop a new key, removes every phone and turns phone access
+    /// off. For a laptop that may have been copied, one whose data came from a
+    /// backup, and one whose key is gone.
+    pub async fn reset(&self) -> Result<(), String> {
+        let mut running = self.running.lock().await;
+        stop(&mut running).await;
+        let (host, keys) = (self.host.clone(), self.keys.clone());
+        let now = (self.options.wall)();
+        blocking(move || {
+            let name = id();
+            let key = KeyId::new(KeyRole::Host, &name).map_err(|e| e.to_string())?;
+            let public_key = hex(&keys.create(&key).map_err(|e| e.to_string())?);
+            let mut store = host.store.lock().unwrap();
+            let reset = store.reset_phone_access(&public_key, &name, now);
+            drop(store);
+            if reset.is_err() {
+                // The old key is still the recorded one.
+                let _ = keys.delete(&key);
+                return reset;
+            }
+            delete_other_host_keys(&*keys, &key);
+            Ok(())
+        })
+        .await??;
+        *self.problem.lock().unwrap() = None;
+        Ok(())
+    }
     /// The port in use, or none when nothing is listening.
     pub async fn port(&self) -> Option<u16> {
         let running = self.running.lock().await;
@@ -395,9 +423,16 @@ impl PhoneAccess {
         let mut running = self.running.lock().await;
         stop(&mut running).await;
         let address = gateway.address.clone().ok_or(OFF)?;
-        let keys = self.keys.clone();
-        let recorded = gateway.public_key.clone();
-        let public_key = blocking(move || host_key(&*keys, recorded.as_deref())).await??;
+        let (host, keys) = (self.host.clone(), self.keys.clone());
+        // Read again, because a reset may have come first.
+        let found = blocking(move || {
+            let now = host.store.lock().unwrap().gateway()?;
+            let id = host_key_id(&now).map_err(|e| e.to_string())?;
+            let public_key = host_key(&*keys, &id, now.public_key.as_deref())?;
+            Ok::<_, String>((now.key_name, id, public_key))
+        });
+        let (key_name, host_key, public_key) = found.await??;
+        gateway.key_name = key_name;
         gateway.public_key = Some(public_key.clone());
         let port = gateway.port;
         let listener = TcpListener::bind(("127.0.0.1", port)).await.map_err(|e| {
@@ -421,6 +456,7 @@ impl PhoneAccess {
         let server = Arc::new(Server {
             host: self.host.clone(),
             keys: self.keys.clone(),
+            host_key,
             host_id,
             public_key,
             authority: address
@@ -532,22 +568,37 @@ fn paired_logins(store: &Store) -> Result<HashSet<String>, String> {
 fn no_phones(store: &Store) -> Result<bool, String> {
     Ok(store.devices()?.iter().all(|d| d.revoked_at.is_some()))
 }
+fn host_key_id(gateway: &Gateway) -> Result<KeyId, KeyError> {
+    let name = gateway.key_name.as_deref().unwrap_or(HOST_KEY);
+    KeyId::new(KeyRole::Host, name)
+}
+/// Deletes laptop keys that a reset replaced and couldn't delete, or made and
+/// never used. If this fails, the next start tries again.
+fn delete_other_host_keys(keys: &dyn KeyStore, current: &KeyId) {
+    for key in keys.list(KeyRole::Host).unwrap_or_default() {
+        if key != *current {
+            let _ = keys.delete(&key);
+        }
+    }
+}
 /// The laptop's public key, in hex. A key is made only if none was ever
 /// recorded. After that, one that is missing or different is an error: a new
 /// one would look like an impostor to every paired phone.
-fn host_key(keys: &dyn KeyStore, recorded: Option<&str>) -> Result<String, String> {
-    let id = KeyId::new(KeyRole::Host, HOST_KEY).map_err(|e| e.to_string())?;
+fn host_key(keys: &dyn KeyStore, id: &KeyId, recorded: Option<&str>) -> Result<String, String> {
     let found = match recorded {
-        Some(_) => keys.public_key(&id),
+        Some(_) => keys.public_key(id),
         // It exists when the app ended before recording it. No phone knows it.
-        None => match keys.create(&id) {
-            Err(KeyError::Exists) => keys.public_key(&id),
+        None => match keys.create(id) {
+            Err(KeyError::Exists) => keys.public_key(id),
             other => other,
         },
     };
     let found = hex(&found.map_err(|e| e.to_string())?);
     if recorded.is_some_and(|recorded| recorded != found) {
         return Err("This laptop's key for phone access has changed.".into());
+    }
+    if recorded.is_some() {
+        delete_other_host_keys(keys, id);
     }
     Ok(found)
 }
@@ -812,6 +863,7 @@ struct Server {
     keys: Arc<dyn KeyStore>,
     options: Options,
     host_id: String,
+    host_key: KeyId,
     public_key: String,
     /// The address phones use, and the `Host` header that goes with it.
     address: String,
@@ -1078,8 +1130,7 @@ impl Server {
         })
     }
     fn sign(&self, text: &[u8]) -> Result<Vec<u8>, KeyError> {
-        let id = KeyId::new(KeyRole::Host, HOST_KEY)?;
-        self.keys.sign(&id, text, Consent::NotNeeded)
+        self.keys.sign(&self.host_key, text, Consent::NotNeeded)
     }
     /// Accepts connections until told to stop, or until phone access is off in
     /// the store. Dropping `open` ends every connection.
@@ -1245,17 +1296,21 @@ impl Server {
             return self.stranger(route, login, body, connection).await;
         }
 
-        // Only a message has a body.
-        if route != Route::Submit && !body.is_end_stream() {
+        let limit = match route {
+            Route::Submit => MAX_SUBMISSION,
+            Route::Key => MAX_BODY,
+            _ => 0,
+        };
+        if limit == 0 && !body.is_end_stream() {
             return Err(ErrorCode::Invalid);
         }
         let header = single(&parts, header::AUTHORIZATION).ok_or(ErrorCode::Unauthorized)?;
         let authorization = Authorization::parse(header).map_err(|_| ErrorCode::Unauthorized)?;
         // The place is kept until the signature was checked, which has to read
         // the whole body too.
-        let (body, place) = if route == Route::Submit {
+        let (body, place) = if limit > 0 {
             let (body, place) = self
-                .submission(&authorization.device, &login, body, connection)
+                .submission(&authorization.device, &login, body, limit, connection)
                 .await?;
             (body, Some(place))
         } else {
@@ -1271,6 +1326,26 @@ impl Server {
                 .map_or("/", |t| t.as_str())
                 .into(),
         };
+        let device = signed.authorization.device.clone();
+        let nonce = signed.authorization.nonce;
+        let answer = self.signed(route, signed, login, place, connection).await;
+        // It is said only after the phone's signature was found to be good.
+        if answer.as_ref().err() == Some(&ErrorCode::Revoked) {
+            let server = self.clone();
+            let revoked = blocking(move || server.revoked(&device, &nonce)).await;
+            return revoked.map_err(unavailable)?;
+        }
+        answer
+    }
+    /// A request that says which phone it is from.
+    async fn signed(
+        self: &Arc<Self>,
+        route: Route,
+        signed: Signed,
+        login: String,
+        place: Option<Place<'_>>,
+        connection: &Arc<Connection>,
+    ) -> Result<Response, ErrorCode> {
         let device = signed.authorization.device.clone();
         let until = signed.authorization.ts.saturating_add(WINDOW_MS);
         let server = self.clone();
@@ -1294,7 +1369,14 @@ impl Server {
         self.verified(connection, &phone.id)?;
         self.act(route, phone, body, until, connection).await
     }
-    /// Receives a message for a phone that is paired and has this login. Whether
+    /// Tells a phone that it was removed, in a way that only this laptop can.
+    fn revoked(&self, device: &str, nonce: &[u8; 16]) -> Result<Response, ErrorCode> {
+        let (status, message) = explain(ErrorCode::Revoked);
+        let sign = |text: &[u8]| self.sign(text);
+        let revoked = RemoteRevoked::sign(message, &self.host_id, device, nonce, sign);
+        Ok((status, Json(revoked.map_err(unavailable)?)).into_response())
+    }
+    /// Receives the body of a request for a phone that is paired and has this login. Whether
     /// that phone sent it is checked afterwards, so until then every refusal is
     /// the same and says nothing about the phone.
     async fn submission(
@@ -1302,6 +1384,7 @@ impl Server {
         device: &str,
         login: &str,
         body: Body,
+        limit: usize,
         connection: &Arc<Connection>,
     ) -> Result<(Vec<u8>, Place<'_>), ErrorCode> {
         let (server, id) = (self.clone(), device.to_string());
@@ -1311,7 +1394,7 @@ impl Server {
         known.ok_or(ErrorCode::Unauthorized)?;
         let time = self.options.limits.submission_time;
         let place = self.place(Kind::Submission, login, device, connection)?;
-        let body = self.receive(&place, body, MAX_SUBMISSION, time).await?;
+        let body = self.receive(&place, body, limit, time).await?;
         Ok((body, place))
     }
     /// Reads a body until another request needs its place.
@@ -1433,6 +1516,7 @@ impl Server {
         Ok(Verified {
             id: device.id,
             key: device.public_key,
+            nonce: signed.authorization.nonce,
         })
     }
     /// Whether the phone may still do this. Asked under the same lock as the
@@ -1550,6 +1634,7 @@ impl Server {
                 let task = server.operation(&id, &phone, needs)?;
                 Ok(Json(server.view(&task, &phone)?).into_response())
             }
+            Route::Key => Ok(Json(server.change_key(&json(&body)?, &phone)?).into_response()),
             Route::Leave => {
                 let still = |store: &Store| Self::still(store, &phone, needs);
                 server.remove(&phone.id, |store| still(store).map_err(Refused))?;
@@ -1611,6 +1696,34 @@ impl Server {
             task,
         };
         Ok((status, Json(changed)).into_response())
+    }
+    /// Replaces the phone's key. A phone that got no answer sends the same new
+    /// key again, signed with whichever of the two is current, and gets the same
+    /// answer for as long as the new key is current.
+    fn change_key(&self, change: &KeyChange, phone: &Verified) -> Result<KeyChanged, ErrorCode> {
+        let valid =
+            valid_key(&change.public_key) && change.verify(&self.host_id, &phone.id).is_ok();
+        if !valid {
+            return Err(ErrorCode::Invalid);
+        }
+        // Signed first: a laptop that can't answer must not change the key.
+        let sign = |text: &[u8]| self.sign(text);
+        let key = &change.public_key;
+        let changed = KeyChanged::sign(key, &self.host_id, &phone.id, &phone.nonce, sign);
+        let changed = changed.map_err(unavailable)?;
+        let mut store = self.host.store.lock().unwrap();
+        Self::still(&store, phone, &[])?;
+        if phone.key != *key {
+            let device = store.device_record(&phone.id).map_err(unavailable)?;
+            if device.is_some_and(|device| device.approval_key.as_ref() == Some(key)) {
+                return Err(ErrorCode::Invalid);
+            }
+            let change = |device: &mut Device| device.public_key = key.clone();
+            store
+                .change_device(&phone.id, change)
+                .map_err(unavailable)?;
+        }
+        Ok(changed)
     }
     /// The task that an operation started. The answer is final once the request
     /// that carried the operation is out of date: starting the task asks for
@@ -1886,6 +1999,8 @@ enum Route {
     Submit,
     /// Whether this phone's message arrived, by its operation ID.
     Operation(String),
+    /// The phone replaces its key.
+    Key,
     /// The phone removes itself.
     Leave,
 }
@@ -1914,6 +2029,7 @@ impl Route {
             ("POST", ["tasks", task, "cancel"]) => Self::Cancel(id(task)?),
             ("POST", ["tasks"]) => Self::Submit,
             ("GET", ["operations", operation]) => Self::Operation(id(operation)?),
+            ("POST", ["device", "keys"]) => Self::Key,
             ("DELETE", ["device"]) => Self::Leave,
             _ => return None,
         })
@@ -1925,8 +2041,9 @@ impl Route {
             // These answer with the task.
             Self::Cancel(_) => &[Capability::View, Capability::Cancel],
             Self::Submit | Self::Operation(_) => &[Capability::View, Capability::Submit],
-            // Leaving needs no permission. The others aren't for paired phones.
-            Self::Leave | Self::Hello | Self::Claim(_) | Self::PairingState(_) => &[],
+            // Leaving and a new key need no permission. The others aren't for
+            // paired phones.
+            Self::Key | Self::Leave | Self::Hello | Self::Claim(_) | Self::PairingState(_) => &[],
         }
     }
 }
@@ -1935,6 +2052,8 @@ impl Route {
 struct Verified {
     id: String,
     key: String,
+    /// The request's, for an answer that has to belong to it.
+    nonce: [u8; 16],
 }
 /// A request as it was signed.
 struct Signed {

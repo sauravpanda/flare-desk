@@ -513,6 +513,8 @@ pub fn run() {
             #[cfg(all(desktop, debug_assertions))]
             phones::phones_remove,
             #[cfg(all(desktop, debug_assertions))]
+            phones::phones_reset,
+            #[cfg(all(desktop, debug_assertions))]
             phones::phones_pair,
             #[cfg(all(desktop, debug_assertions))]
             phones::phones_end_pairing,

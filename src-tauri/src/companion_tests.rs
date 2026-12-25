@@ -549,6 +549,9 @@ impl KeyStore for Keys {
     fn delete(&self, id: &KeyId) -> Result<(), KeyError> {
         self.keys.delete(id)
     }
+    fn list(&self, role: KeyRole) -> Result<Vec<KeyId>, KeyError> {
+        self.keys.list(role)
+    }
 }
 struct Phone {
     host: Arc<Host>,
@@ -599,6 +602,7 @@ impl Phone {
             address: laptop.address.clone(),
             device_id: "phone-1".into(),
             key_name: "key-1".into(),
+            next_key_name: None,
             unanswered: None,
         };
         let key = phone.keys.create(&device_key(&record).unwrap()).unwrap();
