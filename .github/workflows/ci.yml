@@ -59,7 +59,9 @@ jobs:
           distribution: temurin
           java-version: 17
           cache: gradle
-      - uses: dtolnay/rust-toolchain@1.92.0
+      # The oldest version the app supports (rust-version in src-tauri/Cargo.toml),
+      # so that a dependency that needs a newer one fails here.
+      - uses: dtolnay/rust-toolchain@1.94.0
         with:
           targets: aarch64-linux-android
       - name: Install the Android SDK packages

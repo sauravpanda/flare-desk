@@ -7,7 +7,8 @@
 //!   OpenAI-compatible server such as llama-server, through the HTTP adapter).
 //! - `FLARE_PROBE_MODEL` / `FLARE_PROBE_TOKENIZER`: GGUF and tokenizer.json (native).
 //! - `FLARE_PROBE_ENDPOINT` / `FLARE_PROBE_MODEL_NAME`: server origin and model (http).
-//! - `FLARE_PROBE_REPORT`: where to write the JSON transcript.
+//! - `FLARE_PROBE_REPORT`: where to write the raw JSON, which
+//!   `scripts/folder-probe.mjs` turns into the report people read and check.
 //! - `FLARE_PROBE_CASES`: comma-separated case ids to run (default: all).
 //! - `FLARE_PROBE_APPROVE`: `deny` to deny proposed notes (default: approve).
 //! - `FLARE_PROBE_SAVE`: `1` to also run "Save as note" on each completed
@@ -21,6 +22,7 @@ use crate::runtime::{FlareHttp, FlareNative, Runtimes};
 use crate::store::defaults;
 use serde_json::{json, Value};
 use std::{
+    collections::BTreeMap,
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -81,33 +83,36 @@ async fn wait_settled(host: &Host, id: &str, limit: Duration) -> Task {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
-fn message_json(m: &Message) -> Value {
-    json!({
-        "role": m.role,
-        "content": m.content,
-        "toolCalls": m.tool_calls,
-        "name": m.name,
-        "isError": m.is_error,
-        "interrupted": m.interrupted,
-        "unreadFile": m.unread_file,
-        "written": m.written,
-    })
+/// Every file in the folder, by name.
+fn folder_files(root: &Path) -> BTreeMap<String, String> {
+    std::fs::read_dir(root)
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let bytes = std::fs::read(entry.path()).unwrap_or_default();
+            (name, String::from_utf8_lossy(&bytes).into_owned())
+        })
+        .collect()
 }
-/// Files in the folder that are not fixture files: the notes the model saved.
-fn new_files(root: &Path, files: &[Value]) -> Vec<Value> {
-    let known: Vec<&str> = files.iter().filter_map(|f| f["path"].as_str()).collect();
-    let mut out = Vec::new();
-    for entry in std::fs::read_dir(root).unwrap().filter_map(Result::ok) {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if !known.contains(&name.as_str()) && !name.starts_with('.') {
-            out.push(json!({
-                "path": name,
-                "content": std::fs::read_to_string(entry.path()).unwrap_or_default(),
-            }));
-        }
+/// Which files were created, modified or deleted, with what they hold now.
+fn changed(before: &BTreeMap<String, String>, after: &BTreeMap<String, String>) -> Vec<Value> {
+    let gone = before.keys().filter(|name| !after.contains_key(*name));
+    let mut out: Vec<Value> = gone
+        .map(|name| json!({"path": name, "change": "deleted"}))
+        .collect();
+    for (name, content) in after {
+        let change = match before.get(name) {
+            None => "created",
+            Some(old) if old != content => "modified",
+            Some(_) => continue,
+        };
+        out.push(json!({"path": name, "change": change, "content": content}));
     }
     out
 }
+/// No person decides anything in a probe, and the report has to say so.
+const DECIDED_BY: &str = "probe (automatic)";
 
 /// Prints the exact system prompt the model receives with tools enabled, so
 /// its token count can be checked against the native context.
@@ -167,6 +172,7 @@ async fn live_folder_probe() {
             continue;
         }
         reset_folder(&root, files);
+        let at_start = folder_files(&root);
         let conversation = Conversation {
             id: id(),
             title: case_id.into(),
@@ -200,10 +206,15 @@ async fn live_folder_probe() {
                 .find(|a| a.task_id == task.id && a.state == "pending")
                 .expect("a pending approval for the waiting task");
             approvals.push(json!({
+                "toolCallId": approval.tool_call_id,
                 "tool": approval.tool,
                 "target": approval.target,
                 "arguments": approval.arguments,
+                "withoutReading": approval.without_reading,
+                "readFiles": approval.read_files,
+                "unrequested": approval.unrequested,
                 "decision": if approve { "approved" } else { "denied" },
+                "decidedBy": DECIDED_BY,
             }));
             if approve {
                 host.approve(&approval.id).unwrap();
@@ -240,6 +251,7 @@ async fn live_folder_probe() {
         }
         eprintln!("[probe]   final: {}", text.replace('\n', "\\n"));
         // The host-prepared note, for the cases that end in a cited answer.
+        let after_task = folder_files(&root);
         let mut saved_note = Value::Null;
         let fact_case = case["requiredTerms"]
             .as_array()
@@ -295,34 +307,58 @@ async fn live_folder_probe() {
                 "sources": draft.sources,
                 "state": done.state,
                 "modelSteps": done.model_steps_used,
-                "ok": ok,
-                "content": written,
+                "asDrafted": ok,
+                "decision": "approved",
+                "decidedBy": DECIDED_BY,
+                "filesChanged": changed(&after_task, &folder_files(&root)),
             });
         }
         results.push(json!({
-            "savedNote": saved_note,
             "id": case_id,
+            "prompt": case["prompt"],
             "state": task.state,
             "error": task.error,
             "modelSteps": task.model_steps_used,
             "toolCallsUsed": task.tool_calls_used,
             "nudged": task.nudged,
+            "noteRefused": task.note_refused,
             "elapsedMs": elapsed,
-            "text": text,
-            "toolCalls": calls,
+            "messages": messages,
             "approvals": approvals,
-            "writtenFiles": new_files(&root, files),
-            "messages": messages.iter().map(message_json).collect::<Vec<_>>(),
+            "filesChanged": changed(&at_start, &after_task),
+            "savedNote": saved_note,
         }));
     }
+    let native = settings.runtime == RuntimeKind::Native;
+    let file_name = |path: &Option<String>| {
+        path.as_ref()
+            .and_then(|p| Path::new(p).file_name())
+            .map(|name| name.to_string_lossy().into_owned())
+    };
+    let tools = ToolContext {
+        folder: grant.label.clone(),
+        tools: tools::registry(),
+    };
+    // What scripts/folder-probe.mjs turns into the report people read. File
+    // names only: a path would name the person who ran it.
     let report = json!({
-        "fixtureVersion": fixture["version"],
-        "runtime": settings.runtime,
-        "modelPath": settings.model_path,
-        "endpoint": if settings.runtime == RuntimeKind::Http { Some(&settings.endpoint) } else { None },
-        "modelName": if settings.runtime == RuntimeKind::Http { Some(&settings.model) } else { None },
-        "capturedAt": now(),
-        "folderResults": results,
+        "settings": {
+            "runtime": settings.runtime,
+            "modelFile": file_name(&settings.model_path).filter(|_| native),
+            "tokenizerFile": file_name(&settings.tokenizer_path).filter(|_| native),
+            "modelName": Some(&settings.model).filter(|_| !native),
+            "contextTokens": host.runtime.capabilities_for(&settings).context_tokens,
+            "sampling": if native { "greedy" } else { "temperature 0.7" },
+            "replyTokens": if native {
+                json!(crate::runtime::NATIVE_REPLY_TOKENS)
+            } else {
+                json!([512])
+            },
+            "budget": Budget::with_tools(),
+            "systemTurn": crate::runtime::render(&settings, Vec::new(), Some(&tools))[0].content,
+            "proposedNotes": if approve { "approved" } else { "denied" },
+        },
+        "cases": results,
     });
     let out = env("FLARE_PROBE_REPORT")
         .map(PathBuf::from)

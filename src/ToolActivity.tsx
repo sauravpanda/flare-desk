@@ -125,7 +125,10 @@ export function ApprovalCard({
       {approval.unrequested && (
         <p className="approval-warning">
           <AlertTriangle size={13} aria-hidden="true" />
-          <span>You didn't ask for a note. Deny it if you don't want it.</span>
+          <span>
+            Your last message doesn't clearly ask for a note. Deny it if you
+            don't want it.
+          </span>
         </p>
       )}
       {!!approval.readFiles?.length && (
