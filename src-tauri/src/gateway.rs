@@ -15,9 +15,9 @@ use crate::{
     host::Host,
     keys::{Consent, KeyError, KeyId, KeyRole, KeyStore},
     remote::{
-        hex, is_id, summary, unhex, view, Authorization, ErrorCode, Hello, HelloRequest,
-        PairingAnswer, PairingCode, PairingRequest, PairingState, PairingStatus, RemoteError,
-        RemoteTask, RemoteTasks, RemoteUpdate, Request, ViewContext,
+        hex, is_id, serve_address, summary, unhex, view, Authorization, ErrorCode, Hello,
+        HelloRequest, PairingAnswer, PairingCode, PairingRequest, PairingState, PairingStatus,
+        RemoteError, RemoteTask, RemoteTasks, RemoteUpdate, Request, ViewContext,
     },
     store::{err, Store},
 };
@@ -302,33 +302,6 @@ fn host_key(keys: &dyn KeyStore, recorded: Option<&str>) -> Result<String, Strin
         return Err("This laptop's key for phone access has changed.".into());
     }
     Ok(found)
-}
-/// Accepts only what Tailscale Serve prints, in its one spelling, because the
-/// phone and the laptop both sign it.
-fn serve_address(input: &str) -> Result<String, String> {
-    let input = input.trim();
-    let input = input.strip_suffix('/').unwrap_or(input);
-    let host = input.strip_prefix("https://").unwrap_or_default();
-    let (name, port) = host.split_once(':').unwrap_or((host, "443"));
-    let label = |label: &str| {
-        !label.is_empty()
-            && label
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-    };
-    let valid = name.ends_with(".ts.net")
-        && name.len() <= 253
-        && name.split('.').count() >= 4
-        && name.split('.').all(label)
-        && port
-            .parse::<u16>()
-            .is_ok_and(|p| p > 0 && p.to_string() == port);
-    if !valid {
-        return Err(
-            "Use the address Tailscale printed, such as https://laptop.example.ts.net:7443.".into(),
-        );
-    }
-    Ok(input.strip_suffix(":443").unwrap_or(input).into())
 }
 /// Runs work that can wait for the database, the disk or the keychain.
 async fn blocking<T: Send + 'static>(

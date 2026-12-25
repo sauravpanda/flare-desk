@@ -1027,3 +1027,39 @@ fn an_update_that_does_not_fit_is_noticed() {
     assert!(shown.apply(newer));
     assert_eq!(shown, before);
 }
+
+// ------------------------------------------------------------------ Address
+
+#[test]
+fn only_an_address_from_serve_is_accepted() {
+    let address = "https://laptop.example-name.ts.net:7443";
+    for (given, kept) in [
+        (address, address),
+        (" https://laptop.example-name.ts.net:7443/ ", address),
+        ("https://a.b.ts.net:443", "https://a.b.ts.net"),
+        ("https://a.b.ts.net", "https://a.b.ts.net"),
+    ] {
+        assert_eq!(serve_address(given).as_deref(), Ok(kept));
+    }
+    for bad in [
+        "",
+        "http://a.b.ts.net",
+        "a.b.ts.net",
+        "https://a.b.ts.net.example.org",
+        "https://example.org",
+        "https://b.ts.net",
+        "https://.b.ts.net",
+        "https://user@a.b.ts.net",
+        "https://a.b.ts.net/path",
+        "https://a.b.ts.net?q",
+        "https://a.b.ts.net#f",
+        "https://a.b.ts.net:0",
+        "https://a.b.ts.net:07443",
+        "https://a.b.ts.net:70000",
+        "https://A.b.ts.net",
+        "https://a.b.ts.net:7443:1",
+        "https://a.b.ts.net\n.ts.net",
+    ] {
+        assert!(serve_address(bad).is_err(), "{bad:?}");
+    }
+}

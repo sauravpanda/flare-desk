@@ -928,6 +928,33 @@ pub enum PairingState {
 pub struct PairingStatus {
     pub state: PairingState,
 }
+/// Accepts only what Tailscale Serve prints, in its one spelling, because the
+/// phone and the laptop both sign it.
+pub(crate) fn serve_address(input: &str) -> Result<String, String> {
+    let input = input.trim();
+    let input = input.strip_suffix('/').unwrap_or(input);
+    let host = input.strip_prefix("https://").unwrap_or_default();
+    let (name, port) = host.split_once(':').unwrap_or((host, "443"));
+    let label = |label: &str| {
+        !label.is_empty()
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    };
+    let valid = name.ends_with(".ts.net")
+        && name.len() <= 253
+        && name.split('.').count() >= 4
+        && name.split('.').all(label)
+        && port
+            .parse::<u16>()
+            .is_ok_and(|p| p > 0 && p.to_string() == port);
+    if !valid {
+        return Err(
+            "Use the address Tailscale printed, such as https://laptop.example.ts.net:7443.".into(),
+        );
+    }
+    Ok(input.strip_suffix(":443").unwrap_or(input).into())
+}
 /// Letters, digits and dashes, as in the UUIDs both apps make.
 pub(crate) fn is_id(id: &str) -> bool {
     (1..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
