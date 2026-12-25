@@ -32,6 +32,7 @@ use axum::{
 };
 use futures_util::{stream, StreamExt};
 use rusqlite::{params, OptionalExtension};
+use serde::Serialize;
 use std::{
     collections::{HashMap, HashSet},
     convert::Infallible,
@@ -84,6 +85,10 @@ const GRACE: Duration = Duration::from_millis(20);
 const MAX_HEADERS: usize = 16 * 1024;
 const MAX_STREAMS: usize = 2;
 const PAGE: usize = 50;
+/// The port phones use. Funnel, Tailscale's public option, can't use it.
+const SERVE_PORT: u16 = 7443;
+/// Ports to try when the usual one is taken.
+const PORTS_TO_TRY: u16 = 20;
 /// The name of the laptop's key in key storage.
 const HOST_KEY: &str = "main";
 const LOGIN: HeaderName = HeaderName::from_static("tailscale-user-login");
@@ -212,6 +217,49 @@ pub struct PhoneAccess {
     keys: Arc<dyn KeyStore>,
     options: Options,
     running: tokio::sync::Mutex<Option<Running>>,
+    /// Why phone access couldn't start with the app.
+    problem: Mutex<Option<String>>,
+}
+/// What the laptop's own screen shows.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PhoneStatus {
+    pub enabled: bool,
+    pub listening: bool,
+    pub problem: Option<String>,
+    pub address: Option<String>,
+    pub off_command: String,
+    pub phones: Vec<PairedPhone>,
+    pub pairing: Option<PairingProgress>,
+}
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PairedPhone {
+    pub id: String,
+    pub name: String,
+    pub login: String,
+    pub may_approve: bool,
+    pub paired_at: u64,
+    pub last_seen: Option<u64>,
+    pub revoked_at: Option<u64>,
+}
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PairingProgress {
+    pub id: String,
+    pub state: PairingState,
+    /// A phone used the code, and the user is being asked about it.
+    pub asking: bool,
+    pub seconds_left: u64,
+}
+/// What to do in a terminal before phone access can be turned on.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Setup {
+    pub port: u16,
+    /// The usual port was taken.
+    pub moved: bool,
+    pub command: String,
 }
 struct Running {
     server: Arc<Server>,
@@ -227,7 +275,59 @@ impl PhoneAccess {
             keys,
             options,
             running: tokio::sync::Mutex::new(None),
+            problem: Mutex::default(),
         }
+    }
+    pub async fn status(&self) -> Result<PhoneStatus, String> {
+        let server = self.server().await.ok();
+        let problem = self.problem.lock().unwrap().clone();
+        let host = self.host.clone();
+        blocking(move || {
+            let (gateway, devices) = {
+                let store = host.store.lock().unwrap();
+                (store.gateway()?, store.devices()?)
+            };
+            let phones = devices.into_iter().map(|d| PairedPhone {
+                may_approve: d.may(Capability::Approve),
+                id: d.id,
+                name: d.name,
+                login: d.login,
+                paired_at: d.paired_at,
+                last_seen: d.last_seen,
+                revoked_at: d.revoked_at,
+            });
+            Ok(PhoneStatus {
+                enabled: gateway.enabled,
+                listening: gateway.enabled && server.is_some(),
+                problem,
+                address: gateway.address,
+                off_command: format!("tailscale serve --https={SERVE_PORT} off"),
+                phones: phones.collect(),
+                pairing: server.and_then(|server| server.progress()),
+            })
+        })
+        .await?
+    }
+    /// Finds a free port and gives the command that publishes it. The port is
+    /// taken only when phone access is turned on, with the address that the
+    /// command prints.
+    pub async fn setup(&self) -> Result<Setup, String> {
+        let host = self.host.clone();
+        let usual = blocking(move || host.store.lock().unwrap().gateway()).await??;
+        let usual = usual.port;
+        for port in usual..=usual.saturating_add(PORTS_TO_TRY) {
+            if TcpListener::bind(("127.0.0.1", port)).await.is_ok() {
+                // An address, because `localhost` can also mean `[::1]`, where
+                // another account's program could be listening.
+                let target = format!("http://127.0.0.1:{port}");
+                return Ok(Setup {
+                    port,
+                    moved: port != usual,
+                    command: format!("tailscale serve --bg --https={SERVE_PORT} {target}"),
+                });
+            }
+        }
+        Err("No free port was found. Close other apps and try again.".into())
     }
     /// Starts listening and remembers that phone access is on. `address` is
     /// the one Tailscale Serve printed.
@@ -238,7 +338,9 @@ impl PhoneAccess {
         gateway.enabled = true;
         gateway.port = port;
         gateway.address = Some(address);
-        self.start(gateway).await
+        self.start(gateway).await?;
+        *self.problem.lock().unwrap() = None;
+        Ok(())
     }
     /// Starts listening again if phone access was on when the app last ran.
     pub async fn resume(&self) -> Result<bool, String> {
@@ -258,7 +360,9 @@ impl PhoneAccess {
         let (left, gateway) = left.await??;
         let on = gateway.enabled && !left;
         if on {
-            self.start(gateway).await?;
+            let started = self.start(gateway).await;
+            *self.problem.lock().unwrap() = started.clone().err();
+            started?;
         }
         Ok(on)
     }
@@ -365,6 +469,15 @@ impl PhoneAccess {
             })
             .await;
         }
+    }
+    pub async fn rename_phone(&self, id: &str, name: &str) -> Result<(), String> {
+        let (host, id, name) = (self.host.clone(), id.to_string(), name.trim().to_string());
+        blocking(move || {
+            let mut store = host.store.lock().unwrap();
+            store.change_device(&id, |device| device.name = name)
+        })
+        .await??;
+        Ok(())
     }
     /// Removes a phone. Its streams close, and with the last phone gone
     /// nothing listens any more.
@@ -487,6 +600,21 @@ fn from_now(options: &Options, ms: u64) -> (u64, u64) {
     ((options.steady)() + ms, (options.wall)() + ms)
 }
 impl Server {
+    fn progress(&self) -> Option<PairingProgress> {
+        let pairing = self.pairing.lock().unwrap();
+        let pairing = pairing.as_ref()?;
+        let options = &self.options;
+        let (steady, wall) = pairing.expires;
+        let left = steady.saturating_sub((options.steady)());
+        let left = left.min(wall.saturating_sub((options.wall)()));
+        let state = pairing.state(options);
+        Some(PairingProgress {
+            id: pairing.id.clone(),
+            state,
+            asking: state == PairingState::Waiting && pairing.claim.is_some(),
+            seconds_left: left.div_ceil(1000),
+        })
+    }
     /// Whether a phone could use this code now. Asked before its request is
     /// read, so that only someone who saw a code can make the laptop wait.
     fn takes_claims(&self, id: &str) -> bool {
