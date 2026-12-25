@@ -36,6 +36,7 @@ async function openSettings(
         contextTokens: null,
         tools: true,
       };
+    if (command === "phones_status") return null;
     if (command.startsWith("plugin:event|") || command === "desk_appearance")
       return;
     calls.push({ command, args });

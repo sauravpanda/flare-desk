@@ -1,0 +1,470 @@
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+} from "react";
+import { Copy, Smartphone } from "lucide-react";
+import {
+  pairedPhones,
+  type PairedPhone,
+  type PairingCode,
+  type PairingProgress,
+  type PhoneSetup,
+  type PhoneStatus,
+} from "./host/companion";
+
+const POLL_MS = 1000;
+const date = (ms: number) =>
+  new Date(ms).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+
+/** This section sits in the Settings form, which Return would submit. */
+function onReturn(action: () => void) {
+  return (e: KeyboardEvent) => {
+    if (e.key !== "Enter") return;
+    e.preventDefault();
+    action();
+  };
+}
+
+function CopyButton({ text, label }: { text: string; label: string }) {
+  const [result, setResult] = useState("");
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(text);
+      setResult("Copied.");
+    } catch {
+      setResult("Couldn’t copy. Select the text instead.");
+    }
+  }
+  return (
+    <>
+      <button type="button" aria-label={label} onClick={() => void copy()}>
+        <Copy size={14} aria-hidden="true" /> Copy
+      </button>
+      <span role="status">{result}</span>
+    </>
+  );
+}
+
+function Command({ text, label }: { text: string; label: string }) {
+  return (
+    <div className="phones-command">
+      <code>{text}</code>
+      <CopyButton text={text} label={label} />
+    </div>
+  );
+}
+
+type Run = (name: string, action: () => Promise<void>) => Promise<boolean>;
+type Controls = { busy: string | null; run: Run };
+
+function SetupSteps({
+  busy,
+  run,
+  previous,
+}: Controls & {
+  /** The address used before, which is probably still the right one. */
+  previous: string;
+}) {
+  const [setup, setSetup] = useState<PhoneSetup | null>(null);
+  const [address, setAddress] = useState(previous);
+  if (!setup)
+    return (
+      <>
+        <p>
+          Follow this laptop’s tasks from your phone, over your own Tailscale
+          network. You need Tailscale on both. Nothing listens until you turn it
+          on.
+        </p>
+        <button
+          type="button"
+          disabled={busy !== null}
+          onClick={() =>
+            void run("setup", async () => setSetup(await pairedPhones!.setup()))
+          }
+        >
+          Set up phone access
+        </button>
+      </>
+    );
+  const turnOn = () => {
+    if (busy !== null || !address.trim()) return;
+    void run("on", () => pairedPhones!.turnOn(setup.port, address));
+  };
+  return (
+    <ol className="phones-steps">
+      <li>
+        <p>Run this command in a terminal on this laptop:</p>
+        <Command text={setup.command} label="Copy the setup command" />
+        {setup.moved && (
+          <p>
+            Another app uses the usual port, so this command has a different
+            one.
+          </p>
+        )}
+        <p>
+          If Tailscale asks to turn on HTTPS, note that this lists the laptop’s
+          Tailscale name in a public log of certificates, for good.
+        </p>
+      </li>
+      <li>
+        <label>
+          Paste the address it prints
+          <input
+            value={address}
+            placeholder="https://studio.example.ts.net:7443"
+            spellCheck={false}
+            autoCapitalize="off"
+            autoCorrect="off"
+            onChange={(e) => setAddress(e.target.value)}
+            onKeyDown={onReturn(turnOn)}
+          />
+        </label>
+      </li>
+      <li>
+        <button
+          type="button"
+          disabled={busy !== null || !address.trim()}
+          onClick={turnOn}
+        >
+          {busy === "on" ? "Turning on…" : "Turn on phone access"}
+        </button>
+      </li>
+    </ol>
+  );
+}
+
+const countdown = (seconds: number) =>
+  `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+
+function Pairing({
+  code,
+  progress,
+  onAgain,
+  onClose,
+}: {
+  code: PairingCode;
+  /** Null once the host has forgotten this pairing. */
+  progress: PairingProgress | null;
+  onAgain: () => void;
+  onClose: () => void;
+}) {
+  const waiting = progress?.state === "waiting";
+  const outcome = {
+    waiting: progress?.asking
+      ? "A phone used the code. Answer the question on this laptop."
+      : "Scan this with Flare Desk on your phone.",
+    allowed: "The phone is paired.",
+    refused: "The phone was not paired.",
+    expired: "The code has expired.",
+    unknown: "The pairing has ended.",
+  }[progress?.state ?? "unknown"];
+  return (
+    <div className="phones-pairing">
+      <p role="status">{outcome}</p>
+      {waiting && !progress.asking && (
+        <>
+          {/* Scanners need dark on light, in the dark theme too. */}
+          <svg
+            role="img"
+            aria-label="Pairing code"
+            viewBox={`-4 -4 ${code.size + 8} ${code.size + 8}`}
+            shapeRendering="crispEdges"
+          >
+            <rect
+              x={-4}
+              y={-4}
+              width={code.size + 8}
+              height={code.size + 8}
+              fill="#fff"
+            />
+            <path d={code.path} fill="#000" />
+          </svg>
+          <p>
+            Show it to nobody else. Your phone can also take it as text:{" "}
+            <CopyButton text={code.text} label="Copy the pairing code" />
+          </p>
+        </>
+      )}
+      {waiting && <p>Time left: {countdown(progress.secondsLeft)}</p>}
+      <div className="phones-actions">
+        {!waiting && progress?.state !== "allowed" && (
+          <button type="button" onClick={onAgain}>
+            Make a new code
+          </button>
+        )}
+        <button type="button" onClick={onClose}>
+          {waiting ? "Cancel pairing" : "Done"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function Phone({
+  phone,
+  last,
+  busy,
+  run,
+}: Controls & { phone: PairedPhone; last: boolean }) {
+  const [mode, setMode] = useState<"rename" | "remove" | null>(null);
+  const [name, setName] = useState(phone.name);
+  const rename = () => {
+    if (busy !== null || !name.trim()) return;
+    void run("rename", () => pairedPhones!.rename(phone.id, name)).then(
+      (ok) => ok && setMode(null),
+    );
+  };
+  return (
+    <li>
+      <Smartphone size={14} aria-hidden="true" />
+      <div>
+        <strong>{phone.name}</strong>
+        <small>{phone.login}</small>
+        <small>
+          {phone.lastSeen
+            ? `Last seen ${date(phone.lastSeen)}`
+            : "Not seen since pairing"}
+          {phone.mayApprove && " · May approve notes"}
+        </small>
+      </div>
+      {mode === null && (
+        <div className="phones-actions">
+          <button
+            type="button"
+            aria-label={`Rename ${phone.name}`}
+            onClick={() => {
+              setName(phone.name);
+              setMode("rename");
+            }}
+          >
+            Rename
+          </button>
+          <button
+            type="button"
+            aria-label={`Remove ${phone.name}`}
+            onClick={() => setMode("remove")}
+          >
+            Remove
+          </button>
+        </div>
+      )}
+      {mode === "rename" && (
+        <div className="phones-row">
+          <input
+            autoFocus
+            aria-label={`New name for ${phone.name}`}
+            maxLength={64}
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            onKeyDown={onReturn(rename)}
+          />
+          <button
+            type="button"
+            disabled={busy !== null || !name.trim()}
+            onClick={rename}
+          >
+            Save name
+          </button>
+          <button type="button" onClick={() => setMode(null)}>
+            Cancel
+          </button>
+        </div>
+      )}
+      {mode === "remove" && (
+        <div className="phones-row">
+          <p>
+            {phone.name} loses access at once and has to pair again to return.
+            Tasks keep running.
+            {last && " It’s the last phone, so phone access turns off too."}
+          </p>
+          <button
+            type="button"
+            autoFocus
+            disabled={busy !== null}
+            onClick={() =>
+              void run("remove", () => pairedPhones!.remove(phone.id))
+            }
+          >
+            Remove phone
+          </button>
+          <button type="button" onClick={() => setMode(null)}>
+            Keep it
+          </button>
+        </div>
+      )}
+    </li>
+  );
+}
+
+/**
+ * Settings' list of phones that may follow this laptop's tasks. Shows nothing
+ * in an app without phone access.
+ */
+export default function PairedPhones() {
+  const [status, setStatus] = useState<PhoneStatus | null>(null);
+  const [code, setCode] = useState<PairingCode | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState("");
+  const pairing = useRef(false);
+
+  const refresh = useCallback(async () => {
+    setStatus(await pairedPhones!.status());
+  }, []);
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let over = false;
+    // Release builds don't have the command, or anything to show.
+    const poll = async () => {
+      try {
+        const next = await pairedPhones!.status();
+        if (over) return;
+        setStatus(next);
+        if (next) timer = setTimeout(() => void poll(), POLL_MS);
+      } catch {
+        if (!over) setStatus(null);
+      }
+    };
+    void poll();
+    return () => {
+      over = true;
+      clearTimeout(timer);
+      // Closing this screen ends a pairing that still waits.
+      if (pairing.current) void pairedPhones!.endPairing().catch(() => {});
+      pairing.current = false;
+    };
+  }, []);
+
+  const run: Run = async (name, action) => {
+    setBusy(name);
+    setError("");
+    try {
+      await action();
+      await refresh();
+      return true;
+    } catch (e) {
+      setError(String(e));
+      return false;
+    } finally {
+      setBusy(null);
+    }
+  };
+  const pair = () =>
+    void run("pair", async () => {
+      pairing.current = true;
+      setCode(await pairedPhones!.pair());
+    });
+  const closePairing = () => {
+    pairing.current = false;
+    setCode(null);
+    void run("end", () => pairedPhones!.endPairing());
+  };
+
+  // With access off, the host has forgotten the code.
+  const enabled = status?.enabled;
+  useEffect(() => {
+    if (enabled) return;
+    pairing.current = false;
+    setCode(null);
+  }, [enabled]);
+
+  if (!status) return null;
+  const phones = status.phones.filter((p) => !p.revokedAt);
+  const removed = status.phones.filter((p) => p.revokedAt);
+  const progress = status.pairing?.id === code?.id ? status.pairing : null;
+  return (
+    <section className="phones" aria-labelledby="phones-title">
+      <h3 id="phones-title">Phones (developer preview)</h3>
+      {!status.enabled && (
+        <>
+          {status.address && (
+            <div className="phones-off">
+              <p>
+                Phone access is off. Tailscale may still publish the address. To
+                stop that too, run:
+              </p>
+              <Command text={status.offCommand} label="Copy the off command" />
+            </div>
+          )}
+          <SetupSteps busy={busy} run={run} previous={status.address ?? ""} />
+        </>
+      )}
+      {status.enabled && !status.listening && (
+        <p className="error-text" role="alert">
+          Phones can’t connect. {status.problem ?? "Phone access stopped."}
+        </p>
+      )}
+      {status.enabled && status.listening && (
+        <p>Phones can connect at {status.address}.</p>
+      )}
+      {phones.length > 0 && (
+        <ul aria-label="Paired phones">
+          {phones.map((phone) => (
+            <Phone
+              key={phone.id}
+              phone={phone}
+              last={phones.length === 1 && status.pairing?.state !== "waiting"}
+              busy={busy}
+              run={run}
+            />
+          ))}
+        </ul>
+      )}
+      {status.enabled && code && (
+        <Pairing
+          code={code}
+          progress={progress}
+          onAgain={pair}
+          onClose={closePairing}
+        />
+      )}
+      {status.enabled && !code && (
+        <div className="phones-actions">
+          {status.listening ? (
+            <button type="button" disabled={busy !== null} onClick={pair}>
+              Pair a phone
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={busy !== null}
+              onClick={() => void run("retry", () => pairedPhones!.retry())}
+            >
+              Try again
+            </button>
+          )}
+          <button
+            type="button"
+            disabled={busy !== null}
+            onClick={() => void run("off", () => pairedPhones!.turnOff())}
+          >
+            Turn off phone access
+          </button>
+        </div>
+      )}
+      {removed.length > 0 && (
+        <details>
+          <summary>Removed</summary>
+          <ul aria-label="Removed phones">
+            {removed.map((phone) => (
+              <li key={phone.id}>
+                <Smartphone size={14} aria-hidden="true" />
+                <div>
+                  <strong>{phone.name}</strong>
+                  <small>Removed {date(phone.revokedAt!)}</small>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+      {error && (
+        <p className="error-text" role="alert">
+          {error}
+        </p>
+      )}
+    </section>
+  );
+}

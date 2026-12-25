@@ -49,7 +49,9 @@ import { isExtension } from "./browser-context";
 import ContextAttachment from "./ContextAttachment";
 import Onboarding from "./Onboarding";
 import ModelManager from "./ModelManager";
+import PairedPhones from "./PairedPhones";
 import PhoneDev from "./PhoneDev";
+import { pairedPhones } from "./host/companion";
 import { phoneControl } from "./phone-control";
 import SharedFolders from "./SharedFolders";
 import YourData from "./YourData";
@@ -1213,6 +1215,7 @@ function SettingsDialog({
           </>
         )}
         {desktopTools && <SharedFolders />}
+        {pairedPhones && <PairedPhones />}
         <fieldset className="appearance-choice">
           <legend>Appearance</legend>
           <div className="segmented">
