@@ -1339,6 +1339,7 @@ impl Host {
     ) -> Result<Flow, String> {
         let mut messages = c.messages[..c.messages.len() - 1].to_vec();
         let mut settings = task.settings.clone();
+        forget_opened(&mut messages, question(c).unwrap_or(0));
         if task.limited {
             // The phone reads the whole answer, so the model gets nothing that
             // the phone may not see: it could be asked to repeat it. That goes
@@ -1450,6 +1451,33 @@ fn opened_by_host(c: &Conversation) -> bool {
             && m.tool_calls.iter().flatten().any(|t| t.name == "read_file")
     })
 }
+/// Takes the text of files that the host opened for earlier questions out of
+/// what the model gets, and keeps their names. The model had no tools when it
+/// first saw that text. Now it may have them, and "OK, go ahead" was enough for
+/// two models to do what a file told them to. The stored conversation keeps the
+/// text, and so does a file that the model read by itself.
+fn forget_opened(messages: &mut [Message], asked: usize) {
+    let mut opened = std::collections::HashSet::new();
+    for m in &mut messages[..asked] {
+        if m.role == "assistant" && m.name.as_deref() == Some(HOST_NOTE) {
+            let calls = m.tool_calls.iter().flatten();
+            opened.extend(
+                calls
+                    .filter(|t| t.name == "read_file")
+                    .map(|t| t.id.clone()),
+            );
+        } else if m.role == "tool"
+            && m.tool_call_id
+                .as_ref()
+                .is_some_and(|id| opened.contains(id))
+        {
+            m.content = format!(
+                "{} was read for the answer that follows. Its text is no longer shown.",
+                m.sources.join(", ")
+            );
+        }
+    }
+}
 /// Whether any file has really been read anywhere in the conversation (a
 /// note in a later turn may rest on what an earlier turn read): a result
 /// with recorded sources, so a listing or an empty search does not count.
@@ -1459,7 +1487,8 @@ fn has_read(c: &Conversation) -> bool {
         .any(|m| m.role == "tool" && !m.is_error && !m.sources.is_empty())
 }
 /// The files whose text the model has seen in this conversation, newest first.
-/// Earlier turns count too: what a file said there is still in front of it.
+/// Earlier turns count too: what a file said there is still in front of it, or
+/// at least the answer it gave from that file.
 fn files_read(c: &Conversation) -> Vec<String> {
     let mut files: Vec<String> = Vec::new();
     let results = c.messages.iter().rev();
