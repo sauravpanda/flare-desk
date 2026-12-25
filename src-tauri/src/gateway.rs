@@ -1285,14 +1285,14 @@ impl Server {
             .map_err(unavailable)?;
         }
         let needs = route.needs();
-        let body = blocking(move || {
-            server.authorize(&signed, &login, needs)?;
-            Ok::<_, ErrorCode>(signed.body)
+        let checked = blocking(move || {
+            let phone = server.authorize(&signed, &login, needs)?;
+            Ok::<_, ErrorCode>((phone, signed.body))
         });
-        let body = body.await.map_err(unavailable)??;
+        let (phone, body) = checked.await.map_err(unavailable)??;
         drop(place);
-        self.verified(connection, &device)?;
-        self.act(route, device, body, until, connection).await
+        self.verified(connection, &phone.id)?;
+        self.act(route, phone, body, until, connection).await
     }
     /// Receives a message for a phone that is paired and has this login. Whether
     /// that phone sent it is checked afterwards, so until then every refusal is
@@ -1410,7 +1410,7 @@ impl Server {
         signed: &Signed,
         login: &str,
         needs: &[Capability],
-    ) -> Result<(), ErrorCode> {
+    ) -> Result<Verified, ErrorCode> {
         let id = &signed.authorization.device;
         let device = self.host.store.lock().unwrap().device_record(id);
         let device = device.map_err(unavailable)?;
@@ -1430,16 +1430,21 @@ impl Server {
         // request itself to meet it.
         let mut store = self.host.store.lock().unwrap();
         let _ = store.touch_device(id, (self.options.wall)());
-        Ok(())
+        Ok(Verified {
+            id: device.id,
+            key: device.public_key,
+        })
     }
     /// Whether the phone may still do this. Asked under the same lock as the
-    /// read or the change it is for, so removing a phone or turning phone
-    /// access off can't come in between.
-    fn still(store: &Store, device: &str, needs: &[Capability]) -> Result<(), ErrorCode> {
+    /// read or the change it is for, so removing a phone, replacing its key or
+    /// turning phone access off can't come in between.
+    fn still(store: &Store, phone: &Verified, needs: &[Capability]) -> Result<(), ErrorCode> {
         if !store.gateway().map_err(unavailable)?.enabled {
             return Err(ErrorCode::Unavailable);
         }
-        let device = store.device_record(device).map_err(unavailable)?;
+        let device = store.device_record(&phone.id).map_err(unavailable)?;
+        // A request counts for as long as the key that signed it does.
+        let device = device.filter(|device| device.public_key == phone.key);
         let device = device.ok_or(ErrorCode::Unauthorized)?;
         if device.revoked_at.is_some() {
             return Err(ErrorCode::Revoked);
@@ -1509,7 +1514,7 @@ impl Server {
     async fn act(
         self: &Arc<Self>,
         route: Route,
-        device: String,
+        phone: Verified,
         body: Vec<u8>,
         until: u64,
         connection: &Arc<Connection>,
@@ -1517,37 +1522,37 @@ impl Server {
         let server = self.clone();
         let needs = route.needs();
         if let Route::Stream(id) = route {
-            let (task, phone) = (id.clone(), device.clone());
-            blocking(move || server.view(&task, &phone))
+            let (task, asker) = (id.clone(), phone.clone());
+            blocking(move || server.view(&task, &asker))
                 .await
                 .map_err(unavailable)??;
-            return Ok(self.stream(id, device, connection.clone()));
+            return Ok(self.stream(id, phone, connection.clone()));
         }
         blocking(move || match route {
             Route::Tasks { before } => {
-                Ok(Json(server.tasks(before.as_deref(), &device)?).into_response())
+                Ok(Json(server.tasks(before.as_deref(), &phone)?).into_response())
             }
-            Route::Task(id) => Ok(Json(server.view(&id, &device)?).into_response()),
+            Route::Task(id) => Ok(Json(server.view(&id, &phone)?).into_response()),
             Route::Cancel(id) => {
-                server.view(&id, &device)?;
+                server.view(&id, &phone)?;
                 let mut refused = ErrorCode::Unavailable;
                 let cancelled = server.host.cancel_if(&id, |store| {
-                    Self::still(store, &device, needs).map_err(|code| {
+                    Self::still(store, &phone, needs).map_err(|code| {
                         refused = code;
                         String::new()
                     })
                 });
                 cancelled.map_err(|_| refused)?;
-                Ok(Json(server.view(&id, &device)?).into_response())
+                Ok(Json(server.view(&id, &phone)?).into_response())
             }
-            Route::Submit => server.submit(&json(&body)?, &device, needs, until),
+            Route::Submit => server.submit(&json(&body)?, &phone, needs, until),
             Route::Operation(id) => {
-                let task = server.operation(&id, &device, needs)?;
-                Ok(Json(server.view(&task, &device)?).into_response())
+                let task = server.operation(&id, &phone, needs)?;
+                Ok(Json(server.view(&task, &phone)?).into_response())
             }
             Route::Leave => {
-                let still = |store: &Store| Self::still(store, &device, needs);
-                server.remove(&device, |store| still(store).map_err(Refused))?;
+                let still = |store: &Store| Self::still(store, &phone, needs);
+                server.remove(&phone.id, |store| still(store).map_err(Refused))?;
                 Ok(Json(serde_json::json!({})).into_response())
             }
             // Handled before a phone is authorized, or just above.
@@ -1564,11 +1569,11 @@ impl Server {
     fn submit(
         &self,
         request: &RemoteSubmit,
-        device: &str,
+        phone: &Verified,
         needs: &[Capability],
         until: u64,
     ) -> Result<Response, ErrorCode> {
-        let still = |store: &Store| Self::still(store, device, needs);
+        let still = |store: &Store| Self::still(store, phone, needs);
         let in_time = |store: &Store| {
             still(store)?;
             // It may have waited for the store since its time was checked.
@@ -1577,9 +1582,9 @@ impl Server {
             }
             Ok(())
         };
-        let refused = match self.host.submit_remote(device, request, in_time) {
+        let refused = match self.host.submit_remote(&phone.id, request, in_time) {
             Ok(task) => {
-                let view = self.view(&task.id, device);
+                let view = self.view(&task.id, phone);
                 let view = view.map_err(|_| ErrorCode::Unavailable)?;
                 return Ok(Json(view).into_response());
             }
@@ -1598,7 +1603,7 @@ impl Server {
                  ORDER BY rowid DESC LIMIT 1";
             texts(&store, sql, [conversation]).map_err(unavailable)?
         };
-        let task = self.view(newest.first().ok_or(refused)?, device)?;
+        let task = self.view(newest.first().ok_or(refused)?, phone)?;
         let (status, message) = explain(refused);
         let changed = RemoteChanged {
             code: refused,
@@ -1610,10 +1615,15 @@ impl Server {
     /// The task that an operation started. The answer is final once the request
     /// that carried the operation is out of date: starting the task asks for
     /// the time under the lock that is held here.
-    fn operation(&self, id: &str, device: &str, needs: &[Capability]) -> Result<String, ErrorCode> {
+    fn operation(
+        &self,
+        id: &str,
+        phone: &Verified,
+        needs: &[Capability],
+    ) -> Result<String, ErrorCode> {
         let key = operation_key(id);
         let store = self.host.store.lock().unwrap();
-        Self::still(&store, device, needs)?;
+        Self::still(&store, phone, needs)?;
         let sql = "SELECT id FROM tasks WHERE idempotency_key=?1";
         let found = texts(&store, sql, [&key]).map_err(unavailable)?.pop();
         // It did arrive if the conversation it started was deleted since.
@@ -1632,11 +1642,11 @@ impl Server {
     // The desktop window waits for the store too. So these copy text while they
     // hold it, and read that text after letting go.
 
-    fn tasks(&self, before: Option<&str>, device: &str) -> Result<RemoteTasks, ErrorCode> {
+    fn tasks(&self, before: Option<&str>, phone: &Verified) -> Result<RemoteTasks, ErrorCode> {
         self.host.healthy().map_err(unavailable)?;
         let (rows, grants, names) = {
             let store = self.host.store.lock().unwrap();
-            Self::still(&store, device, &[Capability::View])?;
+            Self::still(&store, phone, &[Capability::View])?;
             let rows = page(&store, before).map_err(unavailable)?;
             let grants = texts(&store, "SELECT data FROM grants", []);
             (
@@ -1653,7 +1663,7 @@ impl Server {
             let task: Task = parse(text)?;
             let conversation = &task.conversation_id;
             if !titles.contains_key(conversation) {
-                let title = self.title(conversation, device)?;
+                let title = self.title(conversation, phone)?;
                 titles.insert(conversation.clone(), title);
             }
             // None if it was deleted a moment ago, and its tasks with it.
@@ -1676,14 +1686,14 @@ impl Server {
         })
     }
     /// A conversation can hold megabytes, so each is copied on its own.
-    fn title(&self, conversation: &str, device: &str) -> Result<Option<String>, ErrorCode> {
+    fn title(&self, conversation: &str, phone: &Verified) -> Result<Option<String>, ErrorCode> {
         #[derive(serde::Deserialize)]
         struct Title {
             title: String,
         }
         let text = {
             let store = self.host.store.lock().unwrap();
-            Self::still(&store, device, &[Capability::View])?;
+            Self::still(&store, phone, &[Capability::View])?;
             let sql = "SELECT data FROM conversations WHERE id=?1";
             texts(&store, sql, [conversation]).map_err(unavailable)?
         };
@@ -1691,11 +1701,11 @@ impl Server {
         Ok(title.map(|t| t.title))
     }
     /// The task as this phone may see it now.
-    fn view(&self, id: &str, device: &str) -> Result<RemoteTask, ErrorCode> {
+    fn view(&self, id: &str, phone: &Verified) -> Result<RemoteTask, ErrorCode> {
         self.host.healthy().map_err(unavailable)?;
         let ([task, conversation, approvals, grant], names) = {
             let store = self.host.store.lock().unwrap();
-            Self::still(&store, device, &[Capability::View])?;
+            Self::still(&store, phone, &[Capability::View])?;
             let read = |sql| texts(&store, sql, [id]).map_err(unavailable);
             let texts = [
                 read("SELECT data FROM tasks WHERE id=?1")?,
@@ -1732,7 +1742,7 @@ impl Server {
     fn stream(
         self: &Arc<Self>,
         task: String,
-        device: String,
+        phone: Verified,
         connection: Arc<Connection>,
     ) -> Response {
         connection.streaming.store(true, Ordering::SeqCst);
@@ -1740,24 +1750,24 @@ impl Server {
         // are merged into the next one.
         let (updates, mut waiting) = mpsc::channel::<Event>(1);
         let end = Arc::new(Notify::new());
-        if let Some(phone) = self.phones.lock().unwrap().get_mut(&device) {
-            phone.streams.push(end.clone());
+        if let Some(open) = self.phones.lock().unwrap().get_mut(&phone.id) {
+            open.streams.push(end.clone());
             // A phone that lost its connection opens a new stream before the
             // laptop knows that the old one is dead. So the oldest one goes.
-            while phone.streams.len() > MAX_STREAMS {
-                phone.streams.remove(0).notify_one();
+            while open.streams.len() > MAX_STREAMS {
+                open.streams.remove(0).notify_one();
             }
         }
         let server = self.clone();
         tokio::spawn(async move {
             tokio::select! {
-                () = server.feed(&task, &device, &updates) => {}
+                () = server.feed(&task, &phone, &updates) => {}
                 () = updates.closed() => {}
                 () = end.notified() => {}
                 () = tokio::time::sleep(server.options.limits.stream_time) => {}
             }
-            if let Some(phone) = server.phones.lock().unwrap().get_mut(&device) {
-                phone.streams.retain(|open| !Arc::ptr_eq(open, &end));
+            if let Some(open) = server.phones.lock().unwrap().get_mut(&phone.id) {
+                open.streams.retain(|stream| !Arc::ptr_eq(stream, &end));
             }
             // Ends the response. If nobody reads it, end the connection too.
             drop(updates);
@@ -1773,13 +1783,13 @@ impl Server {
     /// Sends the task, then what changes, until the phone may not see it or
     /// there is nothing left to see. It waits for the store to change and never
     /// touches the task, so losing a stream has no effect on the work.
-    async fn feed(self: &Arc<Self>, task: &str, device: &str, updates: &mpsc::Sender<Event>) {
+    async fn feed(self: &Arc<Self>, task: &str, phone: &Verified, updates: &mpsc::Sender<Event>) {
         let mut changes = self.changes.clone();
         let mut shown: Option<RemoteTask> = None;
         loop {
             changes.mark_unchanged();
-            let (server, task, device) = (self.clone(), task.to_string(), device.to_string());
-            let next = blocking(move || server.view(&task, &device)).await;
+            let (server, task, phone) = (self.clone(), task.to_string(), phone.clone());
+            let next = blocking(move || server.view(&task, &phone)).await;
             let Ok(Ok(next)) = next else { return };
             let update = match &shown {
                 None => Some(RemoteUpdate::Task(next.clone())),
@@ -1919,6 +1929,12 @@ impl Route {
             Self::Leave | Self::Hello | Self::Claim(_) | Self::PairingState(_) => &[],
         }
     }
+}
+/// The phone a request came from, and the key that verified its signature.
+#[derive(Clone)]
+struct Verified {
+    id: String,
+    key: String,
 }
 /// A request as it was signed.
 struct Signed {

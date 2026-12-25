@@ -254,6 +254,13 @@ impl Phone {
     fn public_key(&self) -> String {
         hex(&self.keys.public_key(&Self::key()).unwrap())
     }
+    /// What the gateway knows once it has checked this phone's signature.
+    fn verified(&self) -> Verified {
+        Verified {
+            id: self.id.clone(),
+            key: self.public_key(),
+        }
+    }
     fn sign(&self, host: &str, method: &str, target: &str, body: &[u8], ts: u64) -> String {
         let request = Request {
             host,
@@ -1628,14 +1635,21 @@ async fn a_first_pairing_that_fails_leaves_phone_access_on() {
 /// Stands where a request is after its signature was checked and before it
 /// does anything, while the laptop's user acts.
 #[tokio::test]
-async fn a_request_that_was_let_in_still_does_nothing_after_a_removal() {
-    for ending in ["removed", "may not", "off"] {
+async fn a_request_that_was_let_in_still_does_nothing_after_a_removal_or_a_new_key() {
+    for ending in ["removed", "new key", "may not", "off"] {
         let laptop = Laptop::on().await;
         let (phone, _other) = (laptop.phone(), laptop.phone());
         let task = laptop.submit("numbers").id;
         eventually("it runs", || laptop.state(&task) == Status::Running).await;
         let server = laptop.server();
+        let asked = phone.verified();
         let expected = match ending {
+            "new key" => {
+                let key = Phone::new().public_key();
+                let change = |d: &mut Device| d.public_key = key;
+                laptop.store().change_device(&phone.id, change).unwrap();
+                ErrorCode::Unauthorized
+            }
             "removed" => {
                 laptop.access.remove_phone(&phone.id).await.unwrap();
                 ErrorCode::Revoked
@@ -1663,13 +1677,7 @@ async fn a_request_that_was_let_in_still_does_nothing_after_a_removal() {
         for route in routes {
             let what = format!("{ending}: {route:?}");
             let connection = Arc::new(Connection::default());
-            let acted = server.act(
-                route,
-                phone.id.clone(),
-                message.clone(),
-                u64::MAX,
-                &connection,
-            );
+            let acted = server.act(route, asked.clone(), message.clone(), u64::MAX, &connection);
             let acted = acted.await;
             assert_eq!(acted.err(), Some(expected), "{what}");
         }
@@ -2357,7 +2365,7 @@ async fn a_message_that_waited_too_long_starts_nothing() {
     let until = laptop.now() + WINDOW_MS;
     let act = || {
         let connection = Arc::new(Connection::default());
-        let (server, phone, message) = (server.clone(), phone.id.clone(), message.clone());
+        let (server, phone, message) = (server.clone(), phone.verified(), message.clone());
         async move {
             let route = Route::Submit;
             let acted = server.act(route, phone, message, until, &connection);
