@@ -363,7 +363,13 @@ test("a lost connection keeps the text and disables stopping", async ({
   // The request to stop it got no answer.
   await phone.change((s) => {
     s.laptop.connection = "connected";
-    s.laptop.unanswered = { id: "op", task: "t1", delivery: "checking" };
+    s.laptop.unanswered = {
+      id: "op",
+      task: "t1",
+      text: null,
+      conversation: null,
+      delivery: "checking",
+    };
   });
   await expect(page.getByText(/Checking whether studio got/)).toBeVisible();
   await expect(button(page, "Send again")).toHaveCount(0);
@@ -378,6 +384,113 @@ test("a lost connection keeps the text and disables stopping", async ({
   await expect
     .poll(() => phone.commands("companion_dismiss").at(-1)?.args)
     .toEqual({ operation: "op" });
+});
+
+test("asks the laptop something and replies there", async ({ page }) => {
+  const phone = new Phone(page);
+  phone.status.laptop = view();
+  await phone.openLaptop();
+  const box = page.getByRole("textbox", { name: "Ask studio" });
+  const send = button(page, "Send to studio");
+  await expect(send).toBeDisabled();
+  await box.fill("é".repeat(17_000));
+  await expect(page.getByRole("alert")).toHaveText("This is too long to send.");
+  await expect(send).toBeDisabled();
+
+  // A refused message stays in the box, also after a look elsewhere.
+  phone.refuse.companion_send = "busy";
+  await box.fill("  Write a plan ");
+  await send.click();
+  await expect(page.getByRole("alert")).toContainText(
+    "studio is working on another task",
+  );
+  await page.getByRole("button", { name: /Plan the week/ }).click();
+  // It runs, so there is nothing to reply to yet.
+  await expect(button(page, "Stop on studio")).toBeVisible();
+  await expect(page.getByRole("textbox")).toHaveCount(0);
+  await button(page, "Tasks on studio").click();
+  await expect(box).toHaveValue("  Write a plan ");
+
+  phone.refuse = {};
+  phone.answers.companion_send = { task: "t1", changed: false };
+  await box.focus();
+  await page.keyboard.press("Control+Enter");
+  await expect
+    .poll(() => phone.commands("companion_send").at(-1)?.args)
+    .toEqual({ text: "Write a plan", after: null });
+  await expect(
+    page.getByRole("heading", { name: "Plan the week" }),
+  ).toBeFocused();
+
+  // The task is done, and its conversation goes on.
+  await phone.change((s) => {
+    s.laptop.tasks[0].state = "completed";
+    s.laptop.task.state = "completed";
+    s.laptop.canStop = false;
+  });
+  const reply = page.getByRole("textbox", { name: "Reply on studio" });
+  await expect(page.getByText(/read earlier stay on studio/)).toBeVisible();
+  await reply.fill("And Tuesday?");
+  phone.answers.companion_send = { task: "t1", changed: true };
+  await send.click();
+  await expect
+    .poll(() => phone.commands("companion_send").at(-1)?.args)
+    .toEqual({
+      text: "And Tuesday?",
+      after: [phone.status.laptop.task.conversationId, "m3"],
+    });
+  await expect(page.getByRole("alert")).toContainText(
+    "This conversation has changed on studio",
+  );
+  await expect(reply).toHaveValue("And Tuesday?");
+});
+
+test("a message without an answer is sent again only by the user", async ({
+  page,
+}) => {
+  const phone = new Phone(page);
+  phone.status.laptop = view();
+  phone.refuse.companion_send = "unanswered";
+  await phone.openLaptop();
+  const box = page.getByRole("textbox", { name: "Ask studio" });
+  await box.fill("Write a plan");
+  await button(page, "Send to studio").click();
+  // It is kept by the host, which shows it from here on.
+  await expect(box).toHaveValue("");
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await phone.change((s) => {
+    s.laptop.unanswered = {
+      id: "op",
+      task: null,
+      text: "Write a plan",
+      conversation: null,
+      delivery: "sending",
+    };
+  });
+  await box.fill("Another");
+  await expect(button(page, "Send to studio")).toBeDisabled();
+  await expect(page.getByText(/Checking whether/)).toHaveCount(0);
+  await phone.change((s) => (s.laptop.unanswered.delivery = "checking"));
+  await expect(
+    page.getByText("Checking whether studio got your message…"),
+  ).toBeVisible();
+  await expect(page.getByText("Write a plan")).toBeVisible();
+  await expect(button(page, "Stop checking")).toBeVisible();
+  await expect(button(page, "Send again")).toHaveCount(0);
+
+  // It arrived, and is gone there: nothing to send again.
+  await phone.change((s) => (s.laptop.unanswered.delivery = "deleted"));
+  await expect(page.getByText(/was deleted there since/)).toBeVisible();
+  await expect(button(page, "Send again")).toHaveCount(0);
+
+  await phone.change((s) => (s.laptop.unanswered.delivery = "not-sent"));
+  expect(phone.commands("companion_send_again")).toHaveLength(0);
+  phone.answers.companion_send_again = { task: "t1", changed: false };
+  await button(page, "Send again").click();
+  await expect(
+    page.getByRole("heading", { name: "Plan the week" }),
+  ).toBeFocused();
+  expect(phone.commands("companion_send")).toHaveLength(1);
 });
 
 test("says what has to happen on the laptop, without offering it here", async ({

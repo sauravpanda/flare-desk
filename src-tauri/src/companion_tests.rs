@@ -148,6 +148,8 @@ struct State {
     claim: Option<PairingRequest>,
     digits: Option<String>,
     tasks: Vec<RemoteTask>,
+    /// The tasks that messages from phones started, by operation.
+    operations: std::collections::HashMap<String, String>,
     problem: Option<ErrorCode>,
     /// Called with each request, before it is answered.
     peek: Option<Box<dyn FnMut(&Seen) + Send>>,
@@ -280,8 +282,9 @@ impl Laptop {
         );
         assert_eq!(header("origin"), None);
         assert_eq!(header("transfer-encoding"), None);
-        if target != "/v1/hello" && !(method == "POST" && target.contains("pairings")) {
-            // The gateway refuses a signed request that has a body.
+        let takes_body = target.contains("pairings") || target == "/v1/tasks";
+        if target != "/v1/hello" && !(method == "POST" && takes_body) {
+            // The gateway refuses any other request that has a body.
             assert_eq!(header("content-length"), None);
             assert_eq!(header("content-type"), None);
         }
@@ -362,6 +365,26 @@ impl Laptop {
                 }
                 ok(&PairingStatus { state: pairing })
             }
+            ("POST", ["tasks"]) => {
+                let message: RemoteSubmit = serde_json::from_slice(&seen.body).unwrap();
+                message.validate().unwrap();
+                let known = state.operations.get(&message.operation_id).cloned();
+                let id = known.unwrap_or_else(|| format!("for-{}", message.operation_id));
+                if !state.tasks.iter().any(|t| t.summary.id == id) {
+                    let mut new = task(&id, RemoteState::Running, "");
+                    new.messages[0].text = message.text;
+                    state.tasks.insert(0, new);
+                }
+                state.operations.insert(message.operation_id, id.clone());
+                ok(state.tasks.iter().find(|t| t.summary.id == id).unwrap())
+            }
+            ("GET", ["operations", operation]) => match state.operations.get(*operation) {
+                None => refuse(404, ErrorCode::NotFound),
+                Some(id) => match state.tasks.iter().find(|t| t.summary.id == *id) {
+                    None => refuse(410, ErrorCode::Deleted),
+                    Some(task) => ok(task),
+                },
+            },
             ("GET", [list]) if list.starts_with("tasks") => {
                 let before = list.strip_prefix("tasks?before=");
                 let from = before.map_or(0, |id| {
@@ -1660,6 +1683,283 @@ async fn a_request_is_asked_about_again_when_it_cannot_arrive_any_more() {
         assert_eq!(laptop.seen(CANCEL), 1);
     }
 }
+
+// ---------------------------------------------------------------- Messages
+
+const SEND: &str = "POST /v1/tasks";
+const LOOKUP: &str = "GET /v1/operations/";
+fn said_by_phone() -> String {
+    "Write a plan".into()
+}
+/// A phone whose message went out, with no usable answer to it or to the first
+/// question about it. `reply` says whether it arrived.
+async fn lost(laptop: &Laptop, phone: &Phone, reply: Reply) -> (Companion, String) {
+    let companion = phone.open(&laptop.host_id).await;
+    laptop.order(SEND, [reply]);
+    laptop.order(LOOKUP, [Reply::Cut]);
+    let sent = companion.send(said_by_phone(), None).await;
+    assert_eq!(sent, Err(Problem::Unanswered));
+    let shown = companion.view().borrow().unanswered.clone().unwrap();
+    assert_eq!(shown.delivery, Delivery::Checking);
+    assert_eq!(shown.text, Some(said_by_phone()));
+    (companion, shown.id)
+}
+fn refusals() -> [Reply; 3] {
+    [
+        refuse(403, ErrorCode::Forbidden),
+        refuse(401, ErrorCode::ClockSkew),
+        refuse(429, ErrorCode::TooManyRequests),
+    ]
+}
+
+#[tokio::test]
+async fn a_message_is_saved_before_it_is_sent_and_starts_one_task() {
+    let laptop = Laptop::new().await;
+    let phone = Phone::paired(&laptop);
+    let companion = phone.open(&laptop.host_id).await;
+    let saved = Arc::new(AtomicBool::new(false));
+    let (host, found, view) = (phone.host.clone(), saved.clone(), companion.view());
+    laptop.lock().peek = Some(Box::new(move |seen| {
+        if seen.line() == SEND {
+            let laptop = host.store.lock().unwrap().laptops().unwrap().remove(0);
+            let same = laptop.unanswered.unwrap().body.as_bytes() == seen.body;
+            let sending = view.borrow().unanswered.as_ref().unwrap().delivery;
+            found.store(same && sending == Delivery::Sending, Ordering::SeqCst);
+        }
+    }));
+    let after = Some(("c".to_string(), "reply".to_string()));
+    let sent = companion.send(said_by_phone(), after).await.unwrap();
+    assert!(saved.load(Ordering::SeqCst));
+    assert!(!sent.changed);
+    assert_eq!((phone.unanswered(), delivery(&companion)), (None, None));
+    assert_eq!(companion.view().borrow().tasks[0].id, sent.task.unwrap());
+    let body = laptop.lock().seen.last().unwrap().body.clone();
+    let message: RemoteSubmit = serde_json::from_slice(&body).unwrap();
+    assert_eq!(message.conversation_id.as_deref(), Some("c"));
+    assert_eq!(message.after.as_deref(), Some("reply"));
+    assert_eq!((message.text, message.folder_id), (said_by_phone(), None));
+
+    // Nothing is sent, or kept, without a laptop or for an unusable message.
+    laptop.order("POST /v1/hello", unreachable());
+    let sent = companion.send(said_by_phone(), None).await;
+    assert_eq!(sent, Err(Problem::Unreachable));
+    let long = companion.send("x".repeat(33 * 1024), None).await;
+    assert_eq!(long, Err(Problem::Refused(ErrorCode::TooLarge)));
+    assert!(companion.send("  ".into(), None).await.is_err());
+    assert_eq!(phone.unanswered(), None);
+    assert_eq!(laptop.seen(SEND), 1);
+}
+#[tokio::test]
+async fn a_message_whose_answer_is_lost_is_found_and_not_sent_again() {
+    let laptop = Laptop::new().await;
+    let phone = Phone::paired(&laptop);
+    let companion = phone.open(&laptop.host_id).await;
+    for reply in [
+        Reply::DoneThenCut,
+        // It may be a copy of the message that was refused, or a late failure.
+        refuse(401, ErrorCode::Replayed),
+        refuse(503, ErrorCode::Unavailable),
+    ] {
+        let done = matches!(reply, Reply::DoneThenCut);
+        laptop.order(SEND, [reply]);
+        let sent = companion.send(said_by_phone(), None).await;
+        if done {
+            let task = sent.unwrap().task.unwrap();
+            assert_eq!(companion.view().borrow().tasks[0].id, task);
+            assert_eq!(phone.unanswered(), None);
+        } else {
+            assert_eq!(sent, Err(Problem::Unanswered));
+            assert_eq!(delivery(&companion), Some(Delivery::Checking));
+            let id = phone.unanswered().unwrap().id;
+            companion.dismiss(&id).await.unwrap();
+        }
+    }
+    assert_eq!(laptop.seen(SEND), 3);
+}
+#[tokio::test]
+async fn an_app_killed_while_sending_never_sends_again_by_itself() {
+    for arrived in [true, false] {
+        let laptop = Laptop::new().await;
+        let phone = Phone::paired(&laptop);
+        let companion = Arc::new(phone.open(&laptop.host_id).await);
+        let done = if arrived {
+            Reply::DoneThenCut
+        } else {
+            Reply::Cut
+        };
+        // The app ends while it asks what became of the message.
+        laptop.order(SEND, [done]);
+        laptop.order(LOOKUP, [Reply::Silence]);
+        let sending = companion.clone();
+        let sending = tokio::spawn(async move { sending.send(said_by_phone(), None).await });
+        eventually("asked", || {
+            laptop.lines().iter().any(|line| line.starts_with(LOOKUP))
+        })
+        .await;
+        sending.abort();
+        let _ = sending.await;
+        drop(companion);
+        let stored = phone.unanswered().unwrap();
+
+        let companion = phone.open(&laptop.host_id).await;
+        assert_eq!(delivery(&companion), Some(Delivery::Checking));
+        companion.resume().await.unwrap();
+        laptop.clock.fetch_add(LATER, Ordering::SeqCst);
+        companion.refresh().await.unwrap();
+        assert_eq!(laptop.seen(SEND), 1);
+        if arrived {
+            assert_eq!((phone.unanswered(), delivery(&companion)), (None, None));
+            continue;
+        }
+        assert_eq!(delivery(&companion), Some(Delivery::NotSent));
+        // The user sends the very same message again.
+        let sent = companion.send_again(&stored.id).await.unwrap();
+        assert!(sent.task.is_some());
+        let sends = laptop.lock().seen.clone().into_iter();
+        let sends: Vec<_> = sends.filter(|seen| seen.line() == SEND).collect();
+        assert_eq!(sends.len(), 2);
+        assert_eq!(sends[0].body, sends[1].body);
+        assert_eq!(phone.unanswered(), None);
+    }
+}
+#[tokio::test]
+async fn a_refusal_after_a_lost_answer_never_counts_as_not_sent() {
+    // The question about the message is refused.
+    for refusal in refusals() {
+        let laptop = Laptop::new().await;
+        let phone = Phone::paired(&laptop);
+        let (companion, operation) = lost(&laptop, &phone, Reply::DoneThenCut).await;
+        laptop.clock.fetch_add(LATER, Ordering::SeqCst);
+        laptop.order(LOOKUP, vec![refusal; BUSY_TRIES]);
+        companion.refresh().await.ok();
+        assert_eq!(delivery(&companion), Some(Delivery::Checking));
+        let again = companion.send_again(&operation).await;
+        assert_eq!(again, Err(Problem::Unsettled));
+        // Once it answers, there is one task and nothing to send.
+        let waiting = |laptop: &Laptop| {
+            let state = laptop.lock();
+            state
+                .ordered
+                .iter()
+                .any(|(line, replies)| line == LOOKUP && !replies.is_empty())
+        };
+        while waiting(&laptop) {
+            companion.refresh().await.ok();
+        }
+        companion.refresh().await.unwrap();
+        assert_eq!((phone.unanswered(), delivery(&companion)), (None, None));
+        assert_eq!(laptop.seen(SEND), 1);
+    }
+    // The laptop had no trace of it, so the user sends it again. That is
+    // refused, and what is known about the first one can't be told apart.
+    for refusal in refusals() {
+        let laptop = Laptop::new().await;
+        let phone = Phone::paired(&laptop);
+        let (companion, operation) = lost(&laptop, &phone, Reply::Cut).await;
+        laptop.clock.fetch_add(LATER, Ordering::SeqCst);
+        companion.refresh().await.unwrap();
+        assert_eq!(delivery(&companion), Some(Delivery::NotSent));
+        laptop.order(SEND, [refusal]);
+        laptop.order(LOOKUP, [Reply::Cut]);
+        let again = companion.send_again(&operation).await;
+        assert!(matches!(again, Err(Problem::Refused(_))), "{again:?}");
+        assert_eq!(delivery(&companion), Some(Delivery::Checking));
+        assert_eq!(phone.unanswered().unwrap().id, operation);
+        // The laptop's own word about the message settles it, without a wait:
+        // the refused copy can't arrive any more.
+        companion.refresh().await.unwrap();
+        assert_eq!(delivery(&companion), Some(Delivery::NotSent));
+        assert_eq!(laptop.seen(SEND), 2);
+    }
+}
+#[tokio::test]
+async fn a_first_message_that_is_refused_is_not_kept() {
+    let laptop = Laptop::new().await;
+    let phone = Phone::paired(&laptop);
+    let companion = phone.open(&laptop.host_id).await;
+    for (status, code) in [
+        (409, ErrorCode::Busy),
+        (403, ErrorCode::Forbidden),
+        (401, ErrorCode::ClockSkew),
+        (429, ErrorCode::TooManyRequests),
+        (413, ErrorCode::TooLarge),
+        (410, ErrorCode::Deleted),
+    ] {
+        laptop.order(SEND, [refuse(status, code)]);
+        let sent = companion.send(said_by_phone(), None).await;
+        assert_eq!(sent, Err(Problem::Refused(code)));
+        assert_eq!((phone.unanswered(), delivery(&companion)), (None, None));
+        let connection = companion.view().borrow().connection;
+        assert_eq!(connection, Connection::Connected, "{code:?}");
+    }
+    assert!(laptop.lines().iter().all(|line| !line.starts_with(LOOKUP)));
+}
+#[tokio::test]
+async fn a_changed_conversation_comes_back_whole_and_nothing_is_sent() {
+    let laptop = Laptop::new().await;
+    let phone = Phone::paired(&laptop);
+    let companion = phone.open(&laptop.host_id).await;
+    // Much more than any other error.
+    let newer = task("task-2", RemoteState::Completed, &"word ".repeat(20_000));
+    let changed = |task: &RemoteTask| {
+        let changed = RemoteChanged {
+            code: ErrorCode::ConversationChanged,
+            message: "Read it".into(),
+            task: task.clone(),
+        };
+        Reply::Json(409, serde_json::to_string(&changed).unwrap())
+    };
+    let after = Some(("c".to_string(), "reply".to_string()));
+    laptop.order(SEND, [changed(&newer)]);
+    let sent = companion.send(said_by_phone(), after.clone()).await;
+    let expected = Sent {
+        task: Some("task-2".into()),
+        changed: true,
+    };
+    assert_eq!(sent, Ok(expected));
+    assert_eq!(companion.view().borrow().tasks[0].id, "task-2");
+    assert_eq!((phone.unanswered(), delivery(&companion)), (None, None));
+    // Another conversation is no answer to this.
+    let mut other = newer;
+    other.summary.conversation_id = "d".into();
+    laptop.order(SEND, [changed(&other)]);
+    let refused = Problem::Refused(ErrorCode::ConversationChanged);
+    assert_eq!(companion.send(said_by_phone(), after).await, Err(refused));
+    assert_eq!(phone.unanswered(), None);
+}
+#[tokio::test]
+async fn a_message_deleted_on_the_laptop_is_not_offered_again() {
+    let laptop = Laptop::new().await;
+    let phone = Phone::paired(&laptop);
+    let (companion, operation) = lost(&laptop, &phone, Reply::DoneThenCut).await;
+    laptop.lock().tasks.clear();
+    laptop.clock.fetch_add(LATER, Ordering::SeqCst);
+    companion.refresh().await.unwrap();
+    assert_eq!(delivery(&companion), Some(Delivery::Deleted));
+    let again = companion.send_again(&operation).await;
+    assert_eq!(again, Err(Problem::Unsettled));
+    companion.dismiss(&operation).await.unwrap();
+    assert_eq!((phone.unanswered(), delivery(&companion)), (None, None));
+    assert_eq!(laptop.seen(SEND), 1);
+}
+#[tokio::test]
+async fn a_removed_phone_learns_it_from_the_list_and_not_from_its_message() {
+    let laptop = Laptop::new().await;
+    let phone = Phone::paired(&laptop);
+    let companion = phone.open(&laptop.host_id).await;
+    // The laptop says no more than this while the list works.
+    let unauthorized = || [refuse(401, ErrorCode::Unauthorized)];
+    laptop.order(SEND, unauthorized());
+    let sent = companion.send(said_by_phone(), None).await;
+    assert_eq!(sent, Err(Problem::Refused(ErrorCode::Unauthorized)));
+    assert_eq!(companion.view().borrow().connection, Connection::Connected);
+    laptop.order(SEND, unauthorized());
+    laptop.lock().problem = Some(ErrorCode::Revoked);
+    let sent = companion.send(said_by_phone(), None).await;
+    assert_eq!(sent, Err(Problem::Refused(ErrorCode::Revoked)));
+    assert_eq!(companion.view().borrow().connection, Connection::Removed);
+    assert!(phone.records().is_empty());
+}
 #[tokio::test]
 async fn a_task_too_long_to_show_can_be_stopped_and_blocks_nothing() {
     let laptop = Laptop::new().await;
@@ -2020,6 +2320,44 @@ async fn a_phone_pairs_watches_and_stops_a_task_through_the_real_gateway() {
         v.connection == Connection::Removed
     })
     .await;
+    laptop.access.turn_off().await.unwrap();
+}
+#[tokio::test]
+async fn a_message_starts_and_continues_a_task_through_the_real_gateway() {
+    let laptop = Real::new().await;
+    let (phone, companion) = laptop.pair().await;
+    let ended = |view: &View| {
+        let task = view.task.as_ref();
+        task.is_some_and(|t| t.summary.state == RemoteState::Cancelled)
+    };
+    let mut after = None;
+    let mut first = None;
+    for text in ["Hello", "And more"] {
+        let sent = companion.send(text.into(), after.take()).await.unwrap();
+        let id = sent.task.unwrap();
+        assert!(!sent.changed);
+        companion.watch(&id).unwrap();
+        laptop.say.send("Words").unwrap();
+        until(&companion, "answered", |v| said(v) == "Words").await;
+        // The laptop works on one thing at a time.
+        let busy = companion.send("Now".into(), None).await;
+        assert_eq!(busy, Err(Problem::Refused(ErrorCode::Busy)));
+        companion.cancel(&id).await.unwrap();
+        let task = until(&companion, "stopped", ended).await.task.unwrap();
+        eventually("the worker ends", || !laptop.host.busy()).await;
+        let last = task.messages.last().unwrap().id.clone();
+        after = Some((task.summary.conversation_id.clone(), last));
+        first.get_or_insert(after.clone().unwrap());
+    }
+    let snapshot = laptop.host.snapshot().unwrap();
+    assert_eq!(snapshot.tasks.len(), 2);
+    assert_eq!(snapshot.conversations[0].messages.len(), 4);
+    // An answer to what was there before the second message.
+    let newest = companion.view().borrow().tasks[0].id.clone();
+    let sent = companion.send("Late".into(), first).await.unwrap();
+    assert_eq!((sent.task, sent.changed), (Some(newest), true));
+    assert_eq!(phone.unanswered(), None);
+    assert_eq!(laptop.host.snapshot().unwrap().tasks.len(), 2);
     laptop.access.turn_off().await.unwrap();
 }
 #[tokio::test]

@@ -604,7 +604,10 @@ Each is one PR. Tasks 1 to 7 are the thin slice: pair, list tasks, watch one, ca
 - [x] A phone's task gets no tool results, calls, page text or custom system prompt, on either runtime. The next task from the laptop gets all of them.
 - [x] Retrying a phone's message on the laptop, or retrying that retry, keeps these limits and gets no folder, also after an export and import.
 - [x] The phone shows `withheld` under an answer.
-- [ ] An app killed while sending never resends by itself.
+- [x] An app killed while sending never resends by itself.
+- [x] A refusal after a lost answer never counts as "not sent". Only the laptop's answer to `GET /v1/operations/{id}` settles that.
+- [x] A changed conversation comes back whole, and the phone shows it before the user sends again.
+- [x] The phone says when a message can't use files and pages that were read earlier.
 
 **9. Hardware keys and rotation.** Files: `keys.rs`, `gateway.rs`, `companion.rs`, `src/PairedPhones.tsx`, `src/Companion.tsx`.
 
