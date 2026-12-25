@@ -2085,6 +2085,81 @@ dialog.save-note textarea {
 .approval-actions button:disabled {
   opacity: 0.5;
 }
+/* A write whose result was never recorded: what was tried, what the host finds
+   now, and the user's answer. Shares the approval card's frame. */
+.review-heading {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 14px 8px;
+  color: var(--text-strong);
+}
+.review-heading > svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: var(--warning-text);
+}
+.review-heading small {
+  display: block;
+  margin-top: 2px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.review-check {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0 14px 8px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--warning-surface);
+  color: var(--warning-text);
+  font-size: 12px;
+}
+.review-check p {
+  margin: 0;
+  min-width: 0;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.review-check button {
+  flex-shrink: 0;
+  padding: 4px 8px;
+  border: 1px solid currentColor;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font-size: 11px;
+}
+.review-text {
+  margin-bottom: 8px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.review-text summary {
+  padding: 2px 14px;
+  cursor: pointer;
+}
+.review-text pre {
+  margin-top: 6px;
+}
+.review-hint {
+  margin: 0 14px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.approval-actions .review-later {
+  margin-left: auto;
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+}
+.review-check button:disabled {
+  opacity: 0.5;
+}
 .phone-shell .tool-result {
   margin-left: 0;
 }

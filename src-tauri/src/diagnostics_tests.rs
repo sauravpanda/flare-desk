@@ -91,6 +91,7 @@ fn planted() -> (Store, std::path::PathBuf) {
             nudged: false,
             note_refused: false,
             direct: false,
+            review: None,
         };
         let approval = Approval {
             id: secret(&format!("approval {i}")),
@@ -202,4 +203,33 @@ fn the_apps_own_errors_have_a_category() {
         assert!(sources.contains(start), "no message starts with {start:?}");
         assert_ne!(error_category(start), "other", "{start}");
     }
+}
+
+#[test]
+fn an_uncertain_action_is_reported_with_the_answer_and_nothing_else() {
+    let (store, dir) = planted();
+    let mut snapshot = store.snapshot().unwrap();
+    let answer = |outcome| {
+        Some(Review {
+            outcome,
+            decided_at: 987_654_321,
+        })
+    };
+    snapshot.tasks[0].needs_review = true;
+    snapshot.tasks[1].review = answer(ReviewOutcome::Saved);
+    snapshot.tasks[2].review = answer(ReviewOutcome::NotSaved);
+    let report = report(Ok(&snapshot), None);
+    assert_eq!(
+        report["counts"]["uncertainActions"],
+        json!({"open": 1, "saved": 1, "not-saved": 1})
+    );
+    // The newest task comes first.
+    let reviews: Vec<_> = (0..4)
+        .map(|i| &report["recentTasks"][i]["review"])
+        .collect();
+    assert_eq!(json!(reviews), json!([null, "not-saved", "saved", "open"]));
+    let text = report.to_string();
+    assert!(!text.contains(SECRET) && !text.contains("987654321"));
+    drop(store);
+    let _ = std::fs::remove_dir_all(dir);
 }

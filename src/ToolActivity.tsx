@@ -66,7 +66,10 @@ export function ToolResult({ message }: { message: Message }) {
         )}
         <span className="tool-result-name">{name}</span>
         <span className="tool-result-brief">
-          {message.isError ? message.content : "Result"}
+          {/* A write's result is one line that says what happened. */}
+          {message.isError || name === "write_note"
+            ? message.content
+            : "Result"}
         </span>
       </summary>
       <pre>{message.content}</pre>

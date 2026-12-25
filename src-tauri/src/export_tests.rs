@@ -62,6 +62,7 @@ fn task(c: &Conversation, state: Status) -> Task {
         nudged: false,
         note_refused: false,
         direct: false,
+        review: None,
     }
 }
 fn approval(task: &Task, state: &str) -> Approval {
@@ -530,4 +531,51 @@ fn a_saved_note_survives_export_and_import_pending_or_applied() {
     assert_eq!(approvals.len(), 1);
     assert_eq!(approvals[0].state, "expired");
     assert_eq!(approvals[0].target, "note.md");
+}
+
+/// The user's answer about an uncertain write travels with the task, and the
+/// other device neither asks again nor calls the task unfinished.
+#[test]
+fn a_settled_review_survives_export_and_import() {
+    let (from, to) = (Dir::new(), Dir::new());
+    let mut store = from.store();
+    for (outcome, state, approved) in [
+        (ReviewOutcome::Saved, Status::Completed, "applied"),
+        (ReviewOutcome::NotSaved, Status::Interrupted, "failed"),
+    ] {
+        let c = conversation(approved);
+        let mut t = Task {
+            review: Some(Review {
+                outcome,
+                decided_at: 7,
+            }),
+            ..task(&c, state)
+        };
+        let decided = approval(&t, approved);
+        store
+            .save_with_approval(&mut t, Some(&c), "review", None, &decided)
+            .unwrap();
+    }
+    let file = parse_value(&raw(&export(&store).unwrap())).unwrap();
+    let mut target = to.store();
+    let report = import(&mut target, file.clone()).unwrap();
+    assert_eq!((report.added, report.interrupted), (2, 0));
+    let (before, after) = (store.snapshot().unwrap(), target.snapshot().unwrap());
+    for old in &before.tasks {
+        let new = after.tasks.iter().find(|t| t.id == old.id).unwrap();
+        assert_eq!(new.review, old.review);
+        assert!(new.review.is_some());
+        assert_eq!(new.state, old.state);
+    }
+    let states = |s: &Snapshot| {
+        s.approvals
+            .iter()
+            .map(|a| a.state.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(states(&after), states(&before));
+    // An answer Flare Desk doesn't know is refused, not guessed at.
+    let mut value = raw(&file);
+    value["tasks"][0]["review"]["outcome"] = json!("maybe");
+    assert!(parse_value(&value).is_err());
 }

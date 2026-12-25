@@ -607,6 +607,7 @@ fn task() -> Task {
         nudged: false,
         note_refused: false,
         direct: false,
+        review: None,
     }
 }
 fn approval() -> Approval {

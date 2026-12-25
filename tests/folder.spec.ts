@@ -29,6 +29,11 @@ class FakeHost {
   answersPlainly = false;
   /** The host refuses the next save with this message. */
   rejectSave: string | null = null;
+  /** What the host finds when it looks at an uncertain write's file. */
+  check = {
+    status: "matches",
+    message: "summary.md is in Garden and matches the text you approved.",
+  };
   snapshot: any = {
     version: 1,
     deviceId: "desktop",
@@ -99,6 +104,10 @@ class FakeHost {
       case "desk_approve":
       case "desk_deny":
         return this.decide(command === "desk_approve", args.approvalId);
+      case "desk_check_action":
+        return this.check;
+      case "desk_settle_action":
+        return this.settle(args.outcome);
       case "desk_note_draft":
         return {
           grantId: "grant-1",
@@ -331,6 +340,25 @@ class FakeHost {
         ...(this.withoutReading ? { withoutReading: true } : {}),
       });
     return task;
+  }
+  private settle(outcome: "saved" | "not-saved") {
+    const saved = outcome === "saved";
+    const approval = this.snapshot.approvals.at(-1);
+    approval.state = saved ? "applied" : "failed";
+    Object.assign(this.task, {
+      state: saved ? "completed" : "interrupted",
+      needsReview: false,
+      error: null,
+      review: { outcome, decidedAt: 2 },
+    });
+    this.messages.push({
+      id: "review-result",
+      role: "tool",
+      name: "write_note",
+      toolCallId: "write",
+      isError: !saved,
+      content: `Flare Desk stopped before it recorded the result. The user says ${approval.target} was ${saved ? "" : "not "}saved.`,
+    });
   }
   private decide(approve: boolean, id: string) {
     const approval = this.snapshot.approvals.find((a: any) => a.id === id);
@@ -849,24 +877,142 @@ test.describe("reviewing a proposed note", () => {
       expect(host.sent(`desk_${action}`)).toHaveLength(1);
       expect(host.sent("desk_submit")).toHaveLength(1);
     });
+});
 
-  test("a write with an unknown outcome offers no decision or retry", async ({
-    page,
-  }) => {
+test.describe("a write whose result was never recorded", () => {
+  const review = (page: Page) =>
+    page.getByRole("region", { name: "Was this note saved?" });
+  const progress = (page: Page) => page.getByLabel("Task progress");
+
+  /** The host's state after it was killed during the approved write. */
+  async function reopenAfterCrash(page: Page) {
     await host.attach(page);
     await shareFolder(page);
     await ask(page, "Summarize the plan");
     await expect(card(page)).toBeVisible();
-    // What restart recovery records after a crash during the write.
-    host.snapshot.approvals[0].state = "approved";
+    Object.assign(host.snapshot.approvals[0], {
+      state: "approved",
+      decidedAt: Date.UTC(2026, 11, 24, 12),
+    });
     Object.assign(host.task, {
       needsReview: true,
       error: "External action outcome is unknown. Review is required.",
     });
-    await expect(page.getByLabel("Task progress")).toContainText(
+    await page.reload();
+    // The list says which conversation needs the user.
+    await page
+      .getByRole("button", { name: /^Needs your review: Summarize the plan/ })
+      .click();
+    await expect(review(page)).toBeVisible();
+  }
+
+  test("shows what was tried and what is in the folder, and decides nothing", async ({
+    page,
+  }) => {
+    await reopenAfterCrash(page);
+    await expect(review(page)).toContainText(
+      /You approved: create summary\.md in Garden, .*2026/,
+    );
+    await expect(review(page).getByRole("status")).toHaveText(
+      host.check.message,
+    );
+    await review(page).getByText("Show the text you approved").click();
+    await expect(review(page).locator("pre")).toHaveText(note);
+    await expect(progress(page)).toContainText(
       "Action outcome unknown; review required.",
     );
+    // Neither the approval nor a retry is on offer, and the chat waits.
     await expect(card(page)).toHaveCount(0);
+    await expect(page.getByRole("alert")).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Retry" })).toHaveCount(0);
+    await expect(composer(page)).toBeDisabled();
+    host.check = {
+      status: "missing",
+      message: "There is no file named summary.md in Garden.",
+    };
+    await review(page).getByRole("button", { name: "Check again" }).click();
+    await expect(review(page).getByRole("status")).toHaveText(
+      host.check.message,
+    );
+    expect(host.sent("desk_settle_action")).toEqual([]);
+  });
+
+  test("a saved note clears the warning, stays in the history and can't be retried", async ({
+    page,
+  }) => {
+    await reopenAfterCrash(page);
+    await review(page).getByRole("button", { name: "It was saved" }).click();
+    await expect(review(page)).toHaveCount(0);
+    expect(host.sent("desk_settle_action")).toEqual([
+      { taskId: "task-1", outcome: "saved" },
+    ]);
+    await expect(progress(page)).not.toContainText("unknown");
+    await expect(page.getByLabel("write_note result")).toContainText(
+      "The user says summary.md was saved.",
+    );
+    await expect(progress(page)).toContainText("You said the note was saved.");
+    await expect(page.getByRole("button", { name: "Retry" })).toHaveCount(0);
+    await expect(composer(page)).toBeEnabled();
+    await page.reload();
+    await page
+      .getByRole("button", { name: "Summarize the plan", exact: true })
+      .click();
+    await expect(progress(page)).toContainText("You said the note was saved.");
+    // Nothing was approved or sent again along the way.
+    expect(host.sent("desk_approve")).toEqual([]);
+    expect(host.sent("desk_submit")).toHaveLength(1);
+  });
+
+  test("a note that was not saved can be tried again, with a new approval", async ({
+    page,
+  }) => {
+    await reopenAfterCrash(page);
+    await review(page)
+      .getByRole("button", { name: "It was not saved" })
+      .click();
+    await expect(progress(page)).toContainText(
+      "You said the note was not saved.",
+    );
+    expect(host.sent("desk_submit")).toHaveLength(1);
+    await page.getByRole("button", { name: "Retry" }).click();
+    await expect(card(page)).toBeVisible();
+    expect(host.sent("desk_submit")[1].input.retryOf).toBe("task-1");
+    expect(host.sent("desk_approve")).toEqual([]);
+  });
+
+  test("the user's own note is saved again from its answer, not by asking again", async ({
+    page,
+  }) => {
+    await reopenAfterCrash(page);
+    host.task.direct = true;
+    await review(page)
+      .getByRole("button", { name: "It was not saved" })
+      .click();
+    await expect(progress(page)).toContainText("not saved");
+    await expect(page.getByRole("button", { name: "Retry" })).toHaveCount(0);
+  });
+
+  test("it can be left for later", async ({ page }) => {
+    await reopenAfterCrash(page);
+    await review(page).getByRole("button", { name: "Decide later" }).click();
+    await expect(review(page)).toHaveCount(0);
+    await expect(progress(page)).toContainText("review required");
+    await expect(composer(page)).toBeDisabled();
+    expect(host.sent("desk_settle_action")).toEqual([]);
+    await progress(page).getByRole("button", { name: "Review" }).click();
+    await expect(review(page)).toBeVisible();
+  });
+
+  test("a choice that could not be stored leaves the question open", async ({
+    page,
+  }) => {
+    await reopenAfterCrash(page);
+    host.failing.desk_settle_action = "Task storage is full.";
+    await review(page).getByRole("button", { name: "It was saved" }).click();
+    await expect(page.getByRole("alert")).toContainText("storage is full");
+    await expect(page.getByRole("button", { name: "Retry" })).toHaveCount(0);
+    await expect(
+      review(page).getByRole("button", { name: "It was saved" }),
+    ).toBeEnabled();
   });
 });
