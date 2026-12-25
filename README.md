@@ -23,7 +23,7 @@ _The interface in the browser preview. The reply is scripted demo text, not mode
 
 ## Quick start
 
-Install Node.js 22.12 or newer, Rust, and your platform's [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/). Then clone this repository and run:
+Install Node.js 22.12 or newer, Rust 1.94 or newer, and your platform's [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/). Then clone this repository and run:
 
 ```sh
 npm install

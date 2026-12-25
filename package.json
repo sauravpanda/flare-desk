@@ -21,8 +21,8 @@
     "quality:check": "node scripts/check-quality.mjs"
   },
   "dependencies": {
-    "@tauri-apps/api": "^2.12.4",
-    "@tauri-apps/plugin-dialog": "~2.8.0",
+    "@tauri-apps/api": "^2.13.0",
+    "@tauri-apps/plugin-dialog": "~2.9.0",
     "lucide-react": "^0.468.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
@@ -30,7 +30,7 @@
   },
   "devDependencies": {
     "@playwright/test": "^1.51.0",
-    "@tauri-apps/cli": "^2.0.0",
+    "@tauri-apps/cli": "^2.13.1",
     "@types/chrome": "^0.3.5",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
