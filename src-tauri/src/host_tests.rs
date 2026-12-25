@@ -2628,50 +2628,47 @@ fn only_a_whole_piece_of_the_latest_typed_message_is_dictated() {
 }
 
 #[tokio::test]
-async fn a_file_the_user_named_gets_the_one_nudge_when_nothing_was_read() {
+async fn an_answer_that_ignores_a_named_file_says_so_and_ends() {
     let (shared, db) = (Shared::new(), Database::new());
-    let (_host, task, m) = asked(
-        &shared,
-        &db,
-        "What does notes.md say?",
-        vec![
-            vec![text("It is probably about notes.")],
-            vec![call("r", "read_file", json!({"path": "notes.md"}))],
-            vec![text("It says hello (notes.md).")],
-        ],
-    )
-    .await;
-    assert_eq!(task.state, Status::Completed, "{:?}", task.error);
-    assert!(task.nudged);
-    let nudges: Vec<_> = m.iter().filter(|m| m.is_host_note()).collect();
-    assert_eq!(nudges.len(), 1);
-    assert!(nudges[0].content.contains("\"notes.md\""));
-    assert!(nudges[0].content.contains("read_file"));
-    // The host never puts the file's text there itself.
-    assert!(!nudges[0].content.contains("hello"));
-    assert!(m.iter().all(|m| m.unread_file.is_none()));
+    // A second step is scripted, so asking for one would show.
+    let script = ScriptedRuntime::new(vec![
+        vec![text("It is probably about gardening.")],
+        vec![text("Asked again.")],
+    ]);
+    let host = Host::new(db.open(), script.clone()).unwrap();
+    let grant = host.grant_folder(&shared.root()).unwrap();
+    let mut request = with_tools(&grant);
+    request.conversation.messages[0].content = "What does notes.md say?".into();
+    let task = host.submit(request.clone()).unwrap();
+    let done = settled(&host, &task.id).await;
+    assert_eq!(done.state, Status::Completed, "{:?}", done.error);
+    assert_eq!((done.model_steps_used, done.nudged), (1, false));
+    assert_eq!(script.seen.lock().unwrap().len(), 1);
+    let m = messages(&host, &request.conversation.id);
+    assert_eq!(m.len(), 2, "no host note was added");
+    assert_eq!(m[1].content, "It is probably about gardening.");
+    assert_eq!(m[1].unread_file.as_deref(), Some("notes.md"));
 }
 
 #[tokio::test]
-async fn an_answer_that_still_reads_nothing_says_so() {
+async fn knowing_that_a_named_file_exists_is_not_having_read_it() {
     let (shared, db) = (Shared::new(), Database::new());
     let (_host, task, m) = asked(
         &shared,
         &db,
         "What does notes.md say?",
         vec![
+            // Describing a call still gets the one nudge, in general words.
             vec![text("Let me read the file.")],
-            // Knowing a file is there is not having read it.
             vec![call("l", "list_files", json!({"path": "."}))],
             vec![text("It is about gardening.")],
         ],
     )
     .await;
     assert_eq!(task.state, Status::Completed, "{:?}", task.error);
-    // One nudge per task, and it was the one about the file.
     let nudges: Vec<_> = m.iter().filter(|m| m.is_host_note()).collect();
     assert_eq!(nudges.len(), 1);
-    assert!(nudges[0].content.contains("notes.md"));
+    assert_eq!(nudges[0].content, NUDGE);
     let marked: Vec<_> = m.iter().filter(|m| m.unread_file.is_some()).collect();
     assert_eq!(marked.len(), 1);
     assert_eq!(marked[0].id, m.last().unwrap().id);

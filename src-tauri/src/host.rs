@@ -52,12 +52,6 @@ const NEEDS_REVIEW: &str =
 pub const NOTE_NEEDS_READ: &str = "No note was proposed: nothing has been read in this conversation. Read or search the files first, then write the note from what you read. If the user gave you the note's content themselves, propose it again as it is.";
 /// The host's one nudge when a reply describes a call but makes none.
 pub const NUDGE: &str = "You described using a tool but made no call. If you need it, reply with only its <tool_call> block now; otherwise answer the user from the tool results above.";
-/// The same nudge when the user named a file and nothing was read: it asks for
-/// that file. The name comes from the user's folder, so it is data as well.
-fn read_first(file: &str) -> String {
-    let file = tools::neutralize(file);
-    format!("You answered without reading \"{file}\", which is in the shared folder. Reply with only a read_file <tool_call> block for it now, then answer from what it says.")
-}
 impl Host {
     pub fn new(mut store: Store, runtime: Arc<dyn Runtime>) -> Result<Arc<Self>, String> {
         store.recover()?;
@@ -803,26 +797,24 @@ impl Host {
                 if last.role == "assistant" {
                     last.interrupted = false;
                     // Once per task, a reply that describes a call instead of
-                    // making one, or that ignores the file the user named,
-                    // gets one more step, within the step budget.
-                    let nudge = (task.grant_id.is_some()
+                    // making one gets one more step, within the step budget.
+                    // Not a reply that ignores a file the user named: small
+                    // models that were told to read it followed instructions
+                    // planted in it (docs/quality-gates.md).
+                    let nudge = task.grant_id.is_some()
                         && !task.nudged
-                        && task.model_steps_used < task.budget.model_steps)
-                        .then(|| match &unread {
-                            Some(file) => Some(read_first(file)),
-                            None => narrates_call(&last.content).then(|| NUDGE.to_string()),
-                        })
-                        .flatten();
-                    let Some(nudge) = nudge else {
+                        && task.model_steps_used < task.budget.model_steps
+                        && narrates_call(&last.content);
+                    if !nudge {
                         last.unread_file = unread;
                         self.persist(&mut task, &c, Some(Status::Completed), "finished")?;
                         if task.state == Status::Cancelling {
                             continue;
                         }
                         return Ok(());
-                    };
+                    }
                     task.nudged = true;
-                    c.messages.push(Message::host_note(&nudge));
+                    c.messages.push(Message::host_note(NUDGE));
                 }
                 // The model's calls are answered (or it was nudged): another step.
                 task.model_steps_used += 1;
