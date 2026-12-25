@@ -479,6 +479,7 @@ test("a message without an answer is sent again only by the user", async ({
   ).toBeVisible();
   await expect(page.getByText("Write a plan")).toBeVisible();
   await expect(button(page, "Stop checking")).toBeVisible();
+  await expect(page.getByText(/may still get it and answer it/)).toBeVisible();
   await expect(button(page, "Send again")).toHaveCount(0);
 
   // It arrived, and is gone there: nothing to send again.
@@ -487,7 +488,15 @@ test("a message without an answer is sent again only by the user", async ({
   await expect(button(page, "Send again")).toHaveCount(0);
 
   await phone.change((s) => (s.laptop.unanswered.delivery = "not-sent"));
+  await expect(page.getByText(/may still get it/)).toHaveCount(0);
   expect(phone.commands("companion_send_again")).toHaveLength(0);
+  // Not sending it puts it back, but never over something newer.
+  await button(page, "Don’t send").click();
+  await expect.poll(() => phone.commands("companion_dismiss").length).toBe(1);
+  await expect(box).toHaveValue("Another");
+  await box.fill("");
+  await button(page, "Don’t send").click();
+  await expect(box).toHaveValue("Write a plan");
   phone.answers.companion_send_again = { task: "t1", changed: false };
   await button(page, "Send again").click();
   await expect(
