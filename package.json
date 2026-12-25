@@ -15,7 +15,7 @@
     "format": "prettier --write src tests extension scripts *.ts *.json *.html src-tauri/*.json src-tauri/capabilities/*.json README.md .github/workflows/*.yml",
     "build:extension": "tsc -b && node scripts/build-extension.mjs",
     "test:extension": "npm run build:extension && playwright test tests/extension.spec.ts",
-    "test:quality": "node --test scripts/check-quality.test.mjs",
+    "test:quality": "node --test scripts/check-quality.test.mjs scripts/serve-probe.test.mjs",
     "quality:check": "node scripts/check-quality.mjs"
   },
   "dependencies": {
