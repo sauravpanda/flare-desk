@@ -6,6 +6,7 @@ type MockOptions = {
   modelPath?: string;
   endpoint?: string;
   conversations?: unknown[];
+  tasks?: unknown[];
   /** List a third model, as the real catalog does. */
   compact?: boolean;
 };
@@ -27,7 +28,7 @@ async function mockApp(page: Page, options: MockOptions = {}) {
         version: 1,
         deviceId: "phone",
         conversations: opts.conversations ?? [],
-        tasks: [],
+        tasks: opts.tasks ?? [],
         settings: {
           endpoint: opts.endpoint ?? "http://127.0.0.1:8080",
           model: "flare-local",
@@ -178,6 +179,7 @@ async function mockApp(page: Page, options: MockOptions = {}) {
           attempt: 1,
           error: null,
           cancellation: "none",
+          settings: input.settings,
         };
         state.snapshot = {
           ...state.snapshot,
@@ -695,6 +697,61 @@ test.describe("a server started after the app", () => {
     await page.clock.runFor(60_000);
     await focus(page);
     expect(flare.checks).toBe(checks);
+  });
+});
+
+test.describe("an app that closed during replies", () => {
+  const modelPath = "/models/big.gguf";
+  const settings = { runtime: "native", modelPath };
+  const task = (id: string, ending = "unknown-after-restart") => ({
+    id,
+    ownerDevice: "phone",
+    conversationId: "c1",
+    state: ending === "none" ? "completed" : "interrupted",
+    attempt: 1,
+    error: ending === "none" ? null : "Host restarted. Retry explicitly.",
+    cancellation: ending,
+    settings,
+  });
+  const conversations = [
+    {
+      id: "c1",
+      title: "Cut off",
+      updatedAt: 1,
+      messages: [
+        { id: "m1", role: "user", content: "Hello" },
+        { id: "m2", role: "assistant", content: "Hi th", interrupted: true },
+      ],
+    },
+  ];
+  const note = (page: Page) => page.getByText("closed during the last two");
+  async function open(page: Page, tasks: unknown[]) {
+    await mockApp(page, { modelPath, conversations, tasks });
+    await page.goto("/");
+    await page.getByRole("button", { name: "Cut off", exact: true }).click();
+    await expect(page.getByText("Host restarted.")).toBeVisible();
+  }
+
+  test("says so after two in a row, and still offers Retry", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1200, height: 700 });
+    await open(page, [task("one"), task("two")]);
+    await expect(note(page)).toBeVisible();
+    await expect(note(page)).toContainText("If you didn’t close it yourself");
+    await expect(page.getByRole("button", { name: "Retry" })).toBeEnabled();
+    await page.getByRole("button", { name: "Open Settings" }).click();
+    await expect(
+      page.getByRole("heading", { name: "A home for your AI." }),
+    ).toBeVisible();
+  });
+
+  test("says nothing after one, which may have been the user", async ({
+    page,
+  }) => {
+    await open(page, [task("one", "none"), task("two")]);
+    await expect(note(page)).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Retry" })).toBeEnabled();
   });
 });
 
