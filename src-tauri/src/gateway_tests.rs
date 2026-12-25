@@ -394,7 +394,9 @@ impl Watching {
     /// Follows the stream until the view is as wanted.
     async fn until(&mut self, shown: &mut RemoteTask, wanted: impl Fn(&RemoteTask) -> bool) {
         while !wanted(shown) {
-            let update = self.next().await.expect("the stream ended early");
+            let next = tokio::time::timeout(Duration::from_secs(30), self.next());
+            let update = next.await.expect("no update came");
+            let update = update.expect("the stream ended early");
             assert!(shown.apply(update), "an update didn't fit");
         }
     }

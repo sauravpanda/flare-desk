@@ -302,6 +302,28 @@ async fn a_phone_approves_a_new_note_once() {
     let again = phone.approves(&laptop, &approval, &request).await;
     let again: RemoteTask = again.read();
     assert_eq!(again.approvals[0].state, RemoteApprovalState::Applied);
+    // Face ID was asked again, so the signature is another one.
+    let sign = |text: &[u8]| phone.present(text);
+    let host = laptop.host_id();
+    let signed = |shown: &RemoteApproval| {
+        let operation = &request.operation_id;
+        RemoteApprove::sign(&host, &phone.id, operation, "Project", shown, sign).unwrap()
+    };
+    let anew = signed(&shown.approvals[0]);
+    assert_ne!(anew.signature, request.signature);
+    let reply = phone.approves(&laptop, &approval, &anew).await;
+    reply.read::<RemoteTask>();
+    // It has to say the same thing.
+    let mut other = shown.approvals[0].clone();
+    other.content = "Sam leads the team.".into();
+    let other = phone.approves(&laptop, &approval, &signed(&other)).await;
+    assert_eq!(other.error(), ErrorCode::Invalid);
+    let rebound = RemoteApprove {
+        binding: "0".repeat(64),
+        ..anew
+    };
+    let rebound = phone.approves(&laptop, &approval, &rebound).await;
+    assert_eq!(rebound.error(), ErrorCode::ApprovalChanged);
     let new = phone.agrees(&laptop, &shown);
     let new = phone.approves(&laptop, &approval, &new).await;
     assert_eq!(new.error(), ErrorCode::AlreadyDecided);
@@ -560,6 +582,12 @@ async fn a_phone_denies_without_an_approval_key() {
         let denied: RemoteTask = denied.read();
         assert_eq!(denied.approvals[0].state, RemoteApprovalState::Denied);
     }
+    let rebound = RemoteDeny {
+        binding: "0".repeat(64),
+        ..request.clone()
+    };
+    let rebound = phone.denies(&laptop, &approval, &rebound).await;
+    assert_eq!(rebound.error(), ErrorCode::ApprovalChanged);
     let new = phone.denies(&laptop, &approval, &denial(&approval)).await;
     assert_eq!(new.error(), ErrorCode::AlreadyDecided);
     let by = laptop.stored(&approval).decided_by.unwrap();

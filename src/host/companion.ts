@@ -134,6 +134,8 @@ export type RemoteApproval = {
   /** Why it has to be approved on the laptop. */
   laptopOnly:
     | "not-allowed"
+    /** It may, but the laptop has no approval key from it yet. */
+    | "needs-key"
     | "replaces-file"
     | "folder-not-shared"
     | "not-offered"

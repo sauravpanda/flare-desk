@@ -46,10 +46,11 @@ impl Drop for Writing {
     }
 }
 /// What a phone's decision finds.
+#[derive(Clone, Copy, PartialEq)]
 enum Open {
-    Pending(Approval, Task),
-    /// This very decision was stored before; the task it was about.
-    Repeated(String),
+    Pending,
+    /// This very decision was stored before.
+    Repeated,
 }
 fn decided_by(device: &str, operation: &str) -> Result<DecidedBy, ErrorCode> {
     if !is_id(operation) {
@@ -746,10 +747,7 @@ impl Host {
         let phone = store.device_record(device).map_err(unavailable)?;
         let phone = phone.filter(|phone| phone.may(Capability::Approve));
         let phone = phone.ok_or(ErrorCode::Forbidden)?;
-        let (approval, task) = match Self::open_approval(&store, approval_id, &by, true)? {
-            Open::Repeated(task) => return Ok(task),
-            Open::Pending(approval, task) => (approval, task),
-        };
+        let (open, approval, task) = Self::open_approval(&store, approval_id, &by, true)?;
         let grant = task.grant_id.as_ref().map(|id| store.grant(id));
         let grant = grant.transpose().map_err(unavailable)?;
         // There is no other key that could do instead.
@@ -761,7 +759,10 @@ impl Host {
             ..ViewContext::default()
         };
         let stored = approval_view(&approval, &task, context);
-        let (None, Some(key), Some(grant)) = (stored.laptop_only, key, &grant) else {
+        // What was decided before is not offered any more, but its repeat still
+        // has to say the same thing, signed by the same user.
+        let offered = open == Open::Repeated || stored.laptop_only.is_none();
+        let (true, Some(key), Some(grant)) = (offered, key, &grant) else {
             return Err(ErrorCode::Forbidden);
         };
         if request.binding != approval.binding {
@@ -770,6 +771,9 @@ impl Host {
         request
             .verify(&store.device, device, &grant.label, &stored, &key)
             .map_err(|_| ErrorCode::Invalid)?;
+        if open == Open::Repeated {
+            return Ok(task.id);
+        }
         self.healthy().map_err(unavailable)?;
         if cancel.is_some() || !self.writing.lock().unwrap().is_empty() {
             return Err(ErrorCode::Busy);
@@ -794,12 +798,12 @@ impl Host {
         let _cancel = self.cancel.lock().unwrap();
         let mut store = self.store.lock().unwrap();
         allowed(&store)?;
-        let (approval, task) = match Self::open_approval(&store, approval_id, &by, false)? {
-            Open::Repeated(task) => return Ok(task),
-            Open::Pending(approval, task) => (approval, task),
-        };
+        let (open, approval, task) = Self::open_approval(&store, approval_id, &by, false)?;
         if request.binding != approval.binding {
             return Err(ErrorCode::ApprovalChanged);
+        }
+        if open == Open::Repeated {
+            return Ok(task.id);
         }
         let decided = Self::decide(&store, approval_id).map_err(|_| ErrorCode::Forbidden)?;
         Self::turn_down(&mut store, decided, Some(by)).map_err(unavailable)?;
@@ -813,13 +817,13 @@ impl Host {
         id: &str,
         by: &DecidedBy,
         approve: bool,
-    ) -> Result<Open, ErrorCode> {
+    ) -> Result<(Open, Approval, Task), ErrorCode> {
         let unavailable = |_: String| ErrorCode::Unavailable;
         let approval = store.find_approval(id).map_err(unavailable)?;
         let approval = approval.ok_or(ErrorCode::NotFound)?;
+        let task = store.task(&approval.task_id).map_err(unavailable)?;
         if approval.state == "pending" {
-            let task = store.task(&approval.task_id).map_err(unavailable)?;
-            return Ok(Open::Pending(approval, task));
+            return Ok((Open::Pending, approval, task));
         }
         let approved = matches!(&*approval.state, "approved" | "applied" | "failed");
         let same = if approve {
@@ -828,7 +832,7 @@ impl Host {
             approval.state == "denied"
         };
         if same && approval.decided_by.as_ref() == Some(by) {
-            Ok(Open::Repeated(approval.task_id))
+            Ok((Open::Repeated, approval, task))
         } else {
             Err(ErrorCode::AlreadyDecided)
         }
