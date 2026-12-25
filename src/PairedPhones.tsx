@@ -299,6 +299,45 @@ function Phone({
   );
 }
 
+function Reset({ busy, run }: Controls) {
+  const [asking, setAsking] = useState(false);
+  const reset = async () => {
+    if (await run("reset", () => pairedPhones!.reset())) setAsking(false);
+  };
+  return (
+    <details>
+      <summary>Reset phone access</summary>
+      <p>
+        Use this if someone may have a copy of this laptop’s data, if you
+        restored it from a backup, or if its key is missing.
+      </p>
+      {asking ? (
+        <div className="phones-row">
+          <p>
+            This removes every phone and turns phone access off. Each phone has
+            to pair again.
+          </p>
+          <button
+            type="button"
+            autoFocus
+            disabled={busy !== null}
+            onClick={() => void reset()}
+          >
+            Remove all and reset
+          </button>
+          <button type="button" onClick={() => setAsking(false)}>
+            Keep phones
+          </button>
+        </div>
+      ) : (
+        <button type="button" onClick={() => setAsking(true)}>
+          Reset…
+        </button>
+      )}
+    </details>
+  );
+}
+
 /**
  * Settings' list of phones that may follow this laptop's tasks. Shows nothing
  * in an app without phone access.
@@ -485,6 +524,7 @@ export default function PairedPhones() {
           </ul>
         </details>
       )}
+      {status.address && <Reset busy={busy} run={run} />}
       {error && (
         <p className="error-text" role="alert">
           {error}

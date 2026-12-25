@@ -654,6 +654,9 @@ const HELLO: &str = "flare-desk-hello-v1";
 const PAIRING: &str = "flare-desk-pairing-v1";
 const PAIRING_ANSWER: &str = "flare-desk-pairing-answer-v1";
 const PAIRING_DIGITS: &str = "flare-desk-pairing-digits-v1";
+const REVOKED: &str = "flare-desk-revoked-v1";
+const NEW_KEY: &str = "flare-desk-new-key-v1";
+const KEY_CHANGED: &str = "flare-desk-key-changed-v1";
 const SCHEME: &str = "FlareDesk ";
 /// Longest single field of a signed text, which bounds a request's path.
 const MAX_FIELD: usize = 2048;
@@ -846,6 +849,115 @@ impl Hello {
                 &self.protocol.max.to_string(),
             ],
         )
+    }
+}
+
+// -------------------------------------------------- Removal and a new key
+
+/// The answer to a phone that was removed. It has the fields of a
+/// `RemoteError` too. A phone deletes nothing before it has verified this:
+/// whatever else answers at the laptop's address could say the same.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RemoteRevoked {
+    pub code: ErrorCode,
+    pub message: String,
+    pub signature: String,
+}
+impl RemoteRevoked {
+    /// `nonce` is the one of the request that is refused, so that the answer
+    /// counts for no other.
+    pub fn sign<E: From<AuthError>>(
+        message: &str,
+        host: &str,
+        device: &str,
+        nonce: &[u8; 16],
+        sign: impl FnOnce(&[u8]) -> Result<Vec<u8>, E>,
+    ) -> Result<Self, E> {
+        let text = signed_text(REVOKED, &[host, device, &hex(nonce)])?;
+        Ok(Self {
+            code: ErrorCode::Revoked,
+            message: message.into(),
+            signature: hex(&sign(text.as_bytes())?),
+        })
+    }
+    /// Checks it against the request that was sent and the laptop's pinned key.
+    pub fn verify(
+        &self,
+        host: &str,
+        device: &str,
+        nonce: &[u8; 16],
+        host_key: &[u8],
+    ) -> Result<(), AuthError> {
+        if self.code != ErrorCode::Revoked {
+            return Err(AuthError::Malformed);
+        }
+        let signature = unhex(&self.signature).ok_or(AuthError::Malformed)?;
+        let text = signed_text(REVOKED, &[host, device, &hex(nonce)])?;
+        verify(&text, &signature, host_key)
+    }
+}
+/// A phone's new device key. The request that brings it is signed with the
+/// current key, and `proof` shows that the phone has the new one too.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct KeyChange {
+    pub public_key: String,
+    pub proof: String,
+}
+impl KeyChange {
+    /// `sign` uses the new key.
+    pub fn new<E: From<AuthError>>(
+        host: &str,
+        device: &str,
+        public_key: &[u8],
+        sign: impl FnOnce(&[u8]) -> Result<Vec<u8>, E>,
+    ) -> Result<Self, E> {
+        let public_key = hex(public_key);
+        let text = signed_text(NEW_KEY, &[host, device, &public_key])?;
+        let proof = hex(&sign(text.as_bytes())?);
+        Ok(Self { public_key, proof })
+    }
+    pub fn verify(&self, host: &str, device: &str) -> Result<(), AuthError> {
+        let key = unhex(&self.public_key).ok_or(AuthError::Malformed)?;
+        let proof = unhex(&self.proof).ok_or(AuthError::Malformed)?;
+        let text = signed_text(NEW_KEY, &[host, device, &self.public_key])?;
+        verify(&text, &proof, &key)
+    }
+}
+/// The laptop's word that this is the phone's key now. The phone keeps its old
+/// key until it has verified this.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyChanged {
+    pub public_key: String,
+    pub signature: String,
+}
+impl KeyChanged {
+    /// `nonce` is the one of the request that is answered.
+    pub fn sign<E: From<AuthError>>(
+        public_key: &str,
+        host: &str,
+        device: &str,
+        nonce: &[u8; 16],
+        sign: impl FnOnce(&[u8]) -> Result<Vec<u8>, E>,
+    ) -> Result<Self, E> {
+        let text = signed_text(KEY_CHANGED, &[host, device, &hex(nonce), public_key])?;
+        Ok(Self {
+            public_key: public_key.into(),
+            signature: hex(&sign(text.as_bytes())?),
+        })
+    }
+    /// The caller also compares `public_key` with the key it sent.
+    pub fn verify(
+        &self,
+        host: &str,
+        device: &str,
+        nonce: &[u8; 16],
+        host_key: &[u8],
+    ) -> Result<(), AuthError> {
+        let signature = unhex(&self.signature).ok_or(AuthError::Malformed)?;
+        let fields = [host, device, &hex(nonce), &self.public_key];
+        verify(&signed_text(KEY_CHANGED, &fields)?, &signature, host_key)
     }
 }
 

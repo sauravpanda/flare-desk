@@ -50,6 +50,11 @@ pub async fn phones_rename(app: AppHandle, id: String, name: String) -> Result<(
 pub async fn phones_remove(app: AppHandle, id: String) -> Result<(), String> {
     access(&app)?.remove_phone(&id).await
 }
+/// Removes every phone and gives this laptop a new key.
+#[tauri::command]
+pub async fn phones_reset(app: AppHandle) -> Result<(), String> {
+    access(&app)?.reset().await
+}
 #[tauri::command]
 pub async fn phones_end_pairing(app: AppHandle) -> Result<(), String> {
     access(&app)?.end_pairing().await;
@@ -223,6 +228,7 @@ mod tests {
             "turn_off",
             "rename",
             "remove",
+            "reset",
             "pair",
             "end_pairing",
         ];

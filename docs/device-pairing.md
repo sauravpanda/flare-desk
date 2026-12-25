@@ -83,7 +83,7 @@ No secret goes into SQLite, settings, exports, diagnostics or logs. Public keys,
 
 **Laptop.** macOS has two keychains. The newer data protection keychain needs entitlements authorized by a provisioning profile ([TN3137](https://developer.apple.com/documentation/technotes/tn3137-on-mac-keychains)). Desk has no signed release yet, so it uses the login keychain now and moves when signing exists. The key is read once per run, so greetings to strangers don't each become a keychain request. The keychain item is named after the app's identifier, which keeps a test copy of the app apart from the installed one. If the host key is missing or unreadable, the gateway stays off and says why. It never silently makes a new identity, because that would look like an impostor to every phone.
 
-A `KeyStore` trait hides these behind three implementations: platform, software (Simulator and debug), and in-memory (tests). The software one does not exist in a release build for a real device, so nothing can select it. Creating a key is a separate call that fails if one is there, and a store that can't ask for Face ID or the passcode refuses to hold an approval key.
+A `KeyStore` trait hides these behind three implementations: platform, software (Simulator and debug), and in-memory (tests). The software one does not exist in a release build for a real device, so nothing can select it. The store can also list its keys by name. At start, before a pairing can begin, the phone deletes its device keys that no record of a laptop names, which a pairing or rotation that was cut short leaves behind. It deletes nothing if the records can't be read. Creating a key is a separate call that fails if one is there, and a store that can't ask for Face ID or the passcode refuses to hold an approval key.
 
 ## Pairing ceremony
 
@@ -133,7 +133,11 @@ If the laptop no longer knows the pairing when the phone asks for the result, it
 ### Rotation
 
 - **Phone key.** "Renew this phone's key" creates a second key and sends its public half, signed by both keys. The laptop swaps them in one transaction. The phone keeps both until it gets an answer, so a lost reply can't lock it out.
-- **Laptop key.** "Reset phone access" makes a new host key and revokes every phone. Each has to pair again. This is for a laptop that may have been copied, and for one whose data was restored from a backup: the restored database again lists phones that were removed since the backup. The guide for users should say so.
+  - The body of `POST /v1/device/keys` is `{publicKey, proof}`. The current key signs the request, and the new key signs `proof` over the host ID, the device ID and itself.
+  - The answer is `{publicKey, signature}`. The laptop signs it over the host ID, the device ID, the request's nonce and the new key, and the phone keeps its old key until it has checked that. The laptop signs before it swaps, so one that can't sign changes nothing.
+  - Before it asks, the phone saves the new key's name next to the old one's. After a lost reply it sends the same new key again, signed with the old key, and if that is `unauthorized`, with the new one. For as long as the new key is current, the laptop answers that repeat with a signature and changes nothing. The phone never offers another key in the meantime, so a request that arrives late can only lead to a key it has.
+  - A request counts only while the key that signed it is the phone's. Its key is compared again under the store lock with every read and change. So what the old key asked for does nothing after the swap, and streams it opened close.
+- **Laptop key.** "Reset phone access" makes a new host key under a new name, revokes every phone and turns phone access off, all in one transaction, and then deletes the old key. If that is cut short, the next start deletes the laptop's other keys, but only after it has found the recorded one. Each phone has to pair again. It can't check a `revoked` answer that the new key signed, so it deletes nothing by itself and its user removes the laptop there. The reset is also the way out when the key is missing. This is for a laptop that may have been copied, and for one whose data was restored from a backup: the restored database again lists phones that were removed since the backup. The guide for users should say so.
 - **Address.** The user can edit the address on the phone when the laptop or tailnet is renamed. The phone accepts it only if the machine there proves it holds the pinned host key, so changing the address needs no new pairing.
 
 - **Approval key.** The laptop accepts the first one from a phone that was given `approve`. Replacing it needs a confirmation on the laptop, so a stolen device key can't add its own approver.
@@ -144,9 +148,11 @@ There is no scheduled rotation. The keys can't be exported, so a timer would add
 
 On the laptop, **Remove** sets `revokedAt` on the device row. The row is kept, as a revoked folder grant is, so the activity record stays explainable. From that commit:
 
-- new requests from the phone get `403 revoked`, and its open streams close;
+- new requests from the phone get `403 revoked`, signed by the laptop, and its open streams close;
 - an approval it already sent, and the laptop already committed, finishes;
 - its running tasks continue, because the laptop owns them. The dialog offers "Also stop the task this phone started".
+
+The laptop signs `revoked` over the host ID, the device ID and the nonce of the request it refuses, and says it only to a phone whose own signature is good. The phone deletes nothing without that signature. `unauthorized` is never signed and proves nothing: it is also the answer for a removed phone's message or new key, whose body isn't read. Removing the last phone turns phone access off, so that phone gets no answer at all until access is on again.
 
 When the phone learns it was revoked, it deletes its keys and the views it holds, and offers to pair again. "Forget this laptop" on the phone does the same and also asks the laptop to revoke it. The phone tries once and briefly, and deletes its own part in any case. It then says whether the laptop was told, was not, or may have been: a lost answer doesn't prove that the laptop still lists the phone.
 
@@ -170,7 +176,7 @@ In this order, so that the cheap checks run first:
 6. The time is within 60 seconds of the gateway's clock and not before this run of the gateway, and the nonce is new.
 7. The device has the capability this endpoint needs.
 
-Only submitting takes a signed body, and any other signed request that has one is refused without reading it. The signature covers the body, so it can be checked only once all of it is there. Anyone may know a phone's ID, so a body is read only if the ID belongs to a phone that is paired now and has the request's Tailscale login. Anyone else gets `unauthorized`, which doesn't say whether the phone was removed. At most two bodies are read at once for one ID. A third cuts off the one that has been arriving the longest, but none before it has had two seconds.
+Only submitting and rotation take a signed body, and any other signed request that has one is refused without reading it. The signature covers the body, so it can be checked only once all of it is there. Anyone may know a phone's ID, so a body is read only if the ID belongs to a phone that is paired now and has the request's Tailscale login. Anyone else gets `unauthorized`, which doesn't say whether the phone was removed. At most two bodies are read at once for one ID. A third cuts off the one that has been arriving the longest, but none before it has had two seconds.
 
 A removed phone can share its Tailscale login with good ones. When the requests of one paired login use up its places, a new one cuts off that login's oldest unfinished request: a greeting first, and a message only if there is no greeting and it has had its two seconds.
 
@@ -402,8 +408,8 @@ CREATE TABLE laptops(id TEXT PRIMARY KEY, data TEXT NOT NULL); -- phone: paired 
 ```
 
 - A `devices` row has the name, public keys, capabilities, Tailscale login, and the paired, last-seen and revoked times. Last-seen is written at most once a minute.
-- A `laptops` row has the name, address, host ID and public key, this phone's device ID, key labels and any unanswered operation.
-- `meta` gains `gateway`: on or off, the port, the address, the time reserved for the gateway's clock, and the public half of the laptop's key. Once that is stored, a missing private key is an error to show and not a first run.
+- A `laptops` row has the name, address, host ID and public key, this phone's device ID, the names of its key and of one that may be replacing it, and any unanswered operation.
+- `meta` gains `gateway`: on or off, the port, the address, the time reserved for the gateway's clock, and the public half and name of the laptop's key. Once that is stored, a missing private key is an error to show and not a first run.
 - `Store` gains the change counter. It moves after every commit except a last-seen time.
 
 ### Contract: `contract.rs` and `src/host/contract.ts`
@@ -612,10 +618,11 @@ Each is one PR. Tasks 1 to 7 are the thin slice: pair, list tasks, watch one, ca
 **9. Hardware keys and rotation.** Files: `keys.rs`, `gateway.rs`, `companion.rs`, `src/PairedPhones.tsx`, `src/Companion.tsx`.
 
 - [ ] Checked on a real iPhone: Secure Enclave key, refused while locked, gone after a restore to another phone.
-- [ ] A lost reply during rotation leaves the phone working.
-- [ ] A request checked with the old key does nothing once the key is replaced: the key that verified it is passed to `still`, which compares it under the store lock.
-- [ ] The laptop signs its `revoked` answer over the request's nonce, and the phone deletes nothing without that signature.
-- [ ] A key left by an app that was killed in the middle of pairing is found and deleted. Today it stays in key storage unused, because `KeyStore` can't list keys.
+- [ ] A lost reply during rotation leaves the phone working. The laptop's side is done; the phone's follows in `companion.rs`.
+- [x] A request checked with the old key does nothing once the key is replaced: the key that verified it is passed to `still`, which compares it under the store lock.
+- [ ] The laptop signs its `revoked` answer over the request's nonce, and the phone deletes nothing without that signature. The laptop's side is done.
+- [ ] A key left by an app that was killed in the middle of pairing is found and deleted. `delete_unused_keys` in `devices.rs` does it; the phone has to call it at start.
+- [x] "Reset phone access" gives the laptop a new key and removes every phone, also when the old key is missing.
 - [ ] Release builds for devices can't use the software key.
 
 **10. Approve from the phone.** Files: `host.rs`, `keys.rs`, `gateway.rs`, `companion.rs`, `contract.rs`, `export.rs`, `src/Companion.tsx`, `project.yml`, `Info.plist`.

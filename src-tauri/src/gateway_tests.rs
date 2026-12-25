@@ -254,6 +254,14 @@ impl Phone {
     fn public_key(&self) -> String {
         hex(&self.keys.public_key(&Self::key()).unwrap())
     }
+    /// What the gateway knows once it has checked this phone's signature.
+    fn verified(&self) -> Verified {
+        Verified {
+            id: self.id.clone(),
+            key: self.public_key(),
+            nonce: random().unwrap(),
+        }
+    }
     fn sign(&self, host: &str, method: &str, target: &str, body: &[u8], ts: u64) -> String {
         let request = Request {
             host,
@@ -1628,14 +1636,21 @@ async fn a_first_pairing_that_fails_leaves_phone_access_on() {
 /// Stands where a request is after its signature was checked and before it
 /// does anything, while the laptop's user acts.
 #[tokio::test]
-async fn a_request_that_was_let_in_still_does_nothing_after_a_removal() {
-    for ending in ["removed", "may not", "off"] {
+async fn a_request_that_was_let_in_still_does_nothing_after_a_removal_or_a_new_key() {
+    for ending in ["removed", "new key", "may not", "off"] {
         let laptop = Laptop::on().await;
         let (phone, _other) = (laptop.phone(), laptop.phone());
         let task = laptop.submit("numbers").id;
         eventually("it runs", || laptop.state(&task) == Status::Running).await;
         let server = laptop.server();
+        let asked = phone.verified();
         let expected = match ending {
+            "new key" => {
+                let key = Phone::new().public_key();
+                let change = |d: &mut Device| d.public_key = key;
+                laptop.store().change_device(&phone.id, change).unwrap();
+                ErrorCode::Unauthorized
+            }
             "removed" => {
                 laptop.access.remove_phone(&phone.id).await.unwrap();
                 ErrorCode::Revoked
@@ -1663,13 +1678,7 @@ async fn a_request_that_was_let_in_still_does_nothing_after_a_removal() {
         for route in routes {
             let what = format!("{ending}: {route:?}");
             let connection = Arc::new(Connection::default());
-            let acted = server.act(
-                route,
-                phone.id.clone(),
-                message.clone(),
-                u64::MAX,
-                &connection,
-            );
+            let acted = server.act(route, asked.clone(), message.clone(), u64::MAX, &connection);
             let acted = acted.await;
             assert_eq!(acted.err(), Some(expected), "{what}");
         }
@@ -2357,7 +2366,7 @@ async fn a_message_that_waited_too_long_starts_nothing() {
     let until = laptop.now() + WINDOW_MS;
     let act = || {
         let connection = Arc::new(Connection::default());
-        let (server, phone, message) = (server.clone(), phone.id.clone(), message.clone());
+        let (server, phone, message) = (server.clone(), phone.verified(), message.clone());
         async move {
             let route = Route::Submit;
             let acted = server.act(route, phone, message, until, &connection);
@@ -2726,4 +2735,259 @@ fn a_message_is_looked_up_without_reading_every_task() {
         let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
     }
     let _ = std::fs::remove_file(path.with_extension("host-lock"));
+}
+
+// ------------------------------------------------------- Removal and new keys
+
+impl Phone {
+    /// The same phone with a new key.
+    fn renewed(&self) -> Self {
+        Self {
+            id: self.id.clone(),
+            ..Self::new()
+        }
+    }
+    /// What proves that this phone has its key.
+    fn proof(&self, host: &str) -> KeyChange {
+        let key = unhex(&self.public_key()).unwrap();
+        let sign = |text: &[u8]| self.keys.sign(&Self::key(), text, Consent::NotNeeded);
+        KeyChange::new(host, &self.id, &key, sign).unwrap()
+    }
+    /// A request for `change`, signed with this phone's key.
+    fn changing(&self, laptop: &Laptop, change: &KeyChange) -> Call {
+        let body = serde_json::to_vec(change).unwrap();
+        self.call_with(laptop, "POST", "/v1/device/keys", body)
+    }
+}
+impl Call {
+    fn nonce(&self) -> [u8; 16] {
+        let header = self
+            .headers
+            .iter()
+            .find(|(name, _)| name == "authorization");
+        Authorization::parse(&header.unwrap().1).unwrap().nonce
+    }
+}
+impl Laptop {
+    fn host_key(&self) -> Vec<u8> {
+        unhex(&self.store().gateway().unwrap().public_key.unwrap()).unwrap()
+    }
+    fn key_of(&self, phone: &Phone) -> String {
+        let device = self.store().device_record(&phone.id).unwrap();
+        device.unwrap().public_key
+    }
+}
+#[tokio::test]
+async fn only_this_laptop_can_tell_a_phone_that_it_was_removed() {
+    let laptop = Laptop::on().await;
+    let (phone, other) = (laptop.phone(), laptop.phone());
+    laptop.access.remove_phone(&phone.id).await.unwrap();
+    let call = phone.call(&laptop, "GET", "/v1/tasks");
+    let reply = laptop.send(call.clone()).await;
+    assert_eq!((reply.status, reply.error()), (403, ErrorCode::Revoked));
+    let revoked: RemoteRevoked = serde_json::from_str(&reply.body).unwrap();
+    let (host, key, nonce) = (laptop.host_id(), laptop.host_key(), call.nonce());
+    assert_eq!(revoked.verify(&host, &phone.id, &nonce, &key), Ok(()));
+
+    // It counts for this phone, this request and this laptop alone.
+    let stranger = unhex(&other.public_key()).unwrap();
+    for (host, device, nonce, key) in [
+        ("host-2", &phone.id, nonce, &key),
+        (&host, &other.id, nonce, &key),
+        (&host, &phone.id, [7; 16], &key),
+        (&host, &phone.id, nonce, &stranger),
+    ] {
+        assert!(revoked.verify(host, device, &nonce, key).is_err());
+    }
+    // Nobody else learns that the phone was removed.
+    let forged = phone.renewed().call(&laptop, "GET", "/v1/tasks");
+    let reply = laptop.send(forged).await;
+    assert_eq!(reply.error(), ErrorCode::Unauthorized);
+    assert!(!reply.body.contains("signature"));
+}
+#[tokio::test]
+async fn a_new_key_replaces_the_old_one_even_if_the_answer_is_lost() {
+    let laptop = Laptop::on().await;
+    let (old, _other) = (laptop.phone(), laptop.phone());
+    let new = old.renewed();
+    let task = laptop.submit("numbers").id;
+    let mut stream = laptop.watch(&old, &task).await;
+    stream.first().await;
+    let change = new.proof(&laptop.host_id());
+
+    // The phone never sees this answer.
+    laptop.send(old.changing(&laptop, &change)).await;
+    assert_eq!(laptop.key_of(&old), new.public_key());
+    // What the old key opened ends, and it opens nothing more.
+    while stream.next().await.is_some() {}
+    for call in [
+        old.call(&laptop, "GET", "/v1/tasks"),
+        old.changing(&laptop, &change),
+    ] {
+        assert_eq!(laptop.send(call).await.error(), ErrorCode::Unauthorized);
+    }
+
+    // The same key again, for as long as it is current. Each answer belongs to
+    // its own request.
+    for _ in 0..2 {
+        laptop.pass(3 * WINDOW_MS);
+        let call = new.changing(&laptop, &change);
+        let changed: KeyChanged = laptop.send(call.clone()).await.read();
+        assert_eq!(changed.public_key, new.public_key());
+        let (host, key) = (laptop.host_id(), laptop.host_key());
+        assert_eq!(changed.verify(&host, &new.id, &call.nonce(), &key), Ok(()));
+        assert!(changed.verify(&host, &new.id, &[7; 16], &key).is_err());
+        let another = KeyChanged {
+            public_key: old.public_key(),
+            ..changed
+        };
+        assert!(another.verify(&host, &new.id, &call.nonce(), &key).is_err());
+    }
+    let reply = laptop.ask(&new, "GET", "/v1/tasks").await;
+    assert_eq!(reply.read::<RemoteTasks>().tasks[0].id, task);
+    // It is the same phone in the laptop's list.
+    assert_eq!(laptop.store().devices().unwrap().len(), 2);
+}
+#[tokio::test]
+async fn a_new_key_needs_the_current_one_and_a_proof() {
+    let laptop = Laptop::on().await;
+    let (phone, other) = (laptop.phone(), laptop.phone());
+    let (second, third) = (phone.renewed(), phone.renewed());
+    let host = laptop.host_id();
+    let before = phone.public_key();
+    let good = second.proof(&host);
+
+    // Whoever has only the new key, or another phone's.
+    for signer in [&second, &other.renewed()] {
+        let reply = laptop.send(signer.changing(&laptop, &good)).await;
+        assert_eq!(reply.error(), ErrorCode::Unauthorized);
+    }
+    let not_a_key = KeyChange {
+        public_key: "04".into(),
+        ..good.clone()
+    };
+    let unproven = KeyChange {
+        public_key: third.public_key(),
+        ..good.clone()
+    };
+    for (what, bad) in [
+        ("another laptop", second.proof("host-2")),
+        ("another phone", other.proof(&host)),
+        ("no key", not_a_key),
+        ("no proof", unproven),
+    ] {
+        let reply = laptop.send(phone.changing(&laptop, &bad)).await;
+        assert_eq!(reply.error(), ErrorCode::Invalid, "{what}");
+    }
+    let approves = |d: &mut Device| d.approval_key = Some(second.public_key());
+    laptop.store().change_device(&phone.id, approves).unwrap();
+    let reply = laptop.send(phone.changing(&laptop, &good)).await;
+    assert_eq!(reply.error(), ErrorCode::Invalid);
+    let approves = |d: &mut Device| d.approval_key = None;
+    laptop.store().change_device(&phone.id, approves).unwrap();
+    let large = vec![b' '; MAX_BODY + 1];
+    let large = phone.call_with(&laptop, "POST", "/v1/device/keys", large);
+    assert_eq!(laptop.send(large).await.error(), ErrorCode::TooLarge);
+    assert_eq!(laptop.key_of(&phone), before);
+
+    // Once a third key is in use, nothing recorded earlier brings back an
+    // earlier one: not a copy of a request, and not its body with an old key.
+    let recorded = phone.changing(&laptop, &good);
+    laptop.send(recorded.clone()).await.read::<KeyChanged>();
+    let next = second.changing(&laptop, &third.proof(&host));
+    laptop.send(next).await.read::<KeyChanged>();
+    for old in [
+        recorded,
+        phone.changing(&laptop, &good),
+        second.changing(&laptop, &good),
+        second.changing(&laptop, &phone.proof(&host)),
+    ] {
+        assert_eq!(laptop.send(old).await.error(), ErrorCode::Unauthorized);
+        assert_eq!(laptop.key_of(&phone), third.public_key());
+    }
+
+    // A removed phone gets no new key.
+    laptop.access.remove_phone(&phone.id).await.unwrap();
+    let late = third.changing(&laptop, &phone.renewed().proof(&host));
+    assert_eq!(laptop.send(late).await.error(), ErrorCode::Unauthorized);
+    assert_eq!(laptop.key_of(&phone), third.public_key());
+}
+/// The laptop's answer is made before anything changes.
+#[tokio::test]
+async fn a_laptop_that_can_not_sign_keeps_the_phones_key() {
+    let laptop = Laptop::on().await;
+    let phone = laptop.phone();
+    let change = phone.renewed().proof(&laptop.host_id());
+    let id = KeyId::new(KeyRole::Host, HOST_KEY).unwrap();
+    laptop.keys.delete(&id).unwrap();
+    let reply = laptop.send(phone.changing(&laptop, &change)).await;
+    assert_eq!(reply.error(), ErrorCode::Unavailable);
+    assert_eq!(laptop.key_of(&phone), phone.public_key());
+}
+#[tokio::test]
+async fn a_reset_gives_the_laptop_a_new_key_and_removes_every_phone() {
+    let laptop = Laptop::on().await;
+    let (phone, other) = (laptop.phone(), laptop.phone());
+    let before = laptop.host_key();
+    let names = || {
+        let keys = laptop.keys.list(KeyRole::Host).unwrap();
+        keys.iter()
+            .map(|k| k.name().to_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(), [HOST_KEY]);
+
+    // One that fails changes nothing and leaves no key behind.
+    let read_only = |on| {
+        let sql = format!("PRAGMA query_only={on}");
+        laptop.store().db.execute_batch(&sql).unwrap();
+    };
+    read_only("ON");
+    assert!(laptop.access.reset().await.is_err());
+    read_only("OFF");
+    assert_eq!(
+        (laptop.host_key(), names()),
+        (before.clone(), vec![HOST_KEY.into()])
+    );
+
+    laptop.access.reset().await.unwrap();
+    assert_eq!(laptop.access.port().await, None);
+    assert!(no_phones(&laptop.store()).unwrap());
+    assert!(!laptop.store().gateway().unwrap().enabled);
+    assert_ne!(laptop.host_key(), before);
+    let current = names();
+    assert_eq!(current.len(), 1);
+    assert_ne!(current, [HOST_KEY]);
+
+    // The new key is used from now on, and lasts.
+    laptop.turn_on().await;
+    laptop.turn_on().await;
+    let (code, _) = code(&laptop).await;
+    assert_eq!(unhex(&code.public_key).unwrap(), laptop.host_key());
+    assert_eq!(names(), current);
+    for phone in [phone, other] {
+        let reply = laptop.ask(&phone, "GET", "/v1/tasks").await;
+        assert_eq!(reply.error(), ErrorCode::Revoked);
+    }
+}
+/// A reset is the way out when the key is gone. A key it couldn't delete goes
+/// at the next start, and never one that may be the right one.
+#[tokio::test]
+async fn a_reset_works_without_the_old_key_and_the_next_start_tidies_up() {
+    let laptop = Laptop::on().await;
+    laptop.phone();
+    let key = |name| KeyId::new(KeyRole::Host, name).unwrap();
+    laptop.keys.create(&key("left")).unwrap();
+    laptop.keys.delete(&key(HOST_KEY)).unwrap();
+    // With the recorded key missing, no other one is touched.
+    assert!(laptop.access.resume().await.is_err());
+    assert!(laptop.keys.public_key(&key("left")).is_ok());
+
+    laptop.access.reset().await.unwrap();
+    assert!(laptop.access.problem.lock().unwrap().is_none());
+    laptop.keys.create(&key("left-2")).unwrap();
+    laptop.turn_on().await;
+    let keys = laptop.keys.list(KeyRole::Host).unwrap();
+    let name = laptop.store().gateway().unwrap().key_name.unwrap();
+    assert_eq!(keys, [key(&name)]);
 }

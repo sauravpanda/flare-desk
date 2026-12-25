@@ -50,6 +50,14 @@ impl KeyId {
     pub fn role(&self) -> KeyRole {
         self.role
     }
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+    /// The key that `label` made this text for, if it is one with this role.
+    fn labelled(label: &str, role: KeyRole) -> Option<Self> {
+        let id = Self::new(role, label.split_once('.')?.1).ok()?;
+        (id.label() == label).then_some(id)
+    }
     /// One text per key: the role never contains a dot, and neither can a name.
     fn label(&self) -> String {
         let role = match self.role {
@@ -139,6 +147,9 @@ pub trait KeyStore: Send + Sync {
     /// Removes a key. Removing one that isn't there succeeds, so a removal
     /// that was cut short can be repeated.
     fn delete(&self, id: &KeyId) -> Result<(), KeyError>;
+    /// The keys with this role, also those that turn out to be damaged. Never
+    /// asks the user for anything.
+    fn list(&self, role: KeyRole) -> Result<Vec<KeyId>, KeyError>;
 }
 /// Every store calls this before it touches a key.
 fn check_consent(id: &KeyId, consent: Consent) -> Result<(), KeyError> {
@@ -223,6 +234,9 @@ impl KeyStore for NoStore {
     fn delete(&self, _: &KeyId) -> Result<(), KeyError> {
         Err(KeyError::Unsupported)
     }
+    fn list(&self, _: KeyRole) -> Result<Vec<KeyId>, KeyError> {
+        Err(KeyError::Unsupported)
+    }
 }
 
 /// The macOS login keychain. The system lets the app that made an item read it,
@@ -230,7 +244,11 @@ impl KeyStore for NoStore {
 #[cfg(target_os = "macos")]
 mod keychain {
     use super::*;
-    use security_framework::{base::Error, os::macos::keychain::SecKeychain};
+    use security_framework::{
+        base::Error,
+        item::{ItemClass, ItemSearchOptions, Limit},
+        os::macos::keychain::SecKeychain,
+    };
     use std::{
         collections::HashMap,
         sync::{Arc, Mutex},
@@ -324,6 +342,28 @@ mod keychain {
                 Ok(_) => Err(KeyError::Refused),
             }
         }
+        fn list(&self, role: KeyRole) -> Result<Vec<KeyId>, KeyError> {
+            let keychain = (self.open)().map_err(error)?;
+            // Only what the items are called, which the system gives out
+            // without a question.
+            let found = ItemSearchOptions::new()
+                .keychains(&[keychain])
+                .class(ItemClass::generic_password())
+                .service(&self.service)
+                .load_attributes(true)
+                .limit(Limit::All)
+                .search();
+            let found = match found.map_err(error) {
+                Err(KeyError::Missing) => return Ok(Vec::new()),
+                other => other?,
+            };
+            let accounts = found
+                .iter()
+                .filter_map(|item| item.simplify_dict()?.remove("acct"));
+            Ok(accounts
+                .filter_map(|account| KeyId::labelled(&account, role))
+                .collect())
+        }
     }
     fn error(error: Error) -> KeyError {
         match error.code() {
@@ -402,6 +442,18 @@ impl KeyStore for Software {
             other => other,
         }
     }
+    fn list(&self, role: KeyRole) -> Result<Vec<KeyId>, KeyError> {
+        let files = match std::fs::read_dir(&self.folder).map_err(Self::error) {
+            Err(KeyError::Missing) => return Ok(Vec::new()),
+            other => other?,
+        };
+        let mut found = Vec::new();
+        for file in files {
+            let name = file.map_err(Self::error)?.file_name();
+            found.extend(name.to_str().and_then(|name| KeyId::labelled(name, role)));
+        }
+        Ok(found)
+    }
 }
 
 /// Keys that last as long as the value, for tests. It stands in for a phone's
@@ -449,6 +501,10 @@ impl KeyStore for InMemory {
     fn delete(&self, id: &KeyId) -> Result<(), KeyError> {
         self.keys.lock().unwrap().remove(id);
         Ok(())
+    }
+    fn list(&self, role: KeyRole) -> Result<Vec<KeyId>, KeyError> {
+        let keys = self.keys.lock().unwrap();
+        Ok(keys.keys().filter(|id| id.role == role).cloned().collect())
     }
 }
 #[cfg(test)]

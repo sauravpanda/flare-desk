@@ -694,6 +694,7 @@ impl Pairing {
             address: code.address.clone(),
             device_id: id(),
             key_name: id(),
+            next_key_name: None,
             unanswered: None,
         };
         let client = client(&laptop, keys.clone(), &options)?;

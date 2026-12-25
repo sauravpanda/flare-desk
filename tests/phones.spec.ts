@@ -102,6 +102,14 @@ class Laptop {
         if (this.status.phones.every((p: any) => p.revokedAt))
           Object.assign(this.status, { enabled: false, listening: false });
         return;
+      case "phones_reset":
+        for (const p of this.status.phones) p.revokedAt ??= 5;
+        Object.assign(this.status, {
+          enabled: false,
+          listening: false,
+          problem: null,
+        });
+        return;
       case "phones_pair": {
         const id = `pairing-${++this.codes}`;
         const pairing = {
@@ -361,6 +369,42 @@ test("says why phones can't connect, and tries again", async ({ page }) => {
   await expect(section(page).getByText(/Phones can connect at/)).toBeVisible();
   await button(page, "Turn off phone access").click();
   await expect(section(page).getByText(offCommand)).toBeVisible();
+});
+
+test("a reset asks first, removes every phone and turns access off", async ({
+  page,
+}) => {
+  const laptop = new Laptop(page).on(
+    phone("a", "Alex's iPhone"),
+    phone("b", "Sam's iPhone"),
+  );
+  // It is the way out when the key is gone.
+  Object.assign(laptop.status, {
+    listening: false,
+    problem: "This device's key for phone access is missing.",
+  });
+  await laptop.open();
+  await section(page).getByText("Reset phone access").click();
+  await button(page, "Reset…").click();
+  await button(page, "Keep phones").click();
+  const resets = () =>
+    laptop.calls.filter((call) => call.command === "phones_reset").length;
+  expect(resets()).toBe(0);
+
+  laptop.refuse.phones_reset = "The key couldn't be made.";
+  await button(page, "Reset…").click();
+  await button(page, "Remove all and reset").click();
+  await expect(
+    section(page).getByText("The key couldn't be made."),
+  ).toBeVisible();
+  await expect(section(page).getByLabel("Paired phones")).toBeVisible();
+
+  delete laptop.refuse.phones_reset;
+  await button(page, "Remove all and reset").click();
+  await expect(section(page).getByLabel("Paired phones")).toHaveCount(0);
+  await expect(button(page, "Set up phone access")).toBeVisible();
+  await expect(button(page, "Reset…")).toBeVisible();
+  expect(resets()).toBe(2);
 });
 
 test("an app without phone access shows nothing about it", async ({ page }) => {
