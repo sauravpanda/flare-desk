@@ -232,7 +232,7 @@ There is no endpoint for settings, models, files, folders to share, deletion, ex
 `src-tauri/src/remote.rs` defines separate types. A `Snapshot`, `Task` or `Settings` is never serialized to the phone, so a field added to them later can't leak by default.
 
 - **Task:** ID, conversation ID, state, sequence, error, cancellation, `needsReview`, model name, folder label, and who asked for it.
-- **Messages:** user and assistant text in full. A tool result has its name, whether it failed and its `sources`, but **not its content**, so files the model read stay on the laptop. A page attachment has its title and address only.
+- **Messages:** user and assistant text in full. A tool result has its name, whether it failed and its `sources`, but **not its content**, so files the model read stay on the laptop. An answer that read nothing carries the name of the file the user asked about (`unreadFile`). A page attachment has its title and address only.
 - **Approval:** everything the laptop's card shows, including the full note, plus whether this phone may decide it and, if not, why.
 - **Left out:** absolute paths, grant roots, the endpoint, model paths and the system prompt.
 

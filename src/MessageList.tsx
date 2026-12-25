@@ -35,6 +35,7 @@ export function sameMessage(a: Message, b: Message) {
     a.content === b.content &&
     !!a.interrupted === !!b.interrupted &&
     !!a.isError === !!b.isError &&
+    a.unreadFile === b.unreadFile &&
     sameCalls(a, b) &&
     a.context?.kind === b.context?.kind &&
     a.context?.title === b.context?.title &&
@@ -231,6 +232,14 @@ export const MessageList = memo(function MessageList({
             <p className="no-write">
               <FileX size={12} aria-hidden="true" />
               <span>No file was written in this task.</span>
+            </p>
+          )}
+          {m.unreadFile && (
+            <p className="no-write">
+              <FileX size={12} aria-hidden="true" />
+              <span>
+                No file was read for this answer, not even {m.unreadFile}.
+              </span>
             </p>
           )}
         </Fragment>
