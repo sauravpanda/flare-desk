@@ -83,6 +83,37 @@ test("a server without a model says how to start it with one", async ({
   );
 });
 
+test("the status line and Test connection agree", async ({ page }) => {
+  let model: string | null = null;
+  const address = await serve((path) => ({
+    headers: json,
+    body: JSON.stringify(
+      path === "/health"
+        ? { status: "ok", model }
+        : { object: "list", data: [{ id: "flare-local" }] },
+    ),
+  }));
+  const line = page.locator("footer");
+  const status = await connect(page, address);
+  await status.toContainText("no model loaded");
+  await page.getByRole("button", { name: "Save settings" }).click();
+  await expect(line).toContainText("Local server has no model loaded");
+  // Restarted with a model, then without one again.
+  for (model of ["flare-local", null]) {
+    await page.getByRole("button", { name: "Settings v0.1" }).click();
+    await page.getByRole("button", { name: "Test connection" }).click();
+    await status.toContainText(model ? "Connected." : "no model loaded");
+    await expect(line).toContainText(
+      model ? "Local server connected" : "Local server has no model loaded",
+    );
+    await page.keyboard.press("Escape");
+  }
+  // It also finds out by itself.
+  model = "flare-local";
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(line).toContainText("Local server connected");
+});
+
 test("a server on another computer is refused, and so is a redirect", async ({
   page,
 }) => {
