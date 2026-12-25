@@ -77,6 +77,16 @@ export function ToolResult({ message }: { message: Message }) {
   );
 }
 
+/** "a.md", "a.md and b.md", "a.md, b.md, c.md and 2 more files". */
+export function fileList(files: string[], shown = 3) {
+  const names = files.slice(0, shown);
+  const more = files.length - names.length;
+  if (more) names.push(`${more} more ${more === 1 ? "file" : "files"}`);
+  return names.length < 2
+    ? names.join("")
+    : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+}
+
 /**
  * A proposed write, shown exactly as it will be applied: the target, whether it
  * creates or replaces the file, and the complete content. The approval binds to
@@ -112,6 +122,17 @@ export function ApprovalCard({
           </small>
         </div>
       </header>
+      {approval.unrequested && (
+        <p className="approval-warning">
+          <AlertTriangle size={13} aria-hidden="true" />
+          <span>You didn't ask for a note. Deny it if you don't want it.</span>
+        </p>
+      )}
+      {!!approval.readFiles?.length && (
+        <p className="approval-source">
+          Written after reading {fileList(approval.readFiles)}.
+        </p>
+      )}
       {approval.withoutReading && (
         <p className="approval-warning">
           <AlertTriangle size={13} aria-hidden="true" />
