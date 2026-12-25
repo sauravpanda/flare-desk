@@ -498,7 +498,7 @@ Without anyone to answer the desktop's dialog, a stand-in laptop with a pretend 
 - Laptop sleep and wake, phone suspension for several minutes, and revoking while the phone is offline.
 - A second tailnet device without a key, and the tailnet policy.
 
-The setup guide holds this as a checklist, with the versions used and the date.
+[Testing the phone companion on a real iPhone](real-device-test.md) goes through these in one sitting and says which have to wait.
 
 ## Alternatives considered
 
