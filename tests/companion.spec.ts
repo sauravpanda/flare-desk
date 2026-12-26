@@ -58,6 +58,8 @@ class Phone {
   calls: { command: string; args: any }[] = [];
   refuse: Record<string, string> = {};
   answers: Record<string, unknown> = {};
+  /** Holds up the answer to a command, which is then as it is by that time. */
+  before: Record<string, () => Promise<void> | void> = {};
   status: any = {
     canPair: true,
     softwareKey: false,
@@ -104,6 +106,7 @@ class Phone {
     }
     if (!/^(companion_|lock_test_|plugin:barcode)/.test(command)) return;
     this.calls.push({ command, args });
+    await this.before[command]?.();
     if (this.refuse[command]) throw this.refuse[command];
     if (command === "companion_watch") {
       const { laptop } = this.status;
@@ -685,6 +688,41 @@ test("a debug app shows what became of the key while the phone was locked", asyn
     await expect(page.getByText(text)).toBeVisible();
   }
   expect(phone.commands("lock_test_start")).toHaveLength(4);
+});
+
+test("a finished key test isn't read again until the next one starts", async ({
+  page,
+}) => {
+  const phone = new Phone(page);
+  const report = (verdict: string) =>
+    (phone.answers.lock_test_report = {
+      verdict,
+      whileLocked: 12,
+      error: null,
+    });
+  report("ready");
+  await phone.openLaptop();
+  const start = button(page, "Debug: test the key while locked");
+  report("running");
+  await start.click();
+  await expect(start).toBeDisabled();
+  // A read after the one that told the result gets a late answer, from when the
+  // next test already runs.
+  let release = () => {};
+  const late = new Promise<void>((resolve) => (release = resolve));
+  let reads = 0;
+  phone.before.lock_test_report = () => {
+    if (++reads > 1) return late;
+  };
+  report("refused");
+  await expect(page.getByText(/As it should be/)).toBeVisible();
+  await page.waitForTimeout(1_500);
+  report("running");
+  release();
+  await page.waitForTimeout(200);
+  await expect(page.getByText(/As it should be/)).toBeVisible();
+  await expect(start).toBeEnabled();
+  expect(reads).toBe(1);
 });
 
 test("work on the phone stays apart, and the background lets go", async ({
