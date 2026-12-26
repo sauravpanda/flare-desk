@@ -66,6 +66,21 @@ describe("SSE decoding", () => {
       ),
     ).resolves.toBeUndefined();
   });
+  it.each([
+    ["length", 1],
+    ["stop", 0],
+  ])("tells a reply that ended with %s apart", async (reason, times) => {
+    const cutOff = vi.fn();
+    await consumeStream(
+      stream(
+        `data: {"choices":[{"delta":{"content":"and"},"finish_reason":"${reason}"}]}\n\n`,
+      ),
+      () => {},
+      undefined,
+      cutOff,
+    );
+    expect(cutOff).toHaveBeenCalledTimes(times);
+  });
   it("reports truncated responses without silently marking them complete", async () => {
     await expect(
       consumeStream(
@@ -190,6 +205,18 @@ describe("a server that can't be used", () => {
       health(body, init);
       expect(await checkServer(defaults.endpoint)).toEqual(["flare-local"]);
     }
+  });
+  it("is explained when it goes away during an answer, unlike a stop", async () => {
+    const broken = (error: unknown) =>
+      vi.stubGlobal("fetch", async () => {
+        const body = new ReadableStream({ pull: (c) => c.error(error) });
+        const headers = { "Content-Type": "text/event-stream" };
+        return new Response(body, { headers });
+      });
+    broken(new TypeError("network error"));
+    await expect(ask()).rejects.toThrow("The response ended unexpectedly.");
+    broken(new DOMException("aborted", "AbortError"));
+    await expect(ask()).rejects.toThrow("aborted");
   });
   it("is explained when it can't be reached or is too slow", async () => {
     vi.stubGlobal("fetch", () => Promise.reject(new TypeError("fetch failed")));

@@ -9,6 +9,8 @@ type MockOptions = {
   tasks?: unknown[];
   /** List a third model, as the real catalog does. */
   compact?: boolean;
+  /** Bytes of the third model that an earlier run of the app downloaded. */
+  partial?: number;
 };
 const server = "http://127.0.0.1:8080/v1/models";
 
@@ -129,6 +131,16 @@ async function mockApp(page: Page, options: MockOptions = {}) {
                   id: "compact",
                   name: "Qwen3 Compact",
                   label: "Compact",
+                  download: opts.partial
+                    ? {
+                        id: "compact",
+                        state: "paused",
+                        received: opts.partial,
+                        total: 1_118 * MB,
+                        bytesPerSec: 0,
+                        message: null,
+                      }
+                    : null,
                 },
               ]
             : []),
@@ -446,9 +458,34 @@ test.describe("a new desktop user with no Flare server", () => {
     ).toBeNull();
 
     await page.getByRole("button", { name: "Download 651 MB" }).click();
+    await expect(
+      page.getByText("You can use other apps in the meantime."),
+    ).toBeVisible();
+    await expect(page.getByText("If you switch apps")).toHaveCount(0);
     await page.getByRole("button", { name: /Say hi/ }).click();
     await expect(page.getByText("Model runs on this device")).toBeVisible();
     expect((await settings(page)).runtime).toBe("native");
+  });
+
+  test("is led back to a download that was interrupted", async ({ page }) => {
+    await page.route(server, (route) => route.abort());
+    await desktop(page, { compact: true, partial: 121e6 });
+    await page.goto("/");
+    await offer(page)
+      .getByRole("button", { name: /Run a model on this computer/ })
+      .click();
+    await page.getByRole("button", { name: "Get started" }).click();
+    const partial = page.getByRole("radio", { name: /Qwen3 Compact/ });
+    await expect(partial).toBeChecked();
+    await expect(page.getByText("121 MB already downloaded")).toHaveCount(1);
+    await expect(
+      page.getByRole("button", { name: "Resume download" }),
+    ).toBeVisible();
+    // It is a suggestion: another model can still be picked.
+    await page.locator(".model-card", { hasText: "Recommended" }).click();
+    await expect(
+      page.getByRole("button", { name: "Download 651 MB" }),
+    ).toBeVisible();
   });
 
   for (const height of [820, 600]) {

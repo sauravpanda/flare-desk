@@ -59,7 +59,7 @@ import { phoneControl } from "./phone-control";
 import SharedFolders from "./SharedFolders";
 import YourData from "./YourData";
 import { MessageList } from "./MessageList";
-import { modelStore } from "./models";
+import { catalogName, modelStore } from "./models";
 import { phoneQuery, useKeyboardInset, useMediaQuery } from "./phone";
 import { parseAppearance, useTheme, type Appearance } from "./theme";
 
@@ -113,6 +113,8 @@ export default function App() {
   const showTested = useRef<(endpoint: string, status: ServerStatus) => void>(
     () => {},
   );
+  /** Asks the server again, whatever the status line says. */
+  const recheckServer = useRef(() => {});
   const [showSettings, setShowSettings] = useState(false);
   // "Save as note": the answer being saved and the host's draft for it.
   const [noteDraft, setNoteDraft] = useState<{
@@ -337,6 +339,7 @@ export default function App() {
       abort = undefined;
       show(result);
     };
+    recheckServer.current = () => void check();
     // The server may be started after the app. Rechecks are quiet: the status
     // stays as it is until one succeeds.
     const recheck = () => {
@@ -355,12 +358,19 @@ export default function App() {
     return () => {
       current = false;
       showTested.current = () => {};
+      recheckServer.current = () => {};
       abort?.abort();
       clearInterval(retry);
       window.removeEventListener("focus", recheck);
       document.removeEventListener("visibilitychange", recheck);
     };
   }, [onDevice, settings.endpoint, settings.modelPath, settings.tokenizerPath]);
+  // A server that went away is noticed by the message that failed. Without this
+  // the status line would still say that it is connected.
+  const failedTask = activeTask?.state === "failed" ? activeTask.id : null;
+  useEffect(() => {
+    if (failedTask) recheckServer.current();
+  }, [failedTask]);
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "n") {
@@ -801,8 +811,11 @@ export default function App() {
                 )}
               {activeTask && (
                 <div className="task-status" aria-label="Task progress">
-                  Task {activeTask.id.slice(0, 8)} · {activeTask.state} · Device{" "}
-                  {activeTask.ownerDevice.slice(0, 8)} · Attempt{" "}
+                  Task {activeTask.id.slice(0, 8)} ·{" "}
+                  {activeTask.state === "completed" && messages.at(-1)?.cutOff
+                    ? "stopped at the length limit"
+                    : activeTask.state}{" "}
+                  · Device {activeTask.ownerDevice.slice(0, 8)} · Attempt{" "}
                   {activeTask.attempt}
                   {activeTask.cancellation ===
                     "client-disconnected-backend-unconfirmed" && (
@@ -1152,16 +1165,16 @@ function SettingsDialog({
       }}
     >
       <form
-        onSubmit={(e) => {
+        onSubmit={async (e) => {
           e.preventDefault();
           try {
-            onSave({
-              ...form,
-              endpoint: normalizeEndpoint(form.endpoint),
-              model: onDevice
-                ? fileName(form.modelPath).replace(/\.gguf$/i, "") || form.model
-                : form.model.trim(),
-            });
+            const endpoint = normalizeEndpoint(form.endpoint);
+            const model = onDevice
+              ? ((await catalogName(form.modelPath)) ??
+                (fileName(form.modelPath).replace(/\.gguf$/i, "") ||
+                  form.model))
+              : form.model.trim();
+            onSave({ ...form, endpoint, model });
           } catch (error) {
             setResult(
               error instanceof Error ? error.message : "Invalid endpoint.",

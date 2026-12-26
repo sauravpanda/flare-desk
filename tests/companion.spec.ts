@@ -51,6 +51,8 @@ const view = (more = {}): any => ({
   unanswered: null,
   renewing: false,
   canStop: false,
+  canDeny: [],
+  approving: null,
   ...more,
 });
 /** Stands in for the phone's Rust host, which owns the connection. */
@@ -104,7 +106,10 @@ class Phone {
       if (this.refuse[command]) throw this.refuse[command];
       return this.status;
     }
-    if (!/^(companion_|lock_test_|plugin:barcode)/.test(command)) return;
+    if (
+      !/^(companion_|lock_test_|approval_key_test|plugin:barcode)/.test(command)
+    )
+      return;
     this.calls.push({ command, args });
     await this.before[command]?.();
     if (this.refuse[command]) throw this.refuse[command];
@@ -327,6 +332,17 @@ test("lists, watches and stops a task with the keyboard", async ({ page }) => {
   await expect(withheld).toHaveCount(0);
   await phone.change((s) => (s.laptop.task.messages.at(-1).withheld = true));
   await expect(withheld).toBeVisible();
+  await phone.change((s) => {
+    s.laptop.tasks[0].state = "completed";
+    s.laptop.task.state = "completed";
+    s.laptop.task.messages.at(-1).cutOff = true;
+  });
+  await expect(page.getByRole("status")).toHaveText(
+    "On studio · Stopped at the length limit",
+  );
+  await expect(
+    talk.getByText("this reply reached its length limit"),
+  ).toBeVisible();
   await expect(button(page, "Stop on studio")).toHaveCount(0);
   await button(page, "Tasks on studio").click();
   // Back where the user was.
@@ -564,6 +580,257 @@ test("says what has to happen on the laptop, without offering it here", async ({
   await expect(page.getByText(/too long for the phone/)).toBeVisible();
 });
 
+const waitingNote = {
+  id: "a1",
+  kind: "write-note",
+  state: "pending",
+  target: "lead.md",
+  content: `Robin leads.\n${"A line of the note.\n".repeat(80)}The end.`,
+  replacesFile: false,
+  withoutReading: true,
+  unrequested: true,
+  readFiles: ["team.md", "a.md", "b.md", "c.md", "d.md"],
+  laptopOnly: null as string | null,
+  binding: "b1",
+};
+async function openReview(phone: Phone) {
+  const { page } = phone;
+  phone.status.laptop = view({
+    tasks: [summary("t1", "Write it down", "waiting-for-approval")],
+  });
+  phone.conversations = {
+    t1: {
+      folder: "Project (in Work)",
+      messages: [message("m1", "user", "Write")],
+      approvals: [{ ...waitingNote }],
+    },
+  };
+  phone.answers.companion_review = {
+    id: "r1",
+    task: "t1",
+    laptop: "studio",
+    folder: "Project (in Work)",
+    approval: { ...waitingNote },
+    question: "Create “lead.md” in “Project (in Work)” on “studio”",
+    hiddenCharacters: false,
+  };
+  await phone.openLaptop();
+  await page.getByRole("button", { name: /Write it down/ }).click();
+  await button(page, "Read the note").click();
+  await expect(
+    page.getByRole("heading", { name: "Create this note?" }),
+  ).toBeFocused();
+}
+
+test("shows the whole note before asking, and approves what it showed", async ({
+  page,
+}) => {
+  const phone = new Phone(page);
+  await openReview(phone);
+  expect(phone.commands("companion_review")).toEqual([
+    { command: "companion_review", args: { approval: "a1" } },
+  ]);
+  const screen = page.locator(".note-review");
+  for (const text of [
+    "lead.md",
+    "Project (in Work)",
+    "studio",
+    "Robin leads.",
+    "The last message doesn’t clearly ask for a note.",
+    "Written after reading team.md, a.md, b.md, c.md and d.md.",
+    "Written without reading any file in the folder.",
+  ])
+    await expect(screen).toContainText(text);
+  // The buttons come after the end of the note, which has no box of its own.
+  const approve = button(page, "Approve");
+  await expect(approve).not.toBeInViewport();
+  // Warnings come first, so they are on the screen even with very large text.
+  await screen.evaluate((el) => (el.style.zoom = "2.2"));
+  await page.locator(".note-review").evaluate((el) => el.scrollTo(0, 0));
+  for (const warning of await screen.locator(".approval-warning").all())
+    await expect(warning).toBeInViewport({ ratio: 1 });
+  await expect(approve).not.toBeInViewport();
+  await screen.evaluate((el) => (el.style.zoom = ""));
+  const note = screen.locator("pre");
+  expect(
+    await note.evaluate((el) => el.scrollHeight - el.clientHeight),
+  ).toBeLessThanOrEqual(0);
+  // Each way the question can end is told, and none approves anything.
+  for (const [problem, text] of [
+    ["cancelled", /You didn’t confirm it/],
+    ["not-recognized", /recognized you/],
+    ["locked-out", /too many wrong tries/],
+    ["no-passcode", /needs a phone with a passcode/],
+    ["approval-key-gone", /key for approving is gone/],
+    ["busy", /^studio is working on another task. Nothing was decided/],
+  ] as const) {
+    phone.refuse.companion_approve = problem;
+    await approve.click();
+    await expect(page.getByRole("alert")).toHaveText(text);
+  }
+  delete phone.refuse.companion_approve;
+  await approve.click();
+  await expect(
+    page.getByRole("heading", { name: "Write it down" }),
+  ).toBeFocused();
+  const asked = phone.commands("companion_approve");
+  expect(asked).toHaveLength(7);
+  expect(asked[6].args).toEqual({ review: "r1" });
+  expect(phone.commands("companion_end_review")).toHaveLength(1);
+});
+
+test("a note that changed on the laptop can't be approved from the old screen", async ({
+  page,
+}) => {
+  const phone = new Phone(page);
+  await openReview(phone);
+  const screen = page.locator(".note-review");
+  // More of the conversation changes nothing about the note.
+  await phone.change((s) =>
+    s.laptop.task.messages.push(message("m2", "assistant", "Soon")),
+  );
+  await expect(button(page, "Approve")).toBeEnabled();
+  await phone.change((s) => (s.laptop.live = false));
+  await expect(button(page, "Approve")).toBeDisabled();
+  await phone.change((s) => {
+    s.laptop.live = true;
+    s.laptop.task.approvals[0].content = "Someone else leads.";
+  });
+  await expect(page.getByRole("alert")).toHaveText(/This note has changed/);
+  await expect(screen).toContainText("Robin leads.");
+  await expect(screen).not.toContainText("Someone else leads.");
+  await expect(button(page, "Approve")).toHaveCount(0);
+  await expect(button(page, "Don’t create it")).toHaveCount(0);
+  await phone.change((s) => (s.laptop.task.approvals[0].state = "denied"));
+  await expect(page.getByRole("alert")).toHaveText(/already decided/);
+  await button(page, "Back to the task").click();
+  await expect(
+    page.getByRole("heading", { name: "Write it down" }),
+  ).toBeVisible();
+  expect(phone.commands("companion_approve")).toHaveLength(0);
+});
+
+test("a note is refused without Face ID, and hidden characters are named", async ({
+  page,
+}) => {
+  const phone = new Phone(page);
+  await openReview(phone);
+  await expect(page.getByText(/can’t be seen/)).toHaveCount(0);
+  await button(page, "Back to the task").click();
+  phone.answers.companion_review = {
+    ...(phone.answers.companion_review as object),
+    id: "r2",
+    hiddenCharacters: true,
+  };
+  await button(page, "Read the note").click();
+  await expect(page.getByText(/can’t be seen/)).toBeVisible();
+  await button(page, "Don’t create it").click();
+  await expect(
+    page.getByRole("heading", { name: "Write it down" }),
+  ).toBeVisible();
+  expect(phone.commands("companion_deny").map((c) => c.args)).toEqual([
+    { approval: "a1", binding: "b1" },
+  ]);
+  expect(phone.commands("companion_approve")).toHaveLength(0);
+});
+
+test("sets up approving by comparing digits on both devices", async ({
+  page,
+}) => {
+  const phone = new Phone(page);
+  await page.clock.install();
+  phone.status.laptop = view({ approving: { state: "off" } });
+  await phone.openLaptop();
+  const section = page.getByRole("region", { name: "Approving notes" });
+  await expect(section).toContainText("can’t approve notes yet");
+  phone.refuse.companion_set_up_approving = "cancelled";
+  await button(page, "Set up approving").click();
+  await expect(section.getByRole("alert")).toHaveText(/You didn’t confirm/);
+  phone.refuse.companion_set_up_approving = "key-waiting";
+  await button(page, "Set up approving").click();
+  await expect(section.getByRole("alert")).toHaveText(
+    /^studio already has .* Refuse or dismiss it there.* or wait five minutes/,
+  );
+  delete phone.refuse.companion_set_up_approving;
+  await button(page, "Set up approving").click();
+  await phone.change(
+    (s) => (s.laptop.approving = { state: "waiting", digits: "123456" }),
+  );
+  await expect(section).toContainText("Compare numbers…");
+  await expect(section).toContainText("123 456");
+  await expect(button(page, "Set up approving")).toHaveCount(0);
+  await expect(button(page, "Renew this phone’s key")).toBeDisabled();
+  await phone.change((s) => (s.laptop.approving.digits = null));
+  await expect(section).toContainText("still waits…");
+  await expect(section).not.toContainText("123 456");
+  // It asks what became of it, for as long as it waits.
+  const asked = phone.commands("companion_approving").length;
+  await page.clock.runFor(3_100);
+  await expect
+    .poll(() => phone.commands("companion_approving").length)
+    .toBeGreaterThan(asked);
+  await phone.change((s) => (s.laptop.approving = { state: "off" }));
+  await expect(section).toContainText("Nobody answered on studio in time");
+  for (const [state, text, again] of [
+    ["other", "this app didn’t send it", 0],
+    ["refused", "It wasn’t allowed on studio", 1],
+    ["key-gone", "key for approving is gone", 1],
+    ["allowed", "can approve new notes on studio", 0],
+  ] as const) {
+    await phone.change((s) => (s.laptop.approving = { state }));
+    await expect(section).toContainText(text);
+    await expect(button(page, "Set up approving")).toHaveCount(again);
+  }
+});
+
+test("a note this phone may not approve can be refused, or approving set up", async ({
+  page,
+}) => {
+  const phone = new Phone(page);
+  phone.status.laptop = view({
+    tasks: [summary("t1", "Write it down", "waiting-for-approval")],
+    approving: { state: "off" },
+    canDeny: ["a1"],
+  });
+  phone.conversations = {
+    t1: {
+      messages: [message("m1", "user", "Write")],
+      approvals: [{ ...waitingNote, laptopOnly: "not-allowed" }],
+    },
+  };
+  await phone.openLaptop();
+  await page.getByRole("button", { name: /Write it down/ }).click();
+  await expect(button(page, "Read the note")).toHaveCount(0);
+  await expect(button(page, "Set up approving")).toBeVisible();
+  await button(page, "Don’t create it").click();
+  await expect
+    .poll(() => phone.commands("companion_deny").map((c) => c.args))
+    .toEqual([{ approval: "a1", binding: "b1" }]);
+  await phone.change((s) => (s.laptop.canDeny = []));
+  await expect(button(page, "Don’t create it")).toHaveCount(0);
+});
+
+test("a decision without an answer is not offered to be sent again", async ({
+  page,
+}) => {
+  const phone = new Phone(page);
+  phone.status.laptop = view({
+    unanswered: {
+      id: "o1",
+      task: "t1",
+      decision: "approve",
+      text: null,
+      continueTask: null,
+      delivery: "not-sent",
+    },
+  });
+  await phone.openLaptop();
+  await expect(page.getByText(/the note still waits/)).toBeVisible();
+  await expect(button(page, "Send again")).toHaveCount(0);
+  await button(page, "OK").click();
+  await expect.poll(() => phone.commands("companion_dismiss").length).toBe(1);
+});
+
 test("each problem with the laptop says what to do", async ({ page }) => {
   const phone = new Phone(page);
   phone.status.laptop = view({ tasks: [] });
@@ -633,6 +900,11 @@ test("the phone's key is renewed, and a lost answer asks nothing of the user", a
   phone.refuse.companion_renew = "unavailable";
   await renew.click();
   await expect(page.getByRole("alert")).toContainText("Something went wrong");
+  phone.refuse.companion_renew = "approval-waiting";
+  await renew.click();
+  await expect(page.getByRole("alert")).toContainText(
+    "approve notes on studio.",
+  );
   phone.refuse.companion_renew = "unanswered";
   await renew.click();
   await expect(page.getByRole("alert")).toHaveCount(0);
@@ -649,7 +921,7 @@ test("the phone's key is renewed, and a lost answer asks nothing of the user", a
   await expect(waiting).toHaveCount(0);
   await renew.click();
   await expect(page.getByText("This phone has a new key.")).toBeVisible();
-  expect(phone.commands("companion_renew")).toHaveLength(3);
+  expect(phone.commands("companion_renew")).toHaveLength(4);
   await phone.change((s) => (s.laptop.connection = "unreachable"));
   await expect(renew).toBeDisabled();
 });
@@ -723,6 +995,44 @@ test("a finished key test isn't read again until the next one starts", async ({
   await expect(page.getByText(/As it should be/)).toBeVisible();
   await expect(start).toBeEnabled();
   expect(reads).toBe(1);
+});
+
+test("a debug app tests an approval key, and says if the app was left", async ({
+  page,
+}) => {
+  const phone = new Phone(page);
+  phone.answers.lock_test_report = {
+    verdict: "ready",
+    whileLocked: 0,
+    error: null,
+  };
+  await phone.openLaptop();
+  const test = button(page, "Debug: test an approval key");
+  await test.click();
+  await expect(
+    page.getByText(/As it should be: the key signed .* stayed open/),
+  ).toBeVisible();
+  phone.before.approval_key_test = () =>
+    page.evaluate(() => {
+      for (const state of ["hidden", "visible"]) {
+        Object.defineProperty(document, "visibilityState", {
+          value: state,
+          configurable: true,
+        });
+        document.dispatchEvent(new Event("visibilitychange"));
+      }
+    });
+  await test.click();
+  await expect(
+    page.getByText(/key signed once.* counted as left/),
+  ).toBeVisible();
+  phone.before = {};
+  phone.refuse.approval_key_test = "The question was closed.";
+  await test.click();
+  await expect(
+    page.getByText(/^Not signed: The question was closed\. .*stayed open/),
+  ).toBeVisible();
+  await expect(test).toBeEnabled();
 });
 
 test("work on the phone stays apart, and the background lets go", async ({

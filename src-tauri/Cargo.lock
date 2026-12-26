@@ -957,6 +957,7 @@ name = "flare-desk"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "block2",
  "core-foundation",
  "flarellm-core",
  "flarellm-native",

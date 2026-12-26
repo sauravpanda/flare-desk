@@ -73,6 +73,12 @@ describe("browser context boundary", () => {
       expect(executeScript).not.toHaveBeenCalled();
     }
   });
+  it("says what to do, and that Chrome's own pages never work", async () => {
+    mockChrome({ id: 1 });
+    await expect(captureContext("page")).rejects.toThrow(
+      /Click the Flare toolbar icon.*Chrome’s own pages can’t be attached/,
+    );
+  });
   it("captures only the active main frame and propagates useful extraction errors", async () => {
     const { executeScript } = mockChrome({ id: 1, url: context.url });
     expect(await captureContext("selection")).toEqual(context);

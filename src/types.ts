@@ -37,6 +37,8 @@ export type Message = {
   phone?: string;
   /** Assistant only: a file the app opened for this answer but read only the first part of. */
   partlyRead?: string;
+  /** Assistant only: the reply reached its length limit, so it may stop in the middle. */
+  cutOff?: boolean;
 };
 export type Conversation = {
   id: string;

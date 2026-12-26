@@ -13,6 +13,8 @@ const redirected =
   "The server at this address points somewhere else, and Flare Desk doesn’t follow it. Enter the address of a Flare server on this computer in Settings.";
 const noModel =
   "The Flare server has no model loaded. Start it again with --model and the path to a model file.";
+const endedEarly =
+  "The response ended unexpectedly. You can retry your message.";
 
 export function normalizeEndpoint(input: string): string {
   let url: URL | undefined;
@@ -119,6 +121,7 @@ export async function consumeStream(
   onTool: (request: unknown) => void = () => {
     throw new Error("Tool requests are not supported.");
   },
+  onCutOff: () => void = () => {},
 ): Promise<void> {
   const reader = body.getReader();
   const decoder = new TextDecoder();
@@ -142,11 +145,16 @@ export async function consumeStream(
     if (choice?.delta?.tool_calls) onTool(choice.delta.tool_calls);
     if (typeof choice?.delta?.content === "string")
       onText(choice.delta.content);
+    if (choice?.finish_reason === "length") onCutOff();
     if (choice?.finish_reason) finished = true;
   };
   try {
     while (!finished) {
-      const { done, value } = await reader.read();
+      // The connection broke, which the browser only calls "network error". A
+      // stop is an AbortError and stays one.
+      const { done, value } = await reader.read().catch((error) => {
+        throw error instanceof TypeError ? new Error(endedEarly) : error;
+      });
       buffer += done
         ? decoder.decode()
         : decoder.decode(value, { stream: true });
@@ -161,10 +169,7 @@ export async function consumeStream(
       }
       if (done) {
         if (buffer.trim() && !finished) process(buffer);
-        if (!finished)
-          throw new Error(
-            "The response ended unexpectedly. You can retry your message.",
-          );
+        if (!finished) throw new Error(endedEarly);
         break;
       }
     }
@@ -180,6 +185,7 @@ export async function chat(
   signal: AbortSignal,
   onText: (text: string) => void,
   onTool?: (request: unknown) => void,
+  onCutOff?: () => void,
 ) {
   const response = await request(
     `${normalizeEndpoint(settings.endpoint)}/v1/chat/completions`,
@@ -211,5 +217,5 @@ export async function chat(
   const type = response.headers.get("content-type");
   if (type && !type.startsWith("text/event-stream")) throw new Error(notFlare);
   if (!response.body) throw new Error("The server returned an empty response.");
-  await consumeStream(response.body, onText, onTool);
+  await consumeStream(response.body, onText, onTool, onCutOff);
 }

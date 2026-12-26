@@ -135,6 +135,8 @@ export type RemoteMessage = {
   unreadFile?: string;
   /** The model didn't get earlier files and pages, because a phone asked. */
   withheld?: boolean;
+  /** The reply stopped at its length limit. */
+  cutOff?: boolean;
   page?: { title: string; url: string };
 };
 export type RemoteApproval = {
@@ -143,6 +145,8 @@ export type RemoteApproval = {
   state: string;
   target: string;
   content: string;
+  /** Goes back with a decision, so that it is about this very note. */
+  binding: string;
   replacesFile: boolean;
   withoutReading: boolean;
   /** The user's message didn't ask for a note. */
@@ -157,6 +161,20 @@ export type RemoteApproval = {
     | "not-offered"
     | "unknown"
     | null;
+};
+/**
+ * One note as the host keeps it for the user to read. The host signs this copy
+ * and nothing newer, so this is what has to be on the screen.
+ */
+export type NoteReview = {
+  id: string;
+  task: string;
+  laptop: string;
+  folder: string;
+  approval: RemoteApproval;
+  /** What the system asks above Face ID. */
+  question: string;
+  hiddenCharacters: boolean;
 };
 export type RemoteTask = RemoteSummary & {
   messages: RemoteMessage[];
@@ -175,14 +193,20 @@ export type Connection =
   | "forgotten";
 export type UnansweredRequest = {
   id: string;
-  /** The task it would stop. */
+  /** The task it is about. */
   task: string | null;
+  /** What it decides about a note there, instead of stopping the task. */
+  decision: "approve" | "deny" | null;
   /** The message it carries, and the conversation that it continues. */
   text: string | null;
   conversation: string | null;
   /** Deleted: it arrived, and its conversation was deleted there since. */
   delivery: "sending" | "checking" | "not-sent" | "deleted";
 };
+export type ApprovingState =
+  /** No digits: the laptop hasn't confirmed lately that it still waits. */
+  | { state: "waiting"; digits: string | null }
+  | { state: "off" | "other" | "refused" | "allowed" | "key-gone" };
 /** What became of a request that was sent. */
 export type Sent = {
   /** The task to show; null when it is too long for the phone. */
@@ -207,7 +231,11 @@ export type LaptopView = {
   unanswered: UnansweredRequest | null;
   /** The laptop hasn't confirmed this phone's new key yet. */
   renewing: boolean;
+  /** Whether this phone may approve notes. Null until the laptop was asked. */
+  approving: ApprovingState | null;
   canStop: boolean;
+  /** The notes of the watched task that can be refused from here. */
+  canDeny: string[];
 };
 export type PairingStage =
   | { stage: "connecting" | "refused" | "expired" }
@@ -314,6 +342,17 @@ class Laptop {
   dismissNotice = () => invoke<void>("companion_dismiss_notice");
   refresh = () => invoke<void>("companion_refresh");
   older = () => invoke<void>("companion_older");
+  review = (approval: string) =>
+    invoke<NoteReview>("companion_review", { approval });
+  endReview = () => invoke<void>("companion_end_review");
+  /** Asks the user with Face ID or the passcode. */
+  approve = (review: string) => invoke<void>("companion_approve", { review });
+  /** `binding` is that of the note on the screen. */
+  deny = (approval: string, binding: string) =>
+    invoke<void>("companion_deny", { approval, binding });
+  /** Asks the laptop whether this phone may approve. */
+  approving = () => invoke<void>("companion_approving");
+  setUpApproving = () => invoke<void>("companion_set_up_approving");
   stop = (task: string) => invoke<void>("companion_stop", { task });
   /** `after`: the conversation, and the last message the user saw there. */
   send = (text: string, after: [string, string] | null) =>
@@ -351,6 +390,8 @@ export type LockReport = {
 export const lockTest = {
   report: () => invoke<LockReport | null>("lock_test_report").catch(() => null),
   start: () => invoke<void>("lock_test_start"),
+  /** Makes an approval key, asks the user, signs once, and deletes the key. */
+  approvalKey: () => invoke<void>("approval_key_test"),
 };
 
 /** The camera, for the pairing code. Only the iOS app has it. */

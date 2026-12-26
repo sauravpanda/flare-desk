@@ -24,6 +24,10 @@ const launch = () =>
     args: [
       `--disable-extensions-except=${extensionPath}`,
       `--load-extension=${extensionPath}`,
+      // Lets a test press the toolbar button, and gives it a page that isn't on
+      // localhost, where the extension always has access.
+      "--enable-unsafe-extension-debugging",
+      "--host-resolver-rules=MAP *.example.test 127.0.0.1",
     ],
   });
 const models = { data: [{ id: "flare-local" }] };
@@ -64,7 +68,7 @@ test("installs, configures toolbar behavior, previews and removes real page text
   ).toBe(3);
   expect(
     await worker.evaluate(() => chrome.sidePanel.getPanelBehavior()),
-  ).toEqual({ openPanelOnActionClick: true });
+  ).toEqual({ openPanelOnActionClick: false });
   await panel.screenshot({ path: "test-results/extension-welcome.png" });
   // The panel's own, shorter page header.
   const header = await panel.locator("main > header").boundingBox();
@@ -79,6 +83,51 @@ test("installs, configures toolbar behavior, previews and removes real page text
   await expect(panel.locator(".context-preview")).not.toContainText("secret");
   await panel.getByRole("button", { name: "Remove context" }).click();
   await expect(panel.locator(".context-preview")).toHaveCount(0);
+});
+
+test("a toolbar click opens the side panel and lets it read that tab only", async () => {
+  await browser.route("http://*.example.test/**", (route) =>
+    route.fulfill({ contentType: "text/html", body: "<p>A website</p>" }),
+  );
+  const session = await browser.browser()!.newBrowserCDPSession();
+  // What the panel does for "Attach page", on the active tab.
+  const read = () =>
+    worker.evaluate(async () => {
+      const [tab] = await chrome.tabs.query({ active: true });
+      const text = await chrome.scripting
+        .executeScript({
+          target: { tabId: tab.id! },
+          func: () => document.body.innerText,
+        })
+        .then(([injection]) => injection.result)
+        .catch(() => null);
+      return { url: tab.url ?? null, text };
+    });
+  const panels = () =>
+    worker.evaluate(
+      async () =>
+        (await chrome.runtime.getContexts({})).filter(
+          (context) => (context.contextType as string) === "SIDE_PANEL",
+        ).length,
+    );
+  await panel.close();
+  for (const url of ["http://one.example.test/", "http://two.example.test/"]) {
+    const page = await browser.newPage();
+    await page.goto(url);
+    await page.bringToFront();
+    expect(await read()).toEqual({ url: null, text: null });
+    const { targetInfos } = await session.send("Target.getTargets", {
+      filter: [{ type: "tab" }],
+    });
+    const tab = targetInfos.find((target) => target.url === url)!;
+    await session.send(
+      "Extensions.triggerAction" as any,
+      { id: worker.url().split("/")[2], targetId: tab.targetId } as any,
+    );
+    await expect.poll(read).toEqual({ url, text: "A website" });
+    // The second click finds it open, and must not close it.
+    await expect.poll(panels).toBe(1);
+  }
 });
 
 test("selected context is sent only on submit; history survives browser restart", async () => {
@@ -131,6 +180,17 @@ test("selected context is sent only on submit; history survives browser restart"
     .getByRole("button", { name: "Toggle conversation history" })
     .click();
   await panel.getByRole("button", { name: "Delete Summarize this" }).click();
+  await expect(
+    panel.getByText("Your conversations will live here."),
+  ).toBeVisible();
+  // Gone for good, not only from this window.
+  await browser.close();
+  browser = await launch();
+  panel = await browser.newPage();
+  await panel.goto(extensionURL);
+  await panel
+    .getByRole("button", { name: "Toggle conversation history" })
+    .click();
   await expect(
     panel.getByText("Your conversations will live here."),
   ).toBeVisible();

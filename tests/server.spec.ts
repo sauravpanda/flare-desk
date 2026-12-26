@@ -114,6 +114,27 @@ test("the status line and Test connection agree", async ({ page }) => {
   await expect(line).toContainText("Local server connected");
 });
 
+test("a server that goes away is noticed by the message that fails", async ({
+  page,
+}) => {
+  const address = await serve((path) => ({
+    headers: json,
+    body: path.endsWith("/models")
+      ? '{"data":[{"id":"flare-local"}]}'
+      : '{"status":"ok","model":"flare-local"}',
+  }));
+  await (await connect(page, address)).toContainText("Connected");
+  await page.getByRole("button", { name: "Save settings" }).click();
+  await expect(page.getByText("Local server connected")).toBeVisible();
+  const server = running.pop()!;
+  server.closeAllConnections();
+  await new Promise((done) => server.close(done));
+  await page.getByRole("textbox", { name: "Message Flare" }).fill("Hello");
+  await page.getByRole("button", { name: "Send message" }).click();
+  await expect(page.getByRole("alert")).toContainText("Could not reach Flare.");
+  await expect(page.getByText("Local server offline")).toBeVisible();
+});
+
 test("a server on another computer is refused, and so is a redirect", async ({
   page,
 }) => {

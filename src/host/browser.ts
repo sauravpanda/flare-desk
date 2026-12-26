@@ -302,6 +302,10 @@ export class BrowserHost implements DeskHost {
                 const m = conversation.messages.find(
                   (m) => m.id === task.assistantId,
                 )!;
+                if (event.type === "cut-off") {
+                  m.cutOff = true;
+                  return;
+                }
                 if (bytes(m.content + event.text) > task.budget.outputBytes)
                   throw new Error("Output budget exceeded.");
                 m.content += event.text;

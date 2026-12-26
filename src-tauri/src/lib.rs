@@ -25,6 +25,10 @@ mod keys;
 #[cfg(any(test, all(mobile, debug_assertions)))]
 #[cfg_attr(test, allow(dead_code))]
 mod laptop;
+// Tries an approval key without a laptop. No release build has it.
+#[cfg(any(test, all(target_os = "ios", debug_assertions)))]
+#[cfg_attr(test, allow(dead_code))]
+mod approval_key_test;
 // Tries a phone's key while the phone is locked. No release build has it.
 #[cfg(any(test, all(target_os = "ios", debug_assertions)))]
 #[cfg_attr(test, allow(dead_code))]
@@ -44,6 +48,10 @@ mod remote;
 mod phone_folders;
 #[cfg(all(desktop, debug_assertions))]
 mod phones;
+// The note on the phone's screen that its user is asked to approve.
+#[cfg(any(test, all(mobile, debug_assertions)))]
+#[allow(dead_code)]
+mod review;
 mod runtime;
 mod store;
 mod tools;
@@ -582,10 +590,24 @@ pub fn run() {
             laptop::commands::companion_background,
             #[cfg(all(mobile, debug_assertions))]
             laptop::commands::companion_foreground,
+            #[cfg(all(mobile, debug_assertions))]
+            laptop::commands::companion_review,
+            #[cfg(all(mobile, debug_assertions))]
+            laptop::commands::companion_end_review,
+            #[cfg(all(mobile, debug_assertions))]
+            laptop::commands::companion_approving,
+            #[cfg(all(mobile, debug_assertions))]
+            laptop::commands::companion_set_up_approving,
+            #[cfg(all(mobile, debug_assertions))]
+            laptop::commands::companion_approve,
+            #[cfg(all(mobile, debug_assertions))]
+            laptop::commands::companion_deny,
             #[cfg(all(target_os = "ios", debug_assertions))]
             lock_test::commands::lock_test_start,
             #[cfg(all(target_os = "ios", debug_assertions))]
             lock_test::commands::lock_test_report,
+            #[cfg(all(target_os = "ios", debug_assertions))]
+            approval_key_test::commands::approval_key_test,
         ])
         .run(tauri::generate_context!())
         .expect("failed to run Flare Desk");

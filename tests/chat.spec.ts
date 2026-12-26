@@ -447,3 +447,15 @@ test("desktop width keeps the persistent sidebar", async ({ page }) => {
   ).toBeVisible();
   await expect(page.getByRole("dialog")).toHaveCount(0);
 });
+
+for (const width of [720, 1000, 1200])
+  test(`Send is at the right edge at ${width} wide`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 700 });
+    await page.goto("/");
+    const right = (selector: string) =>
+      page.locator(selector).evaluate((el) => el.getBoundingClientRect().right);
+    await expect(page.locator(".send")).toBeVisible();
+    expect(
+      Math.abs((await right(".composer-toolbar")) - (await right(".send"))),
+    ).toBeLessThan(1);
+  });
