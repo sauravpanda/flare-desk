@@ -597,11 +597,23 @@ function LockTest() {
   const { busy, error, run } = useAction();
   const read = async () => setReport((await lockTest.report()) ?? null);
   const running = report?.verdict === "running";
+  useEffect(() => void read(), []);
+  // One read at a time, and none once the result is there: a late answer could
+  // be about the next test.
   useEffect(() => {
-    void read();
     if (!running) return;
-    const timer = setInterval(() => void read(), 1000);
-    return () => clearInterval(timer);
+    let timer = setTimeout(again, 1000);
+    let current = true;
+    async function again() {
+      const now = await lockTest.report();
+      if (!current) return;
+      if (now) setReport(now);
+      timer = setTimeout(again, 1000);
+    }
+    return () => {
+      current = false;
+      clearTimeout(timer);
+    };
   }, [running]);
   if (!report) return null;
   const times = `${report.whileLocked} ${report.whileLocked === 1 ? "try" : "tries"} while locked`;
