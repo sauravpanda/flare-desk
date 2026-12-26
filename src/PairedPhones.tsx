@@ -11,6 +11,7 @@ import {
   type PairedPhone,
   type PairingCode,
   type PairingProgress,
+  type PhoneFolder,
   type PhoneSetup,
   type PhoneStatus,
 } from "./host/companion";
@@ -203,13 +204,84 @@ function Pairing({
   );
 }
 
+/** Which folders one phone may ask about. The laptop's own dialog allows one. */
+function Folders({
+  phone,
+  folders,
+  busy,
+  run,
+  onClose,
+}: Controls & {
+  phone: PairedPhone;
+  folders: PhoneFolder[];
+  onClose: () => void;
+}) {
+  const allowed = new Set(phone.folders.map((folder) => folder.id));
+  return (
+    <div className="phones-folders">
+      <p>
+        {phone.name} can ask about the folders you allow here. It can’t change
+        them.
+        {folders.length === 0 &&
+          " Share a folder in a conversation first. Your home folder and hidden folders can’t be used from a phone."}
+      </p>
+      {folders.length > 0 && (
+        <ul aria-label={`Folders for ${phone.name}`}>
+          {folders.map(({ id, label, path }) => (
+            <li key={id}>
+              <span title={path}>{label}</span>
+              {allowed.has(id) ? (
+                <button
+                  type="button"
+                  aria-label={`Stop ${phone.name} from asking about ${label}`}
+                  disabled={busy !== null}
+                  onClick={() =>
+                    void run("folder", () =>
+                      pairedPhones!.stopFolder(phone.id, id),
+                    )
+                  }
+                >
+                  Stop
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  aria-label={`Allow ${label} for ${phone.name}`}
+                  disabled={busy !== null}
+                  onClick={() =>
+                    void run("folder", () =>
+                      pairedPhones!.askFolder(phone.id, id),
+                    )
+                  }
+                >
+                  Allow…
+                </button>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      <button type="button" onClick={onClose}>
+        Done
+      </button>
+    </div>
+  );
+}
+
 function Phone({
   phone,
+  folders,
   last,
   busy,
   run,
-}: Controls & { phone: PairedPhone; last: boolean }) {
-  const [mode, setMode] = useState<"rename" | "remove" | null>(null);
+}: Controls & {
+  phone: PairedPhone;
+  folders: PhoneFolder[];
+  last: boolean;
+}) {
+  const [mode, setMode] = useState<"rename" | "remove" | "folders" | null>(
+    null,
+  );
   const [name, setName] = useState(phone.name);
   const rename = () => {
     if (busy !== null || !name.trim()) return;
@@ -230,6 +302,11 @@ function Phone({
           {phone.mayApprove && " · May approve notes"}
           {phone.asksToApprove && " · Asks to approve notes"}
         </small>
+        {phone.folders.length > 0 && (
+          <small>
+            May ask about: {phone.folders.map((f) => f.label).join(", ")}
+          </small>
+        )}
         {phone.requestEnded && (
           <small>
             Its request to approve notes has ended, for example because the
@@ -289,6 +366,13 @@ function Phone({
           )}
           <button
             type="button"
+            aria-label={`Folders for ${phone.name}`}
+            onClick={() => setMode("folders")}
+          >
+            Folders
+          </button>
+          <button
+            type="button"
             aria-label={`Rename ${phone.name}`}
             onClick={() => {
               setName(phone.name);
@@ -305,6 +389,15 @@ function Phone({
             Remove
           </button>
         </div>
+      )}
+      {mode === "folders" && (
+        <Folders
+          phone={phone}
+          folders={folders}
+          busy={busy}
+          run={run}
+          onClose={() => setMode(null)}
+        />
       )}
       {mode === "rename" && (
         <div className="phones-row">
@@ -524,6 +617,7 @@ export default function PairedPhones() {
             <Phone
               key={phone.id}
               phone={phone}
+              folders={status.folders}
               last={phones.length === 1 && status.pairing?.state !== "waiting"}
               busy={busy}
               run={run}

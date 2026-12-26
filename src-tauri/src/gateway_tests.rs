@@ -20,8 +20,15 @@ const LOGIN_NAME: &str = "alex@example.com";
 
 // ------------------------------------------------------------------ Fixture
 
-/// Says what the test tells it to, and ends when the test lets go.
-struct Dictated(Arc<AsyncMutex<mpsc::UnboundedReceiver<&'static str>>>);
+/// Says what the test tells it to, and ends when the test lets go. "call x y"
+/// is a call of the tool x for the path y, and `END` ends one step.
+struct Dictated {
+    words: Arc<AsyncMutex<mpsc::UnboundedReceiver<&'static str>>>,
+    /// What it was asked, and with which tools.
+    seen: Arc<Mutex<Vec<(Vec<Message>, Vec<String>)>>>,
+    tools: Arc<AtomicBool>,
+}
+const END: &str = "\u{4}";
 impl Runtime for Dictated {
     fn capabilities(&self) -> Capabilities {
         let fake = FakeRuntime {
@@ -30,19 +37,38 @@ impl Runtime for Dictated {
             confirmed_cancel: true,
             error: None,
         };
-        fake.capabilities()
+        let tools = self.tools.load(Ordering::SeqCst);
+        Capabilities {
+            tools,
+            tools_note: (!tools).then(|| "PRIVATE model has no tools".into()),
+            ..fake.capabilities()
+        }
     }
     fn generate(
         &self,
         _: Settings,
-        _: Vec<Message>,
-        _: Option<ToolContext>,
+        messages: Vec<Message>,
+        tools: Option<ToolContext>,
         tx: mpsc::Sender<GenerationEvent>,
     ) -> RuntimeFuture {
-        let words = self.0.clone();
+        let words = self.words.clone();
+        let tools = tools.map(|t| t.tools).unwrap_or_default();
+        let tools = tools.into_iter().map(|t| t.name).collect();
+        self.seen.lock().unwrap().push((messages, tools));
         Box::pin(async move {
             while let Some(text) = words.lock().await.recv().await {
-                let event = GenerationEvent::Text(text.into());
+                if text == END {
+                    break;
+                }
+                let call: Vec<_> = text.splitn(3, ' ').collect();
+                let event = match call[..] {
+                    ["call", name, path] => GenerationEvent::ToolRequest(ToolCall {
+                        id: id(),
+                        name: name.into(),
+                        arguments: serde_json::json!({"path": path, "query": "Alex", "content": "x"}),
+                    }),
+                    _ => GenerationEvent::Text(text.into()),
+                };
                 tx.send(event).await.map_err(|_| "Host gone")?;
             }
             Ok(())
@@ -68,6 +94,9 @@ struct Laptop {
     steady: Arc<AtomicU64>,
     /// What the model says next. Dropping it ends the reply.
     say: Option<mpsc::UnboundedSender<&'static str>>,
+    #[allow(clippy::type_complexity)]
+    seen: Arc<Mutex<Vec<(Vec<Message>, Vec<String>)>>>,
+    tools: Arc<AtomicBool>,
     _claim: std::net::UdpSocket,
     // Last, so that the database is closed before its files go.
     _files: Files,
@@ -76,7 +105,12 @@ impl Laptop {
     fn off(limits: Limits) -> Self {
         let files = Files(std::env::temp_dir().join(format!("desk-gateway-{}.sqlite", id())));
         let (say, words) = mpsc::unbounded_channel();
-        let runtime = Arc::new(Dictated(Arc::new(AsyncMutex::new(words))));
+        let (seen, tools) = (Arc::default(), Arc::new(AtomicBool::new(true)));
+        let runtime = Arc::new(Dictated {
+            words: Arc::new(AsyncMutex::new(words)),
+            seen: Arc::clone(&seen),
+            tools: tools.clone(),
+        });
         let host = Host::new(Store::open(&files.0).unwrap(), runtime).unwrap();
         let (wall, steady) = (Arc::new(AtomicI64::new(0)), Arc::new(AtomicU64::new(0)));
         let (wall_ahead, steady_ahead) = (wall.clone(), steady.clone());
@@ -98,6 +132,8 @@ impl Laptop {
             wall,
             steady,
             say: Some(say),
+            seen,
+            tools,
             _claim: claim,
             _files: files,
         }
@@ -147,6 +183,7 @@ impl Laptop {
             public_key: phone.public_key(),
             approval_key: None,
             capabilities: Capability::DEFAULT.to_vec(),
+            folders: Vec::new(),
             login: LOGIN_NAME.into(),
             paired_at: 1,
             last_seen: None,
@@ -3002,3 +3039,5 @@ async fn a_reset_works_without_the_old_key_and_the_next_start_tidies_up() {
 
 #[path = "approving_tests.rs"]
 mod approving;
+#[path = "folders_tests.rs"]
+mod folders;

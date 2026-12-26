@@ -34,6 +34,7 @@ fn device(n: u8) -> Device {
         public_key: key(n),
         approval_key: None,
         capabilities: Capability::DEFAULT.to_vec(),
+        folders: Vec::new(),
         login: "alex@example.com".into(),
         paired_at: 100,
         last_seen: None,
@@ -280,7 +281,7 @@ fn a_phone_is_added_changed_and_removed() {
     assert_eq!(changed.paired_at, 100);
     assert_eq!(changed.last_seen, Some(300));
     assert_eq!(changed.revoked_at, None);
-    assert!(changed.may(Capability::Approve) && !changed.may(Capability::Folders));
+    assert!(changed.may(Capability::Approve) && changed.folders.is_empty());
     assert!(changed.approval_key.is_some());
 
     drop(store);
@@ -613,7 +614,7 @@ fn the_records_have_no_place_for_a_secret() {
     };
     assert_eq!(
         fields(serde_json::to_value(device(1)).unwrap()),
-        "approvalKey capabilities id lastSeen login name pairedAt publicKey revokedAt"
+        "approvalKey capabilities folders id lastSeen login name pairedAt publicKey revokedAt"
     );
     assert_eq!(
         fields(serde_json::to_value(laptop()).unwrap()),

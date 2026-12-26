@@ -534,17 +534,32 @@ pub(crate) fn approval_view(
 /// that were ever shared, in that order, so a name doesn't change when another
 /// folder stops being shared.
 pub(crate) fn folder_label(grants: &[Grant], of: &Grant) -> String {
-    // Shared folders are stored with their real path.
+    label_beside(grants, of, home())
+}
+/// Its real path, as shared folders are stored with theirs.
+pub(crate) fn home() -> Option<&'static Path> {
     static HOME: OnceLock<Option<PathBuf>> = OnceLock::new();
     let home = HOME.get_or_init(|| {
         let home = std::env::home_dir()?;
         Some(home.canonicalize().unwrap_or(home))
     });
-    label_beside(grants, of, home.as_deref())
+    home.as_deref()
+}
+/// Whether two paths lead to the same folder. `canonicalize` doesn't tell: on
+/// macOS, everything in `/Users` is also in `/System/Volumes/Data/Users`.
+pub(crate) fn same_folder(a: &Path, b: &Path) -> bool {
+    #[cfg(unix)]
+    let identity = |path: &Path| {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
+    };
+    #[cfg(not(unix))]
+    let identity = |_: &Path| None::<(u64, u64)>;
+    a == b || identity(a).is_some_and(|a| Some(a) == identity(b))
 }
 /// The home folder's own name is the account's, which a phone doesn't get: not
 /// for a folder in it, and not if the home folder itself is shared.
-fn label_beside(grants: &[Grant], of: &Grant, home: Option<&Path>) -> String {
+pub(crate) fn label_beside(grants: &[Grant], of: &Grant, home: Option<&Path>) -> String {
     let clean = |text: &str| {
         let visible = |c: char| {
             if shows_as_it_is(c.encode_utf8(&mut [0; 4])) {
@@ -567,9 +582,14 @@ fn label_beside(grants: &[Grant], of: &Grant, home: Option<&Path>) -> String {
             folders.push(grant);
         }
     }
-    let name = |grant: &&Grant| match home {
-        Some(home) if home == Path::new(&grant.root) => "Home folder".into(),
-        _ => clean(&grant.label),
+    // Only a folder with the account's name can give it away. The others aren't
+    // looked at on the disk: this runs for every update that a phone gets.
+    let is_home = |path: &Path| {
+        home.is_some_and(|home| path.file_name() == home.file_name() && same_folder(path, home))
+    };
+    let name = |grant: &&Grant| match is_home(Path::new(&grant.root)) {
+        true => "Home folder".into(),
+        false => clean(&grant.label),
     };
     let names: Vec<String> = folders.iter().map(name).collect();
     let mut taken: Vec<String> = Vec::new();
@@ -577,7 +597,7 @@ fn label_beside(grants: &[Grant], of: &Grant, home: Option<&Path>) -> String {
         let shared = names.iter().filter(|other| alike(other, name)).count() > 1;
         let parent = Path::new(&folder.root).parent();
         let parent = match parent {
-            Some(parent) if Some(parent) == home => Some("the home folder".into()),
+            Some(parent) if is_home(parent) => Some("the home folder".into()),
             _ => parent
                 .and_then(Path::file_name)
                 .map(|parent| clean(&parent.to_string_lossy())),
@@ -647,6 +667,17 @@ fn model_name(model: &str) -> String {
 
 // ---------------------------------------------------------------- Requests
 
+/// The folders that the user allowed for this phone, by the ID that
+/// `RemoteSubmit::folder_id` takes and a name that isn't a path.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RemoteFolders {
+    pub folders: Vec<RemoteFolder>,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RemoteFolder {
+    pub id: String,
+    pub label: String,
+}
 /// A new message from the phone. It carries no history and no settings.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -657,6 +688,7 @@ pub struct RemoteSubmit {
     /// The last message the phone saw, so it can't answer one it didn't.
     pub after: Option<String>,
     pub text: String,
+    /// One of `RemoteFolders`, for this message only.
     pub folder_id: Option<String>,
 }
 impl RemoteSubmit {
@@ -816,6 +848,9 @@ pub enum ErrorCode {
     SignatureExpired,
     /// Another approval key from this phone waits for the laptop's user.
     KeyWaiting,
+    /// The laptop's model can't use tools, so no folder either. It doesn't say
+    /// which model that is.
+    FoldersUnavailable,
     /// Another phone used this pairing code first.
     PairingUsed,
     VersionUnsupported,
