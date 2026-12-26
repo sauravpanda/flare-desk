@@ -702,6 +702,47 @@ function Forget({ name }: { name: string }) {
 }
 
 /** For a person with a real iPhone. docs/real-device-test.md has the steps. */
+/**
+ * For a person with an iPhone, without a laptop. The page notices that it is
+ * hidden in the same way as when it drops the connection to a laptop, so this
+ * shows whether an approval would be lost while iOS asks for the passcode.
+ */
+function ApprovalKeyTest() {
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  async function test() {
+    let left = false;
+    const look = () => {
+      left ||= document.visibilityState === "hidden";
+    };
+    setBusy(true);
+    setText("");
+    document.addEventListener("visibilitychange", look);
+    const result = await lockTest.approvalKey().then(
+      () => "As it should be: the key signed once, and it is deleted.",
+      (error: unknown) => `Not signed: ${String(error)}`,
+    );
+    document.removeEventListener("visibilitychange", look);
+    setText(
+      `${result} ${left ? "Meanwhile the app counted as left, which would end an approval." : "The app stayed open the whole time."}`,
+    );
+    setBusy(false);
+  }
+  return (
+    <>
+      <button
+        type="button"
+        className="secondary"
+        disabled={busy}
+        onClick={() => void test()}
+      >
+        Debug: test an approval key
+      </button>
+      <p role="status">{text}</p>
+    </>
+  );
+}
+
 function LockTest() {
   const [report, setReport] = useState<LockReport | null>(null);
   const { busy, error, run } = useAction();
@@ -754,6 +795,7 @@ function LockTest() {
       </button>
       <p role="status">{text}</p>
       <Alert text={error} />
+      <ApprovalKeyTest />
     </section>
   );
 }

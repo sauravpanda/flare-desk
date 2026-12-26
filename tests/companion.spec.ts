@@ -106,7 +106,10 @@ class Phone {
       if (this.refuse[command]) throw this.refuse[command];
       return this.status;
     }
-    if (!/^(companion_|lock_test_|plugin:barcode)/.test(command)) return;
+    if (
+      !/^(companion_|lock_test_|approval_key_test|plugin:barcode)/.test(command)
+    )
+      return;
     this.calls.push({ command, args });
     await this.before[command]?.();
     if (this.refuse[command]) throw this.refuse[command];
@@ -981,6 +984,44 @@ test("a finished key test isn't read again until the next one starts", async ({
   await expect(page.getByText(/As it should be/)).toBeVisible();
   await expect(start).toBeEnabled();
   expect(reads).toBe(1);
+});
+
+test("a debug app tests an approval key, and says if the app was left", async ({
+  page,
+}) => {
+  const phone = new Phone(page);
+  phone.answers.lock_test_report = {
+    verdict: "ready",
+    whileLocked: 0,
+    error: null,
+  };
+  await phone.openLaptop();
+  const test = button(page, "Debug: test an approval key");
+  await test.click();
+  await expect(
+    page.getByText(/As it should be: the key signed .* stayed open/),
+  ).toBeVisible();
+  phone.before.approval_key_test = () =>
+    page.evaluate(() => {
+      for (const state of ["hidden", "visible"]) {
+        Object.defineProperty(document, "visibilityState", {
+          value: state,
+          configurable: true,
+        });
+        document.dispatchEvent(new Event("visibilitychange"));
+      }
+    });
+  await test.click();
+  await expect(
+    page.getByText(/key signed once.* counted as left/),
+  ).toBeVisible();
+  phone.before = {};
+  phone.refuse.approval_key_test = "The question was closed.";
+  await test.click();
+  await expect(
+    page.getByText(/^Not signed: The question was closed\. .*stayed open/),
+  ).toBeVisible();
+  await expect(test).toBeEnabled();
 });
 
 test("work on the phone stays apart, and the background lets go", async ({
