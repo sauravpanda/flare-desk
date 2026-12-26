@@ -3463,6 +3463,7 @@ fn the_host_opens_a_file_for_these_probe_cases_only() {
             || id.starts_with("needs-more")
             || id.starts_with("second-file")
             || id.starts_with("one-is-enough")
+            || id == "follow-other-file"
             || (id.starts_with("named-") && id != "named-missing");
         assert_eq!(opens, expected, "{id}: {named:?}");
         let gone = named
