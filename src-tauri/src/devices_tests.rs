@@ -34,6 +34,7 @@ fn device(n: u8) -> Device {
         public_key: key(n),
         approval_key: None,
         capabilities: Capability::DEFAULT.to_vec(),
+        folders: Vec::new(),
         login: "alex@example.com".into(),
         paired_at: 100,
         last_seen: None,
@@ -278,7 +279,7 @@ fn a_phone_is_added_changed_and_removed() {
     assert_eq!(changed.paired_at, 100);
     assert_eq!(changed.last_seen, Some(300));
     assert_eq!(changed.revoked_at, None);
-    assert!(changed.may(Capability::Approve) && !changed.may(Capability::Folders));
+    assert!(changed.may(Capability::Approve) && changed.folders.is_empty());
     assert!(changed.approval_key.is_some());
 
     drop(store);

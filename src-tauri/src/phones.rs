@@ -3,6 +3,7 @@
 //! the question is a system dialog that the host opens and the page can't
 //! answer.
 use crate::gateway::{Answer, ApprovingQuestion, PairingQuestion, PhoneAccess, PhoneStatus, Setup};
+use crate::phone_folders::FolderQuestion;
 use qrcode::{Color, EcLevel, QrCode};
 use serde::Serialize;
 use std::{
@@ -77,6 +78,29 @@ pub async fn phones_stop_approving(app: AppHandle, id: String) -> Result<(), Str
 #[tauri::command]
 pub async fn phones_dismiss_request(app: AppHandle, id: String) -> Result<(), String> {
     access(&app)?.dismiss_request(&id).await
+}
+/// Asks the user whether this phone may ask about this folder. As with approving,
+/// the answer comes from the system dialog.
+#[tauri::command]
+pub async fn phones_ask_folder(
+    app: AppHandle,
+    id: String,
+    grant_id: String,
+) -> Result<(), String> {
+    let access = access(&app)?;
+    let asked = access.folder_question(&id, &grant_id).await?;
+    let question = move || ask_folder(&app, &access, &asked);
+    tauri::async_runtime::spawn_blocking(question)
+        .await
+        .map_err(|_| "The question couldn't be asked.")?
+}
+#[tauri::command]
+pub async fn phones_stop_folder(
+    app: AppHandle,
+    id: String,
+    grant_id: String,
+) -> Result<(), String> {
+    access(&app)?.stop_folder(&id, &grant_id).await
 }
 #[tauri::command]
 pub async fn phones_end_pairing(app: AppHandle) -> Result<(), String> {
@@ -188,6 +212,26 @@ fn approving_message(question: &ApprovingQuestion) -> String {
         question.name,
         question.login,
         question.paired
+    )
+}
+fn ask_folder(
+    app: &AppHandle,
+    access: &PhoneAccess,
+    question: &FolderQuestion,
+) -> Result<(), String> {
+    let title = "Let this phone ask about this folder?";
+    let answer = put(app, title, folder_message(question), false)?;
+    tauri::async_runtime::block_on(access.answer_folder(question, answer))
+}
+fn folder_message(question: &FolderQuestion) -> String {
+    format!(
+        "Phone: “{}”\nTailscale login: {}\n\n\
+         Folder: “{}”\nWhere: {}\n\n\
+         The phone can then ask about any file in this folder while you are away \
+         from this laptop, without Face ID. The answers can quote the files. \
+         They stay in your conversations, and all your paired phones can read them. \
+         Hidden files stay out, and it can’t change anything in the folder.",
+        question.name, question.login, question.folder, question.path
     )
 }
 fn spaced(digits: &str) -> String {
@@ -322,6 +366,8 @@ mod tests {
             "ask_approving",
             "stop_approving",
             "dismiss_request",
+            "ask_folder",
+            "stop_folder",
         ];
         assert_eq!(commands, known);
         // Only the dialog's own function answers.
@@ -329,12 +375,13 @@ mod tests {
         for (answer, asks) in [
             (".answer_pairing(", "ask("),
             (".answer_approving(", "ask_approving("),
+            (".answer_folder(", "ask_folder("),
         ] {
             let (before, after) = here.split_once(answer).unwrap();
             assert!(!after.contains(answer));
             let inside = before.rsplit("\nfn ").next().unwrap();
             assert!(inside.starts_with(asks), "{inside}");
-            // Both only after the one function that shows a dialog.
+            // Each only after the one function that shows a dialog.
             assert!(inside.contains("put("), "{inside}");
         }
         // Every dialog is shown on its own.
@@ -344,7 +391,7 @@ mod tests {
             let inside = before.rsplit("\nfn ").next().unwrap();
             assert!(inside.contains("alone("), "{inside}");
         }
-        // And both questions are asked with the same buttons.
+        // And every question is asked with the same buttons.
         assert_eq!(here.matches(".buttons(buttons())").count(), 1);
     }
     #[test]

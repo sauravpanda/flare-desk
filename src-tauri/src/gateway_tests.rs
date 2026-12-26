@@ -147,6 +147,7 @@ impl Laptop {
             public_key: phone.public_key(),
             approval_key: None,
             capabilities: Capability::DEFAULT.to_vec(),
+            folders: Vec::new(),
             login: LOGIN_NAME.into(),
             paired_at: 1,
             last_seen: None,

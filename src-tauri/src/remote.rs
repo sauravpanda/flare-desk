@@ -530,13 +530,16 @@ pub(crate) fn approval_view(
 /// that were ever shared, in that order, so a name doesn't change when another
 /// folder stops being shared.
 pub(crate) fn folder_label(grants: &[Grant], of: &Grant) -> String {
-    // Shared folders are stored with their real path.
+    label_beside(grants, of, home())
+}
+/// Its real path, as shared folders are stored with theirs.
+pub(crate) fn home() -> Option<&'static Path> {
     static HOME: OnceLock<Option<PathBuf>> = OnceLock::new();
     let home = HOME.get_or_init(|| {
         let home = std::env::home_dir()?;
         Some(home.canonicalize().unwrap_or(home))
     });
-    label_beside(grants, of, home.as_deref())
+    home.as_deref()
 }
 /// The home folder's own name is the account's, which a phone doesn't get: not
 /// for a folder in it, and not if the home folder itself is shared.
@@ -643,6 +646,17 @@ fn model_name(model: &str) -> String {
 
 // ---------------------------------------------------------------- Requests
 
+/// The folders that the user allowed for this phone, by the ID that
+/// `RemoteSubmit::folder_id` takes and a name that isn't a path.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RemoteFolders {
+    pub folders: Vec<RemoteFolder>,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RemoteFolder {
+    pub id: String,
+    pub label: String,
+}
 /// A new message from the phone. It carries no history and no settings.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -653,6 +667,7 @@ pub struct RemoteSubmit {
     /// The last message the phone saw, so it can't answer one it didn't.
     pub after: Option<String>,
     pub text: String,
+    /// One of `RemoteFolders`, for this message only.
     pub folder_id: Option<String>,
 }
 impl RemoteSubmit {
@@ -812,6 +827,9 @@ pub enum ErrorCode {
     SignatureExpired,
     /// Another approval key from this phone waits for the laptop's user.
     KeyWaiting,
+    /// The laptop's model can't use tools, so no folder either. It doesn't say
+    /// which model that is.
+    FoldersUnavailable,
     /// Another phone used this pairing code first.
     PairingUsed,
     VersionUnsupported,
