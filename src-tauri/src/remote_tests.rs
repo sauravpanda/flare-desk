@@ -1129,6 +1129,14 @@ fn no_two_folders_have_the_same_name_on_the_phone() {
     let home = Some(Path::new("/Users/alex"));
     let names = [&grants[0], &grants[1]].map(|grant| label_beside(&grants, grant, home));
     assert_eq!(names, ["Notes (in the home folder)", "Notes (in Work)"]);
+    // Shared itself, and another folder that is only called that.
+    let grants = [
+        folder("/Users/alex"),
+        folder("/Users/alex/Work/Home folder"),
+    ];
+    let names = [&grants[0], &grants[1]].map(|grant| label_beside(&grants, grant, home));
+    assert_eq!(names, ["Home folder (in Users)", "Home folder (in Work)"]);
+    assert_eq!(label_beside(&grants[..1], &grants[0], home), "Home folder");
     // Sharing the same folder again changes nothing, nor does another laptop.
     let mut again = folder("/a/Notes");
     again.id = "later".into();

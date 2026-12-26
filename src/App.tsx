@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -222,6 +223,14 @@ export default function App() {
         (a) => a.taskId === activeTask.id && a.state === "pending",
       )
     : undefined;
+  const allTasks = host.snapshot?.tasks;
+  const allApprovals = host.snapshot?.approvals;
+  const approvals = useMemo(() => {
+    const own = new Set(
+      allTasks?.filter((t) => t.conversationId === activeId).map((t) => t.id),
+    );
+    return (allApprovals ?? []).filter((a) => own.has(a.taskId));
+  }, [allTasks, allApprovals, activeId]);
   const grantId = grant?.id ?? null;
   const openSaveNote = useCallback(
     async (message: Message) => {
@@ -704,6 +713,7 @@ export default function App() {
                   busy={busy || waiting}
                   scroller={scroller}
                   phones={host.snapshot?.phones}
+                  approvals={approvals}
                   onSaveNote={
                     grantId && !busy && !waiting && !activeTask?.needsReview
                       ? openSaveNote
@@ -736,6 +746,7 @@ export default function App() {
                   approval={host.snapshot?.approvals?.find(
                     (a) => a.taskId === reviewTask.id && a.state === "approved",
                   )}
+                  phones={host.snapshot?.phones}
                   folder={
                     host.snapshot?.grants?.find(
                       (g) => g.id === reviewTask.grantId,

@@ -11,6 +11,8 @@ export type PairedPhone = {
   mayApprove: boolean;
   /** It wants to approve notes, and the laptop has to compare the numbers. */
   asksToApprove: boolean;
+  /** That request can't be allowed any more, but still keeps others out. */
+  requestEnded: boolean;
   pairedAt: number;
   lastSeen: number | null;
   revokedAt: number | null;
@@ -72,6 +74,9 @@ export const pairedPhones = desktopTools
         invoke<void>("phones_ask_approving", { id }),
       stopApproving: (id: string) =>
         invoke<void>("phones_stop_approving", { id }),
+      /** Clears a request that has ended. The phone can start again. */
+      dismissRequest: (id: string) =>
+        invoke<void>("phones_dismiss_request", { id }),
       /** Removes every phone and gives this laptop a new key. */
       reset: () => invoke<void>("phones_reset"),
     }

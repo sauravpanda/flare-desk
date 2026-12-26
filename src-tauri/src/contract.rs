@@ -452,8 +452,8 @@ pub struct Snapshot {
     pub grants: Vec<Grant>,
     #[serde(default)]
     pub approvals: Vec<Approval>,
-    /// The names of the phones that wrote a message here, by ID, also of those
-    /// that were removed.
+    /// The names of the phones that wrote a message or decided about an action
+    /// here, by ID, also of those that were removed.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub phones: std::collections::BTreeMap<String, String>,
 }

@@ -318,6 +318,7 @@ async fn no_change_of_the_device_key_frees_the_place_of_a_waiting_key() {
         device_key.keys.create(&approval_key()).unwrap();
     }
     let the_same_key = phone.offer(&laptop);
+    let row = || async { laptop.access.status().await.unwrap().phones.remove(0) };
     for round in 0..4 {
         // Neither another key nor the one that waits, by any device key.
         for offer in [&now.offer(&laptop), &the_same_key] {
@@ -331,6 +332,8 @@ async fn no_change_of_the_device_key_frees_the_place_of_a_waiting_key() {
         assert_eq!((none.state, none.challenge), (ApprovalKeyState::None, None));
         let question = laptop.access.approving_question(&phone.id).await;
         assert_eq!(question.unwrap_err(), ENDED);
+        let shown = row().await;
+        assert!(shown.request_ended && !shown.asks_to_approve);
         if round == 1 {
             // A yes to a dialog that was open doesn't free the place either.
             let yes = laptop.access.answer_approving(&asked, ALLOW).await;
@@ -347,6 +350,35 @@ async fn no_change_of_the_device_key_frees_the_place_of_a_waiting_key() {
     let later = laptop.offered(&now).await;
     assert_eq!(later.state, ApprovalKeyState::Waiting);
     assert_ne!(later.challenge, waiting.challenge);
+    let shown = row().await;
+    assert!(!shown.request_ended && shown.asks_to_approve);
+}
+/// The user renewed the phone's key while it waited, and doesn't want to wait.
+#[tokio::test]
+async fn dismissing_frees_the_place_of_an_ended_request_and_of_no_other() {
+    let laptop = Laptop::on().await;
+    let phone = laptop.phone();
+    let access = &laptop.access;
+    // Nothing to dismiss is no error: it may have run out just now.
+    access.dismiss_request(&phone.id).await.unwrap();
+    access.dismiss_request("nobody").await.unwrap();
+    phone.keys.create(&approval_key()).unwrap();
+    let waiting = laptop.offered(&phone).await;
+    assert!(access.dismiss_request(&phone.id).await.is_err());
+    let still = laptop.asked_about(&phone).await;
+    assert_eq!(still.challenge, waiting.challenge);
+
+    let renewed = phone.renewed();
+    let change = renewed.proof(&laptop.host_id());
+    let changed = laptop.send(phone.changing(&laptop, &change)).await;
+    changed.read::<KeyChanged>();
+    renewed.keys.create(&approval_key()).unwrap();
+    let refused = laptop.send(renewed.offering(&laptop)).await;
+    assert_eq!(refused.error(), ErrorCode::KeyWaiting);
+    access.dismiss_request(&phone.id).await.unwrap();
+    let shown = access.status().await.unwrap().phones.remove(0);
+    assert!(!shown.request_ended && !shown.asks_to_approve);
+    laptop.allows(&renewed).await;
 }
 /// The old device key comes back, and with it who offered the key.
 #[tokio::test]
@@ -639,6 +671,22 @@ async fn a_phone_approves_a_new_note_once() {
     assert_eq!(theirs.error(), ErrorCode::AlreadyDecided);
     assert_eq!(folder.files(), 0);
     assert_eq!(laptop.decisions(&approval.task_id), 1);
+
+    // The laptop's own page can say who decided, by the name it has now and also
+    // after it was removed. It learns of no other phone.
+    let names = || {
+        laptop
+            .host
+            .snapshot()
+            .unwrap()
+            .phones
+            .into_iter()
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(), [(phone.id.clone(), "Alex's iPhone".to_string())]);
+    laptop.access.rename_phone(&phone.id, "Work").await.unwrap();
+    laptop.access.remove_phone(&phone.id).await.unwrap();
+    assert_eq!(names(), [(phone.id.clone(), "Work".to_string())]);
 }
 /// The note was written and the answer was lost. Whatever the user changed since,
 /// the phone must not hear that it was refused.

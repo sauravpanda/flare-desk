@@ -538,7 +538,8 @@ pub(crate) fn folder_label(grants: &[Grant], of: &Grant) -> String {
     });
     label_beside(grants, of, home.as_deref())
 }
-/// The home folder's own name is the account's, which a phone doesn't get.
+/// The home folder's own name is the account's, which a phone doesn't get: not
+/// for a folder in it, and not if the home folder itself is shared.
 fn label_beside(grants: &[Grant], of: &Grant, home: Option<&Path>) -> String {
     let clean = |text: &str| {
         let visible = |c: char| {
@@ -562,7 +563,11 @@ fn label_beside(grants: &[Grant], of: &Grant, home: Option<&Path>) -> String {
             folders.push(grant);
         }
     }
-    let names: Vec<_> = folders.iter().map(|g| clean(&g.label)).collect();
+    let name = |grant: &&Grant| match home {
+        Some(home) if home == Path::new(&grant.root) => "Home folder".into(),
+        _ => clean(&grant.label),
+    };
+    let names: Vec<String> = folders.iter().map(name).collect();
     let mut taken: Vec<String> = Vec::new();
     for (folder, name) in folders.iter().zip(&names) {
         let shared = names.iter().filter(|other| alike(other, name)).count() > 1;

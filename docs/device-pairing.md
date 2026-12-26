@@ -389,9 +389,9 @@ Pairing doesn't ask about approving. The user starts it on the phone, and the la
 5. Only **Allow** stores the right and the key that these digits belong to. If the question took longer than five minutes, or the phone was removed or changed its device key meanwhile, nothing is stored. When the phone has an approval key that counts already, the dialog says that a yes replaces it.
 6. The phone asks `GET /v1/device/approval-key` how it went. The state is `none`, `waiting`, `allowed` or `refused`, in the same signed form. `allowedKey` is the key that counts now, whatever became of the last request. Without one, the phone can delete a key that counted before.
 
-While a key waits, another one from the same phone is refused with `409 key-waiting` and doesn't take its place. Only the user's no, **Stop approving** or the end of the five minutes frees the place. Nothing the phone sends does. So nobody can try keys or challenges until the digits fit, and a key that is offered while the dialog is open is never the one that gets stored. The same key again gets the same answer while it waits.
+While a key waits, another one from the same phone is refused with `409 key-waiting` and doesn't take its place. Only the user on the laptop or the end of the five minutes frees the place: with a no in the dialog, with **Stop approving**, or with **Dismiss** for a request that has ended. Nothing the phone sends does. So nobody can try keys or challenges until the digits fit, and a key that is offered while the dialog is open is never the one that gets stored. The same key again gets the same answer while it waits.
 
-If the phone's device key changes, the waiting key can't be allowed any more, also if the old device key comes back. It still keeps its place until its time is up, and every offer gets `key-waiting`, the same key included. Otherwise whoever has the device key could switch between two of them and get a new challenge each time, until the digits are the ones on the real phone. The same holds after an **Allow** that couldn't be stored. The laptop then says that this request can't be allowed any more, and `GET` answers as if nothing waited.
+If the phone's device key changes, the waiting key can't be allowed any more, also if the old device key comes back. It still keeps its place until its time is up, and every offer gets `key-waiting`, the same key included. Otherwise whoever has the device key could switch between two of them and get a new challenge each time, until the digits are the ones on the real phone. The same holds after an **Allow** that couldn't be stored. `GET` then answers as if nothing waited, and Settings → Phones says that the request has ended. In place of **Compare numbers…** it has **Dismiss**, which frees the place as a refusal does. It does nothing to a request that can still be allowed. Someone who renewed their own phone's key doesn't have to wait this way.
 
 **Someone else has the device key.** They can offer a key before the phone does. The digits on the laptop are then not on the phone, and the user refuses. They can also be first again after every no and every five minutes, and so keep the real phone from setting up approving. That gives them no right to approve, but they can already do everything else the phone may do. So Settings → Phones and the text for `key-waiting` tell the user what to do: if you didn't start this, remove the phone and pair it again.
 
@@ -416,7 +416,7 @@ All of these must hold, and the laptop checks each one:
 
 **Bodies and answers.** Approving sends `{operationId, binding, time, signature}` and denying `{operationId, binding}`. Denying needs no approval key, because nothing is written, and is possible for a note that would replace a file too. Both answer with the task as it now is. `approval-changed` means that the binding isn't the stored one, `busy` that nothing was decided and the user can try again, `signature-expired` that Face ID is needed again, and `forbidden` that one of the rules doesn't hold. An exact repeat of an approval that was stored gets its answer. The laptop keeps the hash of the request it accepted and compares only that, before every other rule. So it doesn't matter that the signature is old, that the folder has another label by now, or that the phone may no longer approve: the note was written, and the phone must not hear that it was refused. The phone must still be paired and have `view`. The same operation with anything else in it, a new signature included, gets `already-decided`. Like the phone that decided, the hash is left out of exports. The request's time is checked again under the lock. So an approval that is still pending after 75 seconds was never decided by that request.
 
-**Folder labels.** Two shared folders can have the same name. The phone then gets "Project (in Work)" and "Project (in Home)", and a number is added if that isn't enough. It never gets a whole path, and a folder directly in the home folder is "Project (in the home folder)", because that folder's name is the account's. This label is shown, signed and checked. It counts every folder that was ever shared, so it stays the same when another one is no longer shared. If a second folder of that name is shared while the phone shows a note, the signature no longer fits and the phone has to show the note again.
+**Folder labels.** Two shared folders can have the same name. The phone then gets "Project (in Work)" and "Project (in Home)", and a number is added if that isn't enough. It never gets a whole path, and a folder directly in the home folder is "Project (in the home folder)", because that folder's name is the account's. If the home folder itself is shared, it is "Home folder". This label is shown, signed and checked. It counts every folder that was ever shared, so it stays the same when another one is no longer shared. If a second folder of that name is shared while the phone shows a note, the signature no longer fits and the phone has to show the note again.
 
 The write then takes the existing path, with its check of the file's version just before writing. A note marked `withoutReading` or `unrequested` carries the same warning on the phone, and `readFiles` names the files the model had read.
 
@@ -448,7 +448,7 @@ CREATE TABLE laptops(id TEXT PRIMARY KEY, data TEXT NOT NULL); -- phone: paired 
 
 ### Contract: `contract.rs` and `src/host/contract.ts`
 
-There are two optional fields, so the contract version stays 1: `Task.remote { device, requestHash }` and `Approval.decidedBy { device, operation }`. `ownerDevice` stays the laptop.
+There are two optional fields, so the contract version stays 1: `Task.remote { device, requestHash }` and `Approval.decidedBy { device, operation, request }`. The snapshot for the laptop's page has the names of the phones that wrote or decided something, also of removed ones. `ownerDevice` stays the laptop.
 
 ### Files
 
@@ -678,7 +678,8 @@ The laptop's part:
 - [x] Changing the device key, however often, brings no new challenge while a key waits.
 - [ ] Names that only look alike are told apart or refused, for folder labels and note paths together: Unicode forms, joiners, extra spaces, U+3164 and similar.
 - [x] One dialog is open at a time, with a pause after each.
-- [ ] The laptop's card says which phone decided: "Approved on Alex's iPhone".
+- [x] The laptop says which phone decided, under the note's result and when it asks whether a note was saved: "Approved on Alex's iPhone" or "Denied on Alex's iPhone". It uses the name the phone has now, or had when it was removed.
+- [x] A request that has ended is shown as such, and the user can dismiss it.
 
 The phone's part:
 
