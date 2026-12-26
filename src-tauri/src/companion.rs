@@ -16,9 +16,10 @@ use crate::{
     remote::{
         hex, is_id, unhex, Actions, Authorization, ErrorCode, Hello, HelloRequest, KeyChange,
         KeyChanged, PairingAnswer, PairingCode, PairingRequest, PairingState, PairingStatus,
-        RemoteChanged, RemoteError, RemoteRevoked, RemoteState, RemoteSubmit, RemoteSummary,
-        RemoteTask, RemoteTasks, RemoteUpdate, Request, UpdateNeeded, PROTOCOL,
+        RemoteApproval, RemoteChanged, RemoteError, RemoteRevoked, RemoteState, RemoteSubmit,
+        RemoteSummary, RemoteTask, RemoteTasks, RemoteUpdate, Request, UpdateNeeded, PROTOCOL,
     },
+    review::Review,
     store::Store,
 };
 use reqwest::{header, Method, Response, StatusCode};
@@ -67,6 +68,13 @@ pub struct Limits {
     /// How often, and for how long, to ask whether the laptop allowed this phone.
     pub ask_every: Duration,
     pub ask_for: Duration,
+    /// How long digits to compare are shown without a newer answer that this
+    /// phone's approval key still waits.
+    pub digits: Duration,
+    /// How long the question before Face ID may stay open.
+    pub question: Duration,
+    /// How often to repeat a decision about a note that has no answer.
+    pub repeat: Duration,
     /// How long the laptop may still accept a signed request that was held up
     /// on the way: its own 60 seconds, `MAX_AGE`, and some more to be sure.
     pub valid: Duration,
@@ -85,6 +93,9 @@ impl Default for Limits {
             last_pause: Duration::from_secs(30),
             ask_every: Duration::from_secs(1),
             ask_for: Duration::from_secs(150),
+            digits: Duration::from_secs(8),
+            question: crate::keys::QUESTION,
+            repeat: Duration::from_secs(5),
             valid: Duration::from_secs(75),
             goodbye: Duration::from_secs(5),
         }
@@ -121,6 +132,9 @@ pub enum Problem {
     TooLarge,
     /// This phone's key can't be used.
     Key(KeyError),
+    /// The user wasn't there to approve, or the key for approving can't be
+    /// used. Nothing was approved.
+    ApprovalKey(KeyError),
     /// This phone's storage failed.
     Storage,
     /// The code isn't one this version can use, or the phone's name isn't one
@@ -131,6 +145,11 @@ pub enum Problem {
     NotPaired,
     /// An earlier request has to be settled first.
     Unsettled,
+    /// A new device key would end the approval key's request on the laptop.
+    ApprovalWaiting,
+    /// A change of the device key isn't finished. Finishing it would end the
+    /// offer of an approval key.
+    Renewing,
 }
 impl Problem {
     /// Trying the same thing again later may work.
@@ -844,6 +863,8 @@ impl Pairing {
             device_id: id(),
             key_name: id(),
             next_key_name: None,
+            approval_key_names: Vec::new(),
+            approval_key_offer: None,
             unanswered: None,
         };
         let client = client(&laptop, keys.clone(), &options)?;
@@ -933,6 +954,8 @@ impl Pairing {
         let mut listed_twice = old.is_some();
         if let Some(old) = old {
             // It may have another key or address by now, but not another ID.
+            let approving = old.approval_key_names.clone();
+            let approving = approving.into_iter().filter_map(|n| approval_key(&n).ok());
             let old = Laptop {
                 public_key: self.laptop.public_key.clone(),
                 address: self.laptop.address.clone(),
@@ -944,7 +967,7 @@ impl Pairing {
                 let left = tokio::spawn(async move {
                     let told = old.leave().await;
                     let _ = blocking(move || {
-                        for key in old.all_keys() {
+                        for key in old.all_keys().into_iter().chain(approving) {
                             let _ = old.keys.delete(&key);
                         }
                     })
@@ -1098,8 +1121,10 @@ pub enum Delivery {
 #[serde(rename_all = "camelCase")]
 pub struct Unanswered {
     pub id: String,
-    /// The task it would stop.
+    /// The task it is about.
     pub task: Option<String>,
+    /// What it decides about a note in that task, instead of stopping it.
+    pub decision: Option<Decision>,
     /// The message it carries, and the conversation it continues.
     pub text: Option<String>,
     pub conversation: Option<String>,
@@ -1128,6 +1153,8 @@ pub struct View {
     /// The laptop hasn't confirmed this phone's new key yet. Both work until it
     /// has, and it is asked again with every refresh.
     pub renewing: bool,
+    /// None: the laptop hasn't been asked yet.
+    pub approving: Option<Approving>,
 }
 fn shared<S: serde::Serializer>(task: &Option<Arc<RemoteTask>>, to: S) -> Result<S::Ok, S::Error> {
     task.as_deref().serialize(to)
@@ -1161,6 +1188,8 @@ pub struct Companion {
     /// Where streams run, so that `watch` works from any thread.
     runtime: tokio::runtime::Handle,
     watching: Mutex<Watching>,
+    /// The note the user is reading before approving it.
+    review: Mutex<Option<Arc<Review>>>,
 }
 #[derive(Default)]
 struct Watching {
@@ -1212,6 +1241,7 @@ impl Companion {
                 .as_ref()
                 .map(|operation| shown(operation, Delivery::Checking)),
             renewing: laptop.next_key_name.is_some(),
+            approving: None,
         };
         let link = Link {
             host,
@@ -1222,11 +1252,14 @@ impl Companion {
             renewing: tokio::sync::Mutex::default(),
             stream: AtomicU64::new(0),
             asking: Mutex::default(),
+            comparing: Mutex::default(),
+            deciding: Mutex::default(),
         };
         Ok(Self {
             link: Arc::new(link),
             runtime: tokio::runtime::Handle::current(),
             watching: Mutex::default(),
+            review: Mutex::default(),
         })
     }
     pub fn view(&self) -> watch::Receiver<View> {
@@ -1262,6 +1295,7 @@ impl Companion {
         Ok(())
     }
     pub fn unwatch(&self) {
+        self.end_review();
         let mut watching = self.watching.lock().unwrap();
         self.stop(&mut watching);
         watching.task = None;
@@ -1276,6 +1310,7 @@ impl Companion {
         watching.suspended = true;
         self.stop(&mut watching);
         self.link.ask_later(None);
+        self.link.update(View::hide_digits);
     }
     /// The app is back: greets the laptop, reloads the list and watches again.
     pub async fn resume(&self) -> Result<(), Problem> {
@@ -1294,6 +1329,24 @@ impl Companion {
             self.watch(&task)?;
         }
         refreshed
+    }
+    /// Keeps the approval as it is shown now, for the user to read and approve.
+    /// There is one at a time.
+    pub fn review(&self, approval: &str) -> Result<Arc<Review>, Problem> {
+        let review = Arc::new(Review::of(&self.link.view.borrow(), approval)?);
+        *self.review.lock().unwrap() = Some(review.clone());
+        Ok(review)
+    }
+    pub fn end_review(&self) {
+        *self.review.lock().unwrap() = None;
+    }
+    /// The copy on the screen, if the laptop still waits for exactly that.
+    pub fn reviewed(&self, review: &str) -> Result<Arc<Review>, Problem> {
+        let kept = self.review.lock().unwrap().clone();
+        let kept = kept.filter(|kept| kept.id == review);
+        let kept = kept.ok_or(Problem::Refused(ErrorCode::ApprovalChanged))?;
+        kept.still_waits(&self.link.view.borrow())?;
+        Ok(kept)
     }
     /// Stops a task. When no answer came, the view says whether it is known to
     /// have arrived, and nothing is sent again without `send_again`.
@@ -1382,6 +1435,7 @@ impl Companion {
         self.link.live()?;
         // No key is made for a laptop that isn't there.
         self.link.learn(self.link.client.greet().await).await?;
+        self.link.no_approval_waits().await?;
         self.link.offer_key().await?;
         match self.link.settle_key().await {
             Err(problem @ Problem::Refused(ErrorCode::Unauthorized)) => {
@@ -1407,9 +1461,12 @@ impl Companion {
 fn shown(operation: &Operation, delivery: Delivery) -> Unanswered {
     let message = message_in(operation);
     let (text, conversation) = message.map(|m| (m.text, m.conversation_id)).unzip();
+    let decided = decided_in(operation);
+    let (task, decision) = decided.map(|d| (d.task, d.decision)).unzip();
     Unanswered {
         id: operation.id.clone(),
-        task: cancelled(&operation.target).map(Into::into),
+        task: task.or_else(|| cancelled(&operation.target).map(Into::into)),
+        decision,
         text,
         conversation: conversation.flatten(),
         delivery,
@@ -1441,6 +1498,11 @@ struct Link {
     stream: AtomicU64,
     /// Waits to ask about an unanswered request again.
     asking: Mutex<Option<JoinHandle<()>>>,
+    /// Waits to take the digits off the screen.
+    comparing: Mutex<Option<JoinHandle<()>>>,
+    /// The decision about a note that has no answer, to repeat it exactly. Only
+    /// here, because it holds the approval's signature.
+    deciding: Mutex<Option<Deciding>>,
 }
 /// What became of an unanswered request.
 enum Checked {
@@ -1547,6 +1609,7 @@ impl Link {
             view.updated_at = None;
             view.unanswered = None;
             view.renewing = false;
+            view.approving = None;
         });
     }
     /// Once started, this is finished even if nobody waits for it.
@@ -1571,6 +1634,9 @@ impl Link {
                 };
                 // A new one may have been saved meanwhile.
                 left = DeviceKeys::of(&laptop)?.all();
+                for name in &laptop.approval_key_names {
+                    left.push(approval_key(name)?);
+                }
                 left.retain(|key| !gone.contains(key));
                 if left.is_empty() {
                     return store.forget_laptop(&id).map_err(|_| Problem::Storage);
@@ -1739,8 +1805,12 @@ impl Link {
     async fn record(&self, operation: Option<Operation>) -> Result<(), Problem> {
         let view = operation.as_ref().map(|o| match o.target.as_str() {
             SUBMIT => shown(o, Delivery::Sending),
+            _ if decided_in(o).is_some() => shown(o, Delivery::Sending),
             _ => shown(o, Delivery::Checking),
         });
+        if operation.is_none() {
+            *self.deciding.lock().unwrap() = None;
+        }
         let (id, device) = (self.client.host_id.clone(), self.client.device.clone());
         let host = self.host.clone();
         blocking(move || {
@@ -1938,6 +2008,9 @@ impl Link {
         };
         if let Some(message) = message_in(&operation) {
             return self.check_message(operation, message).await;
+        }
+        if let Some(decided) = decided_in(&operation) {
+            return self.check_decision(operation, decided).await;
         }
         let Some(id) = cancelled(&operation.target) else {
             return nothing;
@@ -2145,6 +2218,10 @@ fn listed(view: &mut View, summary: &RemoteSummary) {
         *row = summary.clone();
     }
 }
+#[path = "companion_approving.rs"]
+mod approving;
+use approving::{approval_key, decided_in, Deciding};
+pub use approving::{Approving, Decision};
 #[cfg(test)]
 #[path = "companion_tests.rs"]
 mod tests;

@@ -12,7 +12,9 @@ use ring::{
     rand::SystemRandom,
     signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_ASN1_SIGNING},
 };
-use std::fmt;
+#[cfg(any(test, target_os = "ios"))]
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::{fmt, time::Duration};
 
 /// An uncompressed P-256 point.
 pub type PublicKey = [u8; 65];
@@ -100,8 +102,16 @@ pub enum KeyError {
     Missing,
     /// Creating a key that is already there. The existing one is unchanged.
     Exists,
-    /// The user or the system said no, or the keychain is locked.
+    /// The user or the system said no, or the keychain is locked. For an
+    /// approval key: neither Face ID nor the passcode recognized the user.
     Refused,
+    /// The user, or something that came in between, closed the question.
+    Cancelled,
+    /// Too many wrong tries. The system asks again only after some time.
+    LockedOut,
+    /// An approval key needs a phone with a passcode. Turning the passcode off
+    /// deletes the key, so later it is `Missing`.
+    NoPasscode,
     /// Something is stored under this name, but it is not a usable key.
     Damaged,
     /// The key's role and the request don't go together, or the name or the
@@ -118,6 +128,9 @@ impl fmt::Display for KeyError {
             Self::Missing => "This device's key for phone access is missing.",
             Self::Exists => "This device already has a key for phone access.",
             Self::Refused => "Flare Desk wasn't allowed to use its key for phone access.",
+            Self::Cancelled => "The question was closed.",
+            Self::LockedOut => "Too many wrong tries. Try again later.",
+            Self::NoPasscode => "This device has no passcode.",
             Self::Damaged => "This device's key for phone access is damaged.",
             Self::WrongUse => "The key for phone access can't be used this way.",
             Self::Unsupported => "This device can't store keys for phone access.",
@@ -165,6 +178,15 @@ fn without_presence(id: &KeyId) -> Result<(), KeyError> {
         KeyRole::Approval => Err(KeyError::Unsupported),
         KeyRole::Host | KeyRole::Device => Ok(()),
     }
+}
+/// The same for keys in files. Only the Simulator has a question to ask.
+#[cfg(any(debug_assertions, all(target_os = "ios", target_abi = "sim")))]
+fn can_ask(id: &KeyId) -> Result<(), KeyError> {
+    #[cfg(all(target_os = "ios", target_abi = "sim"))]
+    if id.role == KeyRole::Approval {
+        return presence::Presence::possible();
+    }
+    without_presence(id)
 }
 
 /// A private key in memory. Its bytes leave only through `stored`, and it has
@@ -383,13 +405,152 @@ fn apple_error(code: i32) -> KeyError {
     }
 }
 
+/// What an answer of Apple's LocalAuthentication framework means here.
+#[cfg(any(test, target_os = "ios"))]
+fn presence_error(code: isize) -> KeyError {
+    match code {
+        // authenticationFailed, notInteractive
+        -1 | -1004 => KeyError::Refused,
+        // userCancel, userFallback, systemCancel, appCancel
+        -2 | -3 | -4 | -9 => KeyError::Cancelled,
+        -5 => KeyError::NoPasscode,
+        -8 => KeyError::LockedOut, // biometryLockout
+        code => KeyError::Unavailable(code as i32),
+    }
+}
+/// How long a question to the user may stay open. iOS can drop one without a
+/// word when something else is on the screen.
+pub const QUESTION: Duration = Duration::from_secs(60);
+/// The user's answer. None in time counts as a no, and a later one for nothing.
+#[cfg(any(test, target_os = "ios"))]
+fn answer_in_time(told: &Receiver<Result<(), KeyError>>, limit: Duration) -> Result<(), KeyError> {
+    match told.recv_timeout(limit) {
+        Ok(answer) => answer,
+        Err(RecvTimeoutError::Timeout) => Err(KeyError::Cancelled),
+        Err(RecvTimeoutError::Disconnected) => Err(KeyError::Unavailable(0)),
+    }
+}
+
+/// The system's question for Face ID or the passcode. The Simulator has it too,
+/// where any answer will do.
+#[cfg(target_os = "ios")]
+mod presence {
+    use super::{answer_in_time, presence_error, KeyError};
+    use block2::RcBlock;
+    #[cfg(not(target_abi = "sim"))]
+    use core_foundation::base::CFType;
+    use core_foundation::{base::TCFType, string::CFString};
+    use objc2::{
+        msg_send,
+        rc::Retained,
+        runtime::{AnyClass, AnyObject, Bool},
+    };
+    use std::sync::{mpsc, OnceLock};
+
+    /// LAPolicyDeviceOwnerAuthentication: Face ID or Touch ID, or the passcode.
+    const POLICY: isize = 2;
+    extern "C" {
+        fn dlopen(path: *const std::ffi::c_char, mode: i32) -> *mut std::ffi::c_void;
+    }
+    /// The app isn't linked with the framework, which only this needs.
+    fn class() -> Result<&'static AnyClass, KeyError> {
+        static CLASS: OnceLock<Option<&AnyClass>> = OnceLock::new();
+        let load = || {
+            let path =
+                c"/System/Library/Frameworks/LocalAuthentication.framework/LocalAuthentication";
+            // SAFETY: a framework of the system. 1 is RTLD_LAZY.
+            unsafe { dlopen(path.as_ptr(), 1) };
+            AnyClass::get(c"LAContext")
+        };
+        CLASS.get_or_init(load).ok_or(KeyError::Unsupported)
+    }
+    /// One question and its answer. It counts for one signature, and for
+    /// nothing after it is dropped.
+    pub struct Presence(Retained<AnyObject>);
+    impl Drop for Presence {
+        fn drop(&mut self) {
+            // SAFETY: takes no arguments and returns nothing.
+            let () = unsafe { msg_send![&*self.0, invalidate] };
+        }
+    }
+    impl Presence {
+        fn new() -> Result<Self, KeyError> {
+            let class = class()?;
+            // SAFETY: a plain initializer.
+            Ok(Self(unsafe { msg_send![class, new] }))
+        }
+        /// Whether the system could ask, without asking.
+        pub fn possible() -> Result<(), KeyError> {
+            let context = Self::new()?;
+            let mut error: *mut AnyObject = std::ptr::null_mut();
+            // SAFETY: `error` is an NSError, or stays null.
+            unsafe {
+                let possible: bool =
+                    msg_send![&*context.0, canEvaluatePolicy: POLICY, error: &mut error];
+                if possible {
+                    Ok(())
+                } else {
+                    Err(meaning(error))
+                }
+            }
+        }
+        /// Shows `reason` and waits for the user.
+        pub fn ask(reason: &str) -> Result<Self, KeyError> {
+            let context = Self::new()?;
+            let reason = CFString::new(reason);
+            let reason = reason.as_concrete_TypeRef() as *const AnyObject;
+            let (tell, told) = mpsc::channel();
+            let answer = RcBlock::new(move |yes: Bool, error: *mut AnyObject| {
+                // SAFETY: the system passes an NSError or null.
+                let result = if yes.as_bool() {
+                    Ok(())
+                } else {
+                    Err(unsafe { meaning(error) })
+                };
+                let _ = tell.send(result);
+            });
+            // SAFETY: CFString is an NSString, and the block is copied.
+            unsafe {
+                // For a second question, should the key ask one itself.
+                let () = msg_send![&*context.0, setLocalizedReason: reason];
+                let () = msg_send![
+                    &*context.0,
+                    evaluatePolicy: POLICY,
+                    localizedReason: reason,
+                    reply: &*answer
+                ];
+            }
+            // An error drops the context, which takes the question away.
+            answer_in_time(&told, super::QUESTION)?;
+            Ok(context)
+        }
+        /// To hand to the keychain.
+        #[cfg(not(target_abi = "sim"))]
+        pub fn context(&self) -> CFType {
+            let context = Retained::as_ptr(&self.0);
+            // SAFETY: any object can be retained and released as a CFType.
+            unsafe { CFType::wrap_under_get_rule(context.cast()) }
+        }
+    }
+    /// SAFETY: `error` must be an NSError or null.
+    unsafe fn meaning(error: *mut AnyObject) -> KeyError {
+        if error.is_null() {
+            return KeyError::Unavailable(0);
+        }
+        presence_error(unsafe { msg_send![error, code] })
+    }
+}
+
 /// An iPhone's Secure Enclave. The chip makes the key and signs with it, and
 /// nothing can read it out. The system allows its use only while the phone is
-/// unlocked, and doesn't move it to another phone. Approval keys also need the
-/// user to be present for each use, which comes with approving.
+/// unlocked, and doesn't move it to another phone.
+///
+/// The chip signs with an approval key only after Face ID or the passcode. The
+/// question is asked here first, because the answers to it say what went wrong.
+/// The key's own rule holds whatever this code does.
 #[cfg(all(target_os = "ios", not(target_abi = "sim")))]
 mod enclave {
-    use super::*;
+    use super::{presence::Presence, *};
     use core_foundation::{
         base::{CFType, TCFType},
         boolean::CFBoolean,
@@ -403,7 +564,10 @@ mod enclave {
         item::{ItemClass, ItemSearchOptions, KeyClass, Limit, Reference, SearchResult},
         key::{Algorithm, SecKey},
     };
-    use security_framework_sys::{access_control::kSecAccessControlPrivateKeyUsage, item::*};
+    use security_framework_sys::{
+        access_control::{kSecAccessControlPrivateKeyUsage, kSecAccessControlUserPresence},
+        item::*,
+    };
     use std::sync::Mutex;
 
     #[derive(Debug)]
@@ -430,10 +594,12 @@ mod enclave {
                 .key_class(KeyClass::private());
             search
         }
-        fn load(&self, id: &KeyId) -> Result<SecKey, KeyError> {
-            without_presence(id)?;
+        /// Finding a key asks for nothing. Using one that needs the user does,
+        /// unless `present` has the answer.
+        fn load(&self, id: &KeyId, present: Option<&Presence>) -> Result<SecKey, KeyError> {
             let mut search = self.search();
             search.label(&self.label(id)).load_refs(true).limit(1);
+            search.local_authentication_context(present.map(Presence::context));
             let found = search.search().map_err(error)?.pop();
             match found {
                 Some(SearchResult::Ref(Reference::Key(key))) => Ok(key),
@@ -447,17 +613,27 @@ mod enclave {
             Protection::Hardware
         }
         fn create(&self, id: &KeyId) -> Result<PublicKey, KeyError> {
-            without_presence(id)?;
+            // Only a phone with a passcode keeps an approval key.
+            let (protection, usage) = match id.role {
+                KeyRole::Approval => {
+                    Presence::possible()?;
+                    (
+                        ProtectionMode::AccessibleWhenPasscodeSetThisDeviceOnly,
+                        kSecAccessControlPrivateKeyUsage | kSecAccessControlUserPresence,
+                    )
+                }
+                KeyRole::Host | KeyRole::Device => (
+                    ProtectionMode::AccessibleWhenUnlockedThisDeviceOnly,
+                    kSecAccessControlPrivateKeyUsage,
+                ),
+            };
             let _making = self.making.lock().unwrap();
-            match self.load(id) {
+            match self.load(id, None) {
                 Err(KeyError::Missing) => {}
                 Ok(_) => return Err(KeyError::Exists),
                 Err(other) => return Err(other),
             }
-            let access = SecAccessControl::create_with_protection(
-                Some(ProtectionMode::AccessibleWhenUnlockedThisDeviceOnly),
-                kSecAccessControlPrivateKeyUsage,
-            );
+            let access = SecAccessControl::create_with_protection(Some(protection), usage);
             let options = options(&self.label(id), &access.map_err(error)?);
             // The crate's own `GenerateKeyOptions` leaves out the attributes of
             // the private key on iOS: the key would be neither stored nor
@@ -467,16 +643,23 @@ mod enclave {
             public(&key.map_err(|e| apple_error(e.code() as i32))?)
         }
         fn public_key(&self, id: &KeyId) -> Result<PublicKey, KeyError> {
-            public(&self.load(id)?)
+            public(&self.load(id, None)?)
         }
         fn sign(&self, id: &KeyId, text: &[u8], consent: Consent) -> Result<Vec<u8>, KeyError> {
             check_consent(id, consent)?;
-            self.load(id)?
-                .create_signature(Algorithm::ECDSASignatureMessageX962SHA256, text)
+            // The user isn't asked for a key that is gone.
+            let mut key = self.load(id, None)?;
+            let mut _present = None;
+            if let Consent::Ask(reason) = consent {
+                let present = Presence::ask(reason)?;
+                key = self.load(id, Some(&present))?;
+                // It ends the user's yes when it is dropped, so after signing.
+                _present = Some(present);
+            }
+            key.create_signature(Algorithm::ECDSASignatureMessageX962SHA256, text)
                 .map_err(|e| apple_error(e.code() as i32))
         }
         fn delete(&self, id: &KeyId) -> Result<(), KeyError> {
-            without_presence(id)?;
             let mut search = self.search();
             match search.label(&self.label(id)).delete().map_err(error) {
                 Err(KeyError::Missing) => Ok(()),
@@ -556,7 +739,7 @@ impl Software {
         self.folder.join(id.label())
     }
     fn load(&self, id: &KeyId) -> Result<SoftKey, KeyError> {
-        without_presence(id)?;
+        can_ask(id)?;
         SoftKey::read(&std::fs::read(self.path(id)).map_err(Self::error)?)
     }
     fn error(error: std::io::Error) -> KeyError {
@@ -576,7 +759,7 @@ impl KeyStore for Software {
     }
     fn create(&self, id: &KeyId) -> Result<PublicKey, KeyError> {
         use std::io::Write;
-        without_presence(id)?;
+        can_ask(id)?;
         let (key, stored) = SoftKey::generate()?;
         std::fs::create_dir_all(&self.folder).map_err(Self::error)?;
         let mut options = std::fs::OpenOptions::new();
@@ -594,10 +777,15 @@ impl KeyStore for Software {
     }
     fn sign(&self, id: &KeyId, text: &[u8], consent: Consent) -> Result<Vec<u8>, KeyError> {
         check_consent(id, consent)?;
-        self.load(id)?.sign(text)
+        let key = self.load(id)?;
+        #[cfg(all(target_os = "ios", target_abi = "sim"))]
+        let _present = match consent {
+            Consent::Ask(reason) => Some(presence::Presence::ask(reason)?),
+            Consent::NotNeeded => None,
+        };
+        key.sign(text)
     }
     fn delete(&self, id: &KeyId) -> Result<(), KeyError> {
-        without_presence(id)?;
         match std::fs::remove_file(self.path(id)).map_err(Self::error) {
             Err(KeyError::Missing) => Ok(()),
             other => other,
@@ -625,8 +813,8 @@ pub struct InMemory {
     keys: std::sync::Mutex<std::collections::HashMap<KeyId, SoftKey>>,
     /// Every text the user was asked to agree to.
     pub asked: std::sync::Mutex<Vec<String>>,
-    /// The user says no.
-    pub refuse: std::sync::atomic::AtomicBool,
+    /// What becomes of the question, instead of a yes.
+    pub refuse: std::sync::Mutex<Option<KeyError>>,
     /// Called before each signature that needs no consent.
     pub signing: std::sync::Mutex<Option<Box<dyn Fn() + Send>>>,
 }
@@ -658,8 +846,8 @@ impl KeyStore for InMemory {
         let key = keys.get(id).ok_or(KeyError::Missing)?;
         if let Consent::Ask(reason) = consent {
             self.asked.lock().unwrap().push(reason.into());
-            if self.refuse.load(std::sync::atomic::Ordering::SeqCst) {
-                return Err(KeyError::Refused);
+            if let Some(refused) = *self.refuse.lock().unwrap() {
+                return Err(refused);
             }
         }
         key.sign(text)
