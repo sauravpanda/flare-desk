@@ -1,0 +1,778 @@
+//! Signing in against a made-up Google on this computer. The accounts are
+//! made up too, and no test reaches the user's Keychain or browser.
+use super::*;
+use crate::gmail_auth::SCOPE;
+use axum::{
+    extract::State as With,
+    http::{HeaderMap, StatusCode},
+    response::IntoResponse,
+    routing::{get, post},
+    Json, Router,
+};
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use reqwest::Url;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, HashMap};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{TcpListener, TcpStream},
+};
+
+const ID: &str = "123-made-up.apps.googleusercontent.com";
+const SECRET: &str = "made-up-client-secret";
+const ALEX: &str = "alex@example.com";
+const CODE: &str = "made-up-code";
+const REFRESH: &str = "made-up-refresh-token";
+const ACCESS: &str = "made-up-access-token";
+
+#[derive(Default)]
+struct MemoryVault {
+    items: Mutex<BTreeMap<String, String>>,
+    refuse: Mutex<Option<&'static str>>,
+}
+impl MemoryVault {
+    fn check(&self, call: &str) -> Result<(), String> {
+        if *self.refuse.lock().unwrap() == Some(call) {
+            return Err("Flare Desk wasn’t allowed to use the Keychain.".into());
+        }
+        Ok(())
+    }
+    fn has(&self, name: &str) -> bool {
+        self.items.lock().unwrap().contains_key(name)
+    }
+}
+impl Vault for MemoryVault {
+    fn names(&self) -> Result<Vec<String>, String> {
+        self.check("names")?;
+        Ok(self.items.lock().unwrap().keys().cloned().collect())
+    }
+    fn read(&self, name: &str) -> Result<Secret, String> {
+        self.check("read")?;
+        let items = self.items.lock().unwrap();
+        items.get(name).map(Secret::new).ok_or("missing".into())
+    }
+    fn write(&self, name: &str, value: &Secret) -> Result<(), String> {
+        self.check("write")?;
+        let mut items = self.items.lock().unwrap();
+        items.insert(name.into(), value.expose().into());
+        Ok(())
+    }
+    fn delete(&self, name: &str) -> Result<(), String> {
+        self.check("delete")?;
+        self.items.lock().unwrap().remove(name);
+        Ok(())
+    }
+}
+
+/// What the made-up Google does and has seen.
+struct Fake {
+    address: Mutex<&'static str>,
+    scope: Mutex<String>,
+    /// Answers for the next requests to a path, instead of the usual ones.
+    instead: Mutex<HashMap<&'static str, (u16, Value)>>,
+    seen: Mutex<Vec<(&'static str, HashMap<String, String>)>>,
+    /// Holds every token request until released.
+    hold: tokio::sync::Semaphore,
+    page: Mutex<Option<Url>>,
+}
+type Shared = With<Arc<Fake>>;
+impl Fake {
+    fn answer(&self, path: &'static str, usual: Value) -> axum::response::Response {
+        let instead = self.instead.lock().unwrap().get(path).cloned();
+        let (status, body) = instead.unwrap_or((200, usual));
+        (StatusCode::from_u16(status).unwrap(), Json(body)).into_response()
+    }
+    fn say(&self, path: &'static str, status: u16, body: Value) {
+        self.instead.lock().unwrap().insert(path, (status, body));
+    }
+    fn usual(&self, path: &'static str) {
+        self.instead.lock().unwrap().remove(path);
+    }
+    fn count(&self, path: &str) -> usize {
+        let seen = self.seen.lock().unwrap();
+        seen.iter().filter(|(at, _)| *at == path).count()
+    }
+    /// Waits until there were this many requests to a path.
+    async fn asked(&self, path: &str, times: usize) {
+        for _ in 0..2000 {
+            if self.count(path) >= times {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        panic!("no request to {path}");
+    }
+    fn last(&self, path: &str) -> HashMap<String, String> {
+        let seen = self.seen.lock().unwrap();
+        let mut found = seen.iter().rev().filter(|(at, _)| *at == path);
+        found.next().expect("no such request").1.clone()
+    }
+}
+fn form(body: &str) -> HashMap<String, String> {
+    let url = Url::parse(&format!("http://form/?{body}")).unwrap();
+    url.query_pairs().into_owned().collect()
+}
+async fn token(With(fake): Shared, body: String) -> axum::response::Response {
+    let form = form(&body);
+    fake.seen.lock().unwrap().push(("token", form.clone()));
+    let _held = fake.hold.acquire().await;
+    if form["client_id"] != ID || form["client_secret"] != SECRET {
+        let error = Json(json!({"error": "invalid_client"}));
+        return (StatusCode::UNAUTHORIZED, error).into_response();
+    }
+    let mut answer = json!({
+        "access_token": ACCESS, "expires_in": 3599, "token_type": "Bearer",
+        "scope": *fake.scope.lock().unwrap(),
+    });
+    if form["grant_type"] == "authorization_code" {
+        // Google itself checks that the verifier belongs to the page.
+        let page = fake.page.lock().unwrap().clone().unwrap();
+        let challenge = Sha256::digest(form["code_verifier"].as_bytes());
+        let proven = param(&page, "code_challenge") == URL_SAFE_NO_PAD.encode(challenge);
+        if form["code"] != CODE || !proven || form["redirect_uri"] != param(&page, "redirect_uri") {
+            let error = Json(json!({"error": "invalid_grant"}));
+            return (StatusCode::BAD_REQUEST, error).into_response();
+        }
+        answer["refresh_token"] = json!(REFRESH);
+    }
+    fake.answer("token", answer)
+}
+async fn revoke(With(fake): Shared, body: String) -> axum::response::Response {
+    fake.seen.lock().unwrap().push(("revoke", form(&body)));
+    fake.answer("revoke", json!({}))
+}
+async fn profile(With(fake): Shared, headers: HeaderMap) -> axum::response::Response {
+    assert_eq!(headers["authorization"], format!("Bearer {ACCESS}"));
+    let address = *fake.address.lock().unwrap();
+    fake.answer("profile", json!({ "emailAddress": address }))
+}
+fn param(url: &Url, name: &str) -> String {
+    let mut found = url.query_pairs().filter(|(key, _)| key == name);
+    let value = found.next().unwrap_or_else(|| panic!("no {name}")).1;
+    assert!(found.next().is_none(), "{name} is there twice");
+    value.into_owned()
+}
+
+struct Desk {
+    gmail: Arc<Gmail>,
+    vault: Arc<MemoryVault>,
+    google: Arc<Fake>,
+    base: String,
+}
+impl Desk {
+    async fn new() -> Self {
+        Self::with(MemoryVault::default(), SIGN_IN_TIME).await
+    }
+    async fn with(vault: MemoryVault, time: Duration) -> Self {
+        let google = Arc::new(Fake {
+            address: Mutex::new(ALEX),
+            scope: Mutex::new(SCOPE.into()),
+            instead: Mutex::default(),
+            seen: Mutex::default(),
+            hold: tokio::sync::Semaphore::new(1),
+            page: Mutex::default(),
+        });
+        let routes = Router::new()
+            .route("/token", post(token))
+            .route("/revoke", post(revoke))
+            .route("/gmail/v1/users/me/profile", get(profile))
+            .with_state(google.clone());
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+        let vault = Arc::new(vault);
+        let gmail = Self::started(&base, &vault, &google, time);
+        Self {
+            gmail,
+            vault,
+            google,
+            base,
+        }
+    }
+    fn started(
+        base: &str,
+        vault: &Arc<MemoryVault>,
+        google: &Arc<Fake>,
+        time: Duration,
+    ) -> Arc<Gmail> {
+        let browser = google.clone();
+        let open = move |page: &str| {
+            *browser.page.lock().unwrap() = Some(Url::parse(page).unwrap());
+            Ok(())
+        };
+        let mut gmail = Gmail::new(Google::at(base), vault.clone(), open);
+        gmail.sign_in_time = time;
+        Arc::new(gmail)
+    }
+    /// The app after quitting and opening it again.
+    fn reopened(&self) -> Arc<Gmail> {
+        Self::started(&self.base, &self.vault, &self.google, SIGN_IN_TIME)
+    }
+    async fn opened(&self) -> Url {
+        self.gmail.sign_in().await.unwrap();
+        self.google.page.lock().unwrap().clone().unwrap()
+    }
+    /// How the sign-in ended.
+    async fn ended(&self) -> Status {
+        for _ in 0..2000 {
+            let status = self.gmail.status().await.unwrap();
+            if !status.signing_in {
+                return status;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        panic!("the sign-in never ended");
+    }
+    async fn connected() -> Self {
+        let desk = Self::new().await;
+        desk.gmail.set_client(ID, SECRET).await.unwrap();
+        desk.agree().await;
+        desk
+    }
+    async fn agree(&self) -> Status {
+        let page = self.opened().await;
+        let query = format!("state={}&code={CODE}", param(&page, "state"));
+        assert_eq!(visit(&page, &query).await, 200);
+        self.ended().await
+    }
+}
+/// Sends raw bytes to the listener, and returns the whole answer.
+async fn send(page: &Url, request: &str) -> String {
+    let redirect = Url::parse(&param(page, "redirect_uri")).unwrap();
+    let mut stream = TcpStream::connect(("127.0.0.1", redirect.port().unwrap()))
+        .await
+        .unwrap();
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut answer = String::new();
+    let _ = stream.read_to_string(&mut answer).await;
+    answer
+}
+fn status_of(answer: &str) -> u16 {
+    let status = answer.split(' ').nth(1).unwrap_or("0");
+    status.parse().unwrap()
+}
+fn host(page: &Url) -> String {
+    param(page, "redirect_uri").replace("http://", "")
+}
+async fn visit(page: &Url, query: &str) -> u16 {
+    let request = format!("GET /?{query} HTTP/1.1\r\nHost: {}\r\n\r\n", host(page));
+    status_of(&send(page, &request).await)
+}
+
+#[tokio::test]
+async fn signing_in_asks_for_reading_only_and_stores_one_key() {
+    let desk = Desk::new().await;
+    assert_eq!(desk.gmail.status().await.unwrap(), Status::default());
+    desk.gmail
+        .set_client(&format!(" {ID}\n"), SECRET)
+        .await
+        .unwrap();
+
+    let page = desk.opened().await;
+    assert!(page.as_str().starts_with(&format!("{}/auth?", desk.base)));
+    assert_eq!(param(&page, "client_id"), ID);
+    assert_eq!(
+        param(&page, "scope"),
+        "https://www.googleapis.com/auth/gmail.readonly"
+    );
+    assert_eq!(param(&page, "response_type"), "code");
+    assert_eq!(param(&page, "code_challenge_method"), "S256");
+    assert!(param(&page, "redirect_uri").starts_with("http://127.0.0.1:"));
+    assert_eq!(param(&page, "state").len(), 43);
+    assert!(!page.as_str().contains(SECRET));
+
+    let answer = send(
+        &page,
+        &format!(
+            "GET /?state={}&code={CODE}&scope=x HTTP/1.1\r\nHost: {}\r\n\r\n",
+            param(&page, "state"),
+            host(&page)
+        ),
+    )
+    .await;
+    assert_eq!(status_of(&answer), 200);
+    // The browser's page tells nothing, and keeps nothing.
+    assert!(!answer.contains(CODE) && !answer.contains(ALEX));
+    assert!(answer.contains("no-store") && answer.contains("default-src 'none'"));
+
+    let status = desk.ended().await;
+    assert_eq!(status.account.as_deref(), Some(ALEX));
+    assert_eq!(status.problem, None);
+    let sent = desk.google.last("token");
+    assert_eq!(sent["code_verifier"].len(), 43);
+    assert!(!page.as_str().contains(&sent["code_verifier"]));
+    // Two items: the client and the key. No access token.
+    let items = desk.vault.items.lock().unwrap().clone();
+    let names: Vec<_> = items.keys().collect();
+    assert_eq!(names, ["account:alex@example.com", "client"]);
+    assert_eq!(items["account:alex@example.com"], REFRESH);
+    // The page learns no secret.
+    let shown = serde_json::to_string(&status).unwrap();
+    for secret in [SECRET, REFRESH, ACCESS, CODE, ID] {
+        assert!(!shown.contains(secret));
+    }
+    // It lasts after a restart, and is known without reading the key.
+    let reopened = desk.reopened();
+    *desk.vault.refuse.lock().unwrap() = Some("read");
+    let after = reopened.status().await.unwrap();
+    assert_eq!(after.account.as_deref(), Some(ALEX));
+}
+
+#[tokio::test]
+async fn each_sign_in_has_its_own_state_and_verifier() {
+    let desk = Desk::new().await;
+    desk.gmail.set_client(ID, SECRET).await.unwrap();
+    let first = desk.opened().await;
+    // Only one at a time.
+    assert!(desk.gmail.sign_in().await.is_err());
+    desk.gmail.cancel();
+    let second = desk.opened().await;
+    for name in ["state", "code_challenge"] {
+        assert_ne!(param(&first, name), param(&second, name));
+    }
+}
+
+#[tokio::test]
+async fn a_forged_redirect_changes_nothing() {
+    let desk = Desk::new().await;
+    desk.gmail.set_client(ID, SECRET).await.unwrap();
+    let page = desk.opened().await;
+    let (state, here) = (param(&page, "state"), host(&page));
+    let good = format!("state={state}&code={CODE}");
+    let bad = [
+        "GET /?code=theirs HTTP/1.1".to_string(),
+        "GET /?state=wrong&code=theirs HTTP/1.1".into(),
+        "GET /?state=wrong&error=access_denied HTTP/1.1".into(),
+        "GET /?state=&code=theirs HTTP/1.1".into(),
+        format!("GET /?state={state}&state=wrong&code=theirs HTTP/1.1"),
+        format!("GET /?state={state}&code=a&code=b HTTP/1.1"),
+        format!("GET /?state={state}&code=a&error=b HTTP/1.1"),
+        format!("GET /?state={state} HTTP/1.1"),
+        format!("GET /other?{good} HTTP/1.1"),
+        format!("POST /?{good} HTTP/1.1"),
+        "GET / HTTP/1.1".into(),
+        "GET /favicon.ico HTTP/1.1".into(),
+        "nonsense".into(),
+    ];
+    for request in bad {
+        let answer = send(&page, &format!("{request}\r\nHost: {here}\r\n\r\n")).await;
+        assert_eq!(status_of(&answer), 400, "{request}");
+    }
+    // A name that leads here is a website's trick, not Google's answer.
+    let port = here.split(':').nth(1).unwrap();
+    for hosts in [
+        String::new(),
+        format!("Host: evil.example:{port}\r\n"),
+        format!("Host: localhost:{port}\r\n"),
+        format!("Host: {here}\r\nHost: {here}\r\n"),
+    ] {
+        let answer = send(&page, &format!("GET /?{good} HTTP/1.1\r\n{hosts}\r\n")).await;
+        assert_eq!(status_of(&answer), 400, "{hosts}");
+    }
+    // Too long, and one that never says anything.
+    let long = format!("GET /?{good}&x={} HTTP/1.1\r\n", "x".repeat(10_000));
+    assert_eq!(send(&page, &long).await, "");
+    let port: u16 = port.parse().unwrap();
+    let _silent = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+
+    assert_eq!(desk.google.count("token"), 0);
+    assert!(desk.gmail.status().await.unwrap().signing_in);
+    // The real answer still gets through.
+    assert_eq!(visit(&page, &good).await, 200);
+    assert_eq!(desk.ended().await.account.as_deref(), Some(ALEX));
+}
+
+#[tokio::test]
+async fn a_code_needs_the_verifier_of_its_own_sign_in() {
+    let desk = Desk::new().await;
+    desk.gmail.set_client(ID, SECRET).await.unwrap();
+    let page = desk.opened().await;
+    // Somebody else's code, sent with the right state.
+    let query = format!("state={}&code=theirs", param(&page, "state"));
+    visit(&page, &query).await;
+    let status = desk.ended().await;
+    assert_eq!(status.account, None);
+    assert_eq!(status.problem, Some(Problem::Unexpected.to_string()));
+}
+
+#[tokio::test]
+async fn refusing_or_waiting_too_long_connects_nothing() {
+    let desk = Desk::new().await;
+    desk.gmail.set_client(ID, SECRET).await.unwrap();
+    let page = desk.opened().await;
+    let query = format!("state={}&error=access_denied", param(&page, "state"));
+    visit(&page, &query).await;
+    let status = desk.ended().await;
+    assert_eq!(status.problem, Some(Problem::Refused.to_string()));
+    assert_eq!(desk.google.count("token"), 0);
+
+    let slow = Desk::with(MemoryVault::default(), Duration::from_millis(50)).await;
+    slow.gmail.set_client(ID, SECRET).await.unwrap();
+    let page = slow.opened().await;
+    let status = slow.ended().await;
+    assert_eq!(status.problem, Some(Problem::TimedOut.to_string()));
+    // Nothing listens any more.
+    let port = Url::parse(&param(&page, "redirect_uri")).unwrap().port();
+    assert!(TcpStream::connect(("127.0.0.1", port.unwrap()))
+        .await
+        .is_err());
+}
+
+#[tokio::test]
+async fn more_or_less_than_reading_is_given_back() {
+    for scope in [
+        "",
+        "openid",
+        "https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.send",
+        "https://mail.google.com/",
+    ] {
+        let desk = Desk::new().await;
+        desk.gmail.set_client(ID, SECRET).await.unwrap();
+        *desk.google.scope.lock().unwrap() = scope.into();
+        let status = desk.agree().await;
+        assert_eq!(status.account, None, "{scope}");
+        assert_eq!(status.problem, Some(Problem::Scope.to_string()));
+        assert_eq!(desk.google.last("revoke")["token"], REFRESH);
+        assert!(!desk.vault.has("account:alex@example.com"));
+    }
+}
+
+#[tokio::test]
+async fn what_goes_wrong_is_said_in_plain_words_without_googles_answer() {
+    const PRIVATE: &str = "text-from-google";
+    let off = json!({"error": {"code": 403, "message": PRIVATE,
+        "errors": [{"reason": "accessNotConfigured", "message": PRIVATE}]}});
+    let cases = [
+        (
+            "token",
+            401,
+            json!({"error": "invalid_client", "error_description": PRIVATE}),
+            Problem::Client,
+        ),
+        ("token", 503, json!(PRIVATE), Problem::Busy),
+        (
+            "token",
+            200,
+            json!({"access_token": PRIVATE}),
+            Problem::Unexpected,
+        ),
+        (
+            "token",
+            200,
+            json!({"access_token": format!("{PRIVATE}\n"), "expires_in": 1, "token_type": "Bearer"}),
+            Problem::Unexpected,
+        ),
+        (
+            "token",
+            200,
+            json!({"access_token": "x".repeat(100_000), "expires_in": 1, "token_type": "Bearer"}),
+            Problem::Unexpected,
+        ),
+        ("token", 302, json!({}), Problem::Unexpected),
+        ("profile", 403, off, Problem::ApiOff),
+        ("profile", 429, json!({}), Problem::Busy),
+        (
+            "profile",
+            200,
+            json!({"emailAddress": "no address\n"}),
+            Problem::Unexpected,
+        ),
+    ];
+    for (path, status, body, problem) in cases {
+        let desk = Desk::new().await;
+        desk.gmail.set_client(ID, SECRET).await.unwrap();
+        desk.google.say(path, status, body);
+        let after = desk.agree().await;
+        assert_eq!(after.account, None);
+        assert_eq!(after.problem, Some(problem.to_string()));
+        assert!(!format!("{after:?}").contains(PRIVATE));
+        // Access that Google gave is ended again.
+        assert_eq!(desk.google.count("revoke"), usize::from(path == "profile"));
+        assert!(!desk.vault.has("account:alex@example.com"));
+    }
+}
+
+#[tokio::test]
+async fn a_sign_in_that_was_cancelled_stores_nothing() {
+    let desk = Desk::new().await;
+    desk.gmail.set_client(ID, SECRET).await.unwrap();
+    let page = desk.opened().await;
+    // Google is slow, and the user gives up meanwhile.
+    let held = desk.google.hold.acquire().await.unwrap();
+    let query = format!("state={}&code={CODE}", param(&page, "state"));
+    visit(&page, &query).await;
+    desk.google.asked("token", 1).await;
+    desk.gmail.cancel();
+    drop(held);
+    desk.google.asked("revoke", 1).await;
+    assert_eq!(desk.google.last("revoke")["token"], REFRESH);
+    assert!(!desk.vault.has("account:alex@example.com"));
+    let status = desk.gmail.status().await.unwrap();
+    assert_eq!((status.account, status.signing_in), (None, false));
+}
+
+#[tokio::test]
+async fn an_access_token_is_reused_until_it_runs_out() {
+    let desk = Desk::connected().await;
+    assert_eq!(desk.gmail.access().await.unwrap().expose(), ACCESS);
+    assert_eq!(desk.google.count("token"), 1);
+    // After a restart it is fetched with the stored key, and only once.
+    let reopened = desk.reopened();
+    let (a, b) = tokio::join!(reopened.access(), reopened.access());
+    assert!(a.is_ok() && b.is_ok());
+    assert_eq!(desk.google.count("token"), 2);
+    let sent = desk.google.last("token");
+    assert_eq!(sent["grant_type"], "refresh_token");
+    assert_eq!(sent["refresh_token"], REFRESH);
+    // One that is about to run out isn't used, and a replaced key is kept.
+    let replaced = json!({"access_token": "next", "expires_in": 30, "token_type": "Bearer",
+        "refresh_token": "next-key", "scope": SCOPE});
+    desk.google.say("token", 200, replaced);
+    let reopened = desk.reopened();
+    reopened.access().await.unwrap();
+    reopened.access().await.unwrap();
+    assert_eq!(desk.google.count("token"), 4);
+    assert_eq!(desk.google.last("token")["refresh_token"], "next-key");
+}
+
+#[tokio::test]
+async fn an_expired_sign_in_is_kept_and_can_be_renewed_for_the_same_account_only() {
+    let desk = Desk::connected().await;
+    let gmail = desk.reopened();
+    // No network, and a busy Google, are not the end of the sign-in.
+    desk.google.say("token", 503, json!({}));
+    let busy = gmail.access().await.err().unwrap();
+    assert_eq!(busy, Problem::Busy.to_string());
+    assert!(!gmail.status().await.unwrap().expired);
+
+    desk.google
+        .say("token", 400, json!({"error": "invalid_grant"}));
+    let ended = gmail.access().await.err().unwrap();
+    assert_eq!(ended, Problem::Expired.to_string());
+    let status = gmail.status().await.unwrap();
+    assert!(status.expired && status.account.as_deref() == Some(ALEX));
+    // Google isn't asked again and again.
+    let asked = desk.google.count("token");
+    assert!(gmail.access().await.is_err());
+    assert_eq!(desk.google.count("token"), asked);
+
+    let desk = Desk { gmail, ..desk };
+    desk.google.usual("token");
+    *desk.google.address.lock().unwrap() = "sam@example.com";
+    let status = desk.agree().await;
+    assert!(status.problem.unwrap().contains("another account"));
+    assert_eq!(status.account.as_deref(), Some(ALEX));
+    assert!(!desk.vault.has("account:sam@example.com"));
+
+    *desk.google.address.lock().unwrap() = ALEX;
+    let status = desk.agree().await;
+    assert!(!status.expired && status.problem.is_none());
+    assert!(desk.gmail.access().await.is_ok());
+}
+
+#[tokio::test]
+async fn disconnecting_revokes_the_key_and_deletes_it_also_without_google() {
+    let desk = Desk::connected().await;
+    // The client can't be swapped under a key that needs it.
+    assert!(desk.gmail.set_client(ID, "other").await.is_err());
+    assert!(desk.gmail.remove_client().await.is_err());
+    let done = desk.gmail.disconnect().await.unwrap();
+    assert!(done.revoked);
+    assert_eq!(desk.google.last("revoke")["token"], REFRESH);
+    assert!(!desk.vault.has("account:alex@example.com"));
+    assert_eq!(desk.gmail.status().await.unwrap().account, None);
+    assert!(desk.gmail.access().await.is_err());
+    // The client is there for the next time, until it is removed.
+    assert!(desk.vault.has("client"));
+    desk.gmail.remove_client().await.unwrap();
+    assert!(desk.vault.items.lock().unwrap().is_empty());
+
+    // A key that is already dead counts as revoked. No answer doesn't.
+    for (status, body, revoked) in [
+        (400, json!({"error": "invalid_token"}), true),
+        (400, json!({"error": "invalid_request"}), false),
+        (503, json!({}), false),
+    ] {
+        let desk = Desk::connected().await;
+        desk.google.say("revoke", status, body);
+        assert_eq!(desk.gmail.disconnect().await.unwrap().revoked, revoked);
+        assert!(!desk.vault.has("account:alex@example.com"));
+    }
+    // The key can't be read: it can't be revoked either, but it goes.
+    let desk = Desk::connected().await;
+    *desk.vault.refuse.lock().unwrap() = Some("read");
+    assert!(!desk.gmail.disconnect().await.unwrap().revoked);
+    assert!(!desk.vault.has("account:alex@example.com"));
+}
+
+#[tokio::test]
+async fn a_key_that_could_not_be_deleted_is_not_called_gone() {
+    let desk = Desk::connected().await;
+    *desk.vault.refuse.lock().unwrap() = Some("delete");
+    assert!(desk.gmail.disconnect().await.is_err());
+    let status = desk.gmail.status().await.unwrap();
+    assert_eq!(status.account.as_deref(), Some(ALEX));
+    assert!(status.expired);
+    assert!(desk.gmail.access().await.is_err());
+    *desk.vault.refuse.lock().unwrap() = None;
+    desk.gmail.disconnect().await.unwrap();
+    assert_eq!(desk.gmail.status().await.unwrap().account, None);
+}
+
+#[tokio::test]
+async fn a_disconnect_during_a_refresh_leaves_no_key_behind() {
+    let desk = Desk::connected().await;
+    let gmail = desk.reopened();
+    desk.google.say(
+        "token",
+        200,
+        json!({"access_token": ACCESS, "expires_in": 3599, "token_type": "Bearer",
+            "refresh_token": "next-key"}),
+    );
+    let held = desk.google.hold.acquire().await.unwrap();
+    let refreshing = tokio::spawn({
+        let gmail = gmail.clone();
+        async move { gmail.access().await.is_ok() }
+    });
+    desk.google.asked("token", 2).await;
+    let ending = tokio::spawn({
+        let gmail = gmail.clone();
+        async move { gmail.disconnect().await }
+    });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    drop(held);
+    assert!(refreshing.await.unwrap());
+    assert!(ending.await.unwrap().unwrap().revoked);
+    assert_eq!(desk.google.last("revoke")["token"], "next-key");
+    assert!(!desk.vault.has("account:alex@example.com"));
+    assert!(gmail.access().await.is_err());
+}
+
+#[tokio::test]
+async fn no_network_is_said_so() {
+    let vault = Arc::new(MemoryVault::default());
+    // Nothing listens there once this is dropped.
+    let port = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", port.local_addr().unwrap());
+    drop(port);
+    vault
+        .write("account:alex@example.com", &Secret::new(REFRESH))
+        .unwrap();
+    let client = json!({"id": ID, "secret": SECRET}).to_string();
+    vault.write("client", &Secret::new(client)).unwrap();
+    let gmail = Gmail::new(Google::at(&base), vault.clone(), |_| Ok(()));
+    let error = gmail.access().await.err().unwrap();
+    assert_eq!(error, Problem::Offline.to_string());
+    assert!(!gmail.status().await.unwrap().expired);
+    assert!(!gmail.disconnect().await.unwrap().revoked);
+    assert!(!vault.has("account:alex@example.com"));
+}
+
+#[tokio::test]
+async fn secrets_go_to_googles_fixed_addresses_over_https_and_nowhere_else() {
+    let real = Google::real().unwrap();
+    for address in real.addresses() {
+        let url = Url::parse(address).unwrap();
+        assert_eq!(url.scheme(), "https");
+        let host = url.host_str().unwrap();
+        assert!(host == "accounts.google.com" || host.ends_with(".googleapis.com"));
+    }
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    assert!(real.http.get(&base).send().await.is_err());
+    let nobody = tokio::time::timeout(Duration::from_millis(50), listener.accept()).await;
+    assert!(nobody.is_err(), "it connected without HTTPS");
+
+    // A redirect isn't followed.
+    let elsewhere = Arc::new(Mutex::new(0));
+    let count = elsewhere.clone();
+    let there = format!("{base}/there");
+    let routes = Router::new()
+        .route(
+            "/token",
+            post(move || async move {
+                (StatusCode::TEMPORARY_REDIRECT, [("location", there)]).into_response()
+            }),
+        )
+        .route(
+            "/there",
+            post(move || async move { *count.lock().unwrap() += 1 }),
+        );
+    tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+    let client = OAuthClient {
+        id: ID.into(),
+        secret: Secret::new(SECRET),
+    };
+    let key = Secret::new(REFRESH);
+    let answer = Google::at(&base).refresh(&client, &key).await;
+    assert_eq!(answer.err(), Some(Problem::Unexpected));
+    assert_eq!(*elsewhere.lock().unwrap(), 0);
+}
+
+#[tokio::test]
+async fn a_client_has_to_look_like_one() {
+    let desk = Desk::new().await;
+    assert!(desk.gmail.sign_in().await.is_err());
+    for (id, secret) in [
+        ("", SECRET),
+        ("alex@example.com", SECRET),
+        ("a b.apps.googleusercontent.com", SECRET),
+        (ID, ""),
+        (ID, "two words"),
+    ] {
+        assert!(desk.gmail.set_client(id, secret).await.is_err());
+    }
+    assert!(desk.vault.items.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_browser_that_does_not_open_ends_the_sign_in() {
+    let desk = Desk::new().await;
+    desk.gmail.set_client(ID, SECRET).await.unwrap();
+    let vault = desk.vault.clone();
+    let gmail = Arc::new(Gmail::new(Google::at(&desk.base), vault, |_| {
+        Err("Your browser couldn’t be opened.".into())
+    }));
+    assert!(gmail.sign_in().await.is_err());
+    assert!(!gmail.status().await.unwrap().signing_in);
+}
+
+/// The real store, in a keychain file of its own. The user's is never used.
+#[test]
+fn the_keychain_keeps_replaces_lists_and_deletes() {
+    use security_framework::os::macos::keychain::{CreateOptions, SecKeychain};
+    let folder = std::env::temp_dir().join(format!("desk-gmail-{}", crate::contract::id()));
+    std::fs::create_dir(&folder).unwrap();
+    let path = folder.join("test.keychain");
+    CreateOptions::new()
+        .password("only for this test")
+        .create(&path)
+        .unwrap();
+    let at = path.clone();
+    let vault = Keychain {
+        service: "test.flare-desk.gmail".into(),
+        open: Box::new(move || SecKeychain::open(&at)),
+    };
+    assert_eq!(vault.names(), Ok(vec![]));
+    let missing = vault.read("client").err().unwrap();
+    assert!(missing.contains("missing"));
+    vault.delete("client").unwrap();
+    vault.write("client", &Secret::new("one")).unwrap();
+    vault.write("client", &Secret::new("two")).unwrap();
+    assert_eq!(vault.read("client").unwrap().expose(), "two");
+    vault
+        .write("account:alex@example.com", &Secret::new(REFRESH))
+        .unwrap();
+    // Another app's item isn't listed.
+    SecKeychain::open(&path)
+        .unwrap()
+        .add_generic_password("another.app", "account:theirs", b"x")
+        .unwrap();
+    let mut names = vault.names().unwrap();
+    names.sort();
+    assert_eq!(names, ["account:alex@example.com", "client"]);
+    vault.delete("client").unwrap();
+    assert_eq!(vault.names().unwrap(), ["account:alex@example.com"]);
+    std::fs::remove_dir_all(&folder).unwrap();
+}

@@ -1,0 +1,225 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Mail } from "lucide-react";
+import { gmail, type GmailStatus } from "./host/gmail";
+
+const POLL_MS = 1000;
+
+function ClientForm({
+  busy,
+  onSave,
+}: {
+  busy: boolean;
+  onSave: (id: string, secret: string) => Promise<boolean>;
+}) {
+  const [id, setId] = useState("");
+  const [secret, setSecret] = useState("");
+  const ready = !!id.trim() && !!secret.trim() && !busy;
+  const save = async () => {
+    if (ready && (await onSave(id, secret))) setSecret("");
+  };
+  // Return would save the settings form that this is in.
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
+    e.preventDefault();
+    void save();
+  };
+  return (
+    <>
+      <p>
+        You need your own Google client first. The guide in docs/gmail-setup.md
+        shows how to make one.
+      </p>
+      <label>
+        Client ID
+        <input
+          autoComplete="off"
+          spellCheck={false}
+          value={id}
+          onChange={(e) => setId(e.target.value)}
+          onKeyDown={onKeyDown}
+        />
+      </label>
+      <label>
+        Client secret
+        <input
+          type="password"
+          autoComplete="off"
+          value={secret}
+          onChange={(e) => setSecret(e.target.value)}
+          onKeyDown={onKeyDown}
+        />
+      </label>
+      <button type="button" disabled={!ready} onClick={() => void save()}>
+        Save client
+      </button>
+    </>
+  );
+}
+
+/**
+ * Settings' connection to the user's Gmail. Shows nothing in an app that
+ * doesn't have it.
+ */
+export default function GmailAccount() {
+  const [status, setStatus] = useState<GmailStatus | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [asking, setAsking] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const asked = useRef(0);
+
+  const refresh = useCallback(async () => {
+    const turn = ++asked.current;
+    const next = await gmail!.status();
+    // An answer that was overtaken by a newer one is out of date.
+    if (turn === asked.current) setStatus(next);
+  }, []);
+  useEffect(() => {
+    refresh().catch((e) => {
+      // Tauri says this in builds without the command. Anything else is a
+      // real problem, such as a locked Keychain.
+      if (!/not found/i.test(String(e))) setError(String(e));
+    });
+  }, [refresh]);
+  const signingIn = !!status?.signingIn;
+  useEffect(() => {
+    if (!signingIn) return;
+    const timer = setInterval(
+      () => void refresh().catch((e) => setError(String(e))),
+      POLL_MS,
+    );
+    return () => clearInterval(timer);
+  }, [signingIn, refresh]);
+
+  const run = async (action: () => Promise<void>) => {
+    setBusy(true);
+    setError("");
+    setNotice("");
+    let done = true;
+    try {
+      await action();
+    } catch (e) {
+      setError(String(e));
+      done = false;
+    }
+    await refresh().catch((e) => setError(String(e)));
+    setBusy(false);
+    return done;
+  };
+  const disconnect = () =>
+    run(async () => {
+      const { revoked } = await gmail!.disconnect();
+      setAsking(false);
+      setNotice(
+        revoked
+          ? "Gmail is disconnected."
+          : "Gmail is disconnected here, but Google didn’t confirm it. Remove Flare Desk at myaccount.google.com/connections too.",
+      );
+    });
+
+  if (!status && !error) return null;
+  return (
+    <section className="gmail-account" aria-labelledby="gmail-title">
+      <h3 id="gmail-title">Gmail (developer preview)</h3>
+      {status?.account && (
+        <div className="gmail-connected">
+          <Mail size={14} aria-hidden="true" />
+          <div>
+            <strong>{status.account}</strong>
+            <small>
+              {status.expired
+                ? "Your sign-in has ended."
+                : "Connected. Flare Desk can read this mail, and nothing else."}
+            </small>
+          </div>
+        </div>
+      )}
+      {status && !status.client && !status.account && (
+        <ClientForm
+          busy={busy}
+          onSave={(id, secret) => run(() => gmail!.setClient(id, secret))}
+        />
+      )}
+      {status?.client && !status.account && !signingIn && (
+        <p>
+          You sign in on Google’s page in your browser. Flare Desk asks only to
+          read mail. It can’t send, change or delete any.
+        </p>
+      )}
+      {signingIn && (
+        <p role="status">
+          Finish signing in on Google’s page in your browser. It has to be done
+          within five minutes.
+        </p>
+      )}
+      {asking ? (
+        <div className="gmail-actions">
+          <p>
+            This ends Flare Desk’s access at Google and deletes its key from
+            this Mac.
+          </p>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void disconnect()}
+          >
+            {busy ? "Disconnecting…" : "Disconnect"}
+          </button>
+          {/* So that pressing Return twice changes nothing. */}
+          <button type="button" autoFocus onClick={() => setAsking(false)}>
+            Keep it
+          </button>
+        </div>
+      ) : (
+        status && (
+          <div className="gmail-actions">
+            {signingIn ? (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void run(() => gmail!.cancel())}
+              >
+                Cancel sign-in
+              </button>
+            ) : (
+              status.client &&
+              (!status.account || status.expired) && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void run(() => gmail!.signIn())}
+                >
+                  {status.account ? "Sign in again" : "Connect Gmail"}
+                </button>
+              )
+            )}
+            {status.account && !signingIn && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => setAsking(true)}
+              >
+                Disconnect…
+              </button>
+            )}
+            {status.client && !status.account && !signingIn && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void run(() => gmail!.removeClient())}
+              >
+                Remove client
+              </button>
+            )}
+          </div>
+        )
+      )}
+      {notice && <p role="status">{notice}</p>}
+      {(error || status?.problem) && (
+        <p className="error-text" role="alert">
+          {error || status?.problem}
+        </p>
+      )}
+    </section>
+  );
+}

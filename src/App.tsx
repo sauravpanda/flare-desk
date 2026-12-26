@@ -34,6 +34,7 @@ import {
 import { checkServer, NoModelError, normalizeEndpoint } from "./api";
 import { desk, desktopTools, historyFiles, nativeModels } from "./host/client";
 import { closedTwice } from "./host/closed";
+import { gmail } from "./host/gmail";
 import NativeModelFields, { fileName, type ModelState } from "./NativeModel";
 import {
   isActive,
@@ -50,6 +51,7 @@ import type { Conversation, Message, Settings, PageContext } from "./types";
 import { isExtension } from "./browser-context";
 import Companion, { PlaceSwitch, type Place } from "./Companion";
 import ContextAttachment from "./ContextAttachment";
+import GmailAccount from "./GmailAccount";
 import Onboarding from "./Onboarding";
 import ModelManager from "./ModelManager";
 import PairedPhones from "./PairedPhones";
@@ -1286,6 +1288,7 @@ function SettingsDialog({
           </>
         )}
         {desktopTools && <SharedFolders />}
+        {gmail && <GmailAccount />}
         {pairedPhones && <PairedPhones />}
         <fieldset className="appearance-choice">
           <legend>Appearance</legend>
