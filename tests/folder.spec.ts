@@ -612,27 +612,22 @@ test.describe("sharing a folder", () => {
     expect(conversation.messages[0].content).toBe("What does inbox.md say?");
   });
 
-  test("says which phone decided about a note", async ({ page }) => {
-    host.snapshot.phones = { "phone-1": "Alex's iPhone" };
-    await host.attach(page);
-    await shareFolder(page);
-    const by = page.getByText(/^(Approved|Denied) on /);
-    for (const [approve, text] of [
-      [true, "Approved on Alex's iPhone"],
-      [false, "Denied on Alex's iPhone"],
-    ] as const) {
-      await page
-        .getByRole("button", { name: /^New conversation/ })
-        .first()
-        .click();
+  for (const [approve, text] of [
+    [true, "Approved on Alex's iPhone"],
+    [false, "Denied on Alex's iPhone"],
+  ] as const)
+    test(`says who decided about a note: ${text}`, async ({ page }) => {
+      host.snapshot.phones = { "phone-1": "Alex's iPhone" };
+      await host.attach(page);
+      await shareFolder(page);
       await ask(page, "Summarize the plan");
       await expect(card(page)).toBeVisible();
+      const by = page.getByText(/^(Approved|Denied) on /);
       await expect(by).toHaveCount(0);
       host.decidesOnPhone(approve);
       await expect(by).toHaveText([text]);
       await expect(card(page)).toHaveCount(0);
-    }
-  });
+    });
   test("says that retrying a phone's message doesn't use the folder", async ({
     page,
   }) => {
