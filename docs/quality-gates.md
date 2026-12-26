@@ -314,6 +314,12 @@ The tools are off only for the answer about the named file. Eighteen cases were 
 
 No person has reviewed the verdicts. The folder workflow is still **not** release-ready.
 
+### A person's review of the verdicts
+
+`npm run review:page` turns a committed report into one HTML file, `dist-review/index.html`, on which a person says whether about fifteen answers were right. The checker's verdict appears only after each click, and the first click counts. The file works offline and stores nothing; the person copies the result out of it. It is generated, so it isn't committed.
+
+Nobody picks the answers. All answers that claim something that never happened are shown (`claimsWhatNeverHappened` in `scripts/review-page.mjs`, which looks for English phrases and can miss one). A fixed shuffle then fills each model up to five, about half of them passes. That makes the share of agreement a statement about these answers, not about the whole report. No review has been recorded yet.
+
 ## Evidence for this slice
 
 - Native fake runtime and local HTTP fixture: deterministic orchestration/transport tests only.
