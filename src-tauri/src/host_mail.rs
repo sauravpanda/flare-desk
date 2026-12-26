@@ -4,8 +4,8 @@
 //! docs/gmail.md.
 use super::*;
 use crate::{
-    gmail::Gmail,
-    gmail_api::MAX_RESULTS,
+    gmail::{Disconnected, Gmail},
+    gmail_api::{Fetched, MAX_RESULTS},
     mail_question::{ask, for_model, inbox, Ask, Search, Span, FOUND, LISTED},
     mail_text::{is_id, Mail},
     tools::estimate_tokens,
@@ -26,6 +26,18 @@ const USUAL_CONTEXT: usize = 2048;
 /// Longer than the model takes to stop.
 const STOP_TIME: Duration = Duration::from_secs(20);
 
+/// How a disconnect ended, for the page.
+#[derive(serde::Serialize)]
+pub struct Ended {
+    /// Google confirmed that the access has ended.
+    pub revoked: bool,
+    /// The key is gone from this Mac.
+    pub deleted: bool,
+    /// The answers that came from mail are gone too.
+    pub cleared: bool,
+    /// Nothing of them is left in the database's free space either.
+    pub compacted: bool,
+}
 type Allowed = Pin<Box<dyn Future<Output = bool> + Send>>;
 /// The user's mail, and what they said about sending it to a model server.
 pub struct Mailbox {
@@ -247,7 +259,7 @@ impl Host {
         let rules = format!("{rules} Today is {}.", self.day(now()));
         Ok(Ok((note, Given { rules, text })))
     }
-    async fn find_mail(&self, gmail: &Gmail, c: &Conversation) -> Result<Found, String> {
+    async fn find_mail(&self, gmail: &Arc<Gmail>, c: &Conversation) -> Result<Found, String> {
         let asked = question(c).ok_or("There is no question.")?;
         // What the last answer from mail used. A question that found nothing
         // in between doesn't count.
@@ -258,13 +270,13 @@ impl Host {
         match ask(&c.messages[asked].content, earlier.is_some(), now) {
             Ask::Search(search) => self.search_mail(gmail, search, now).await,
             Ask::Recent(span) => {
-                let mail = gmail.search(&inbox(span, now)).await?;
-                Ok(self.listed(mail, "the newest emails in your inbox", span, now))
+                let found = gmail.search(&inbox(span, now)).await?;
+                Ok(self.listed(found, "the newest emails in your inbox", span, now))
             }
             Ask::NeedsReply => {
                 let found = gmail.search(&inbox(None, now)).await?;
                 let mut threads: Vec<String> = Vec::new();
-                for mail in found.into_iter().filter(|m| !m.automatic) {
+                for mail in found.mail.into_iter().filter(|m| !m.automatic) {
                     if !threads.contains(&mail.thread) {
                         threads.push(mail.thread);
                     }
@@ -277,6 +289,10 @@ impl Host {
                 let waiting = last.filter(|mail| !mail.own && !mail.automatic).collect();
                 let what =
                     "emails in your inbox whose conversation doesn’t end with a message of yours";
+                let waiting = Fetched {
+                    mail: waiting,
+                    missing: found.missing,
+                };
                 Ok(self.listed(waiting, what, None, now))
             }
             Ask::Thread => {
@@ -287,18 +303,20 @@ impl Host {
             Ask::FollowUp => {
                 let ids = same(earlier.map_or(&[][..], |mail| mail));
                 let list = ids.len() > crate::gmail_api::MAX_READ;
-                let mail = if list {
+                let Fetched { mail, missing } = if list {
                     gmail.headers(&ids).await?
                 } else {
                     gmail.read(&ids).await?
                 };
                 if mail.is_empty() {
                     return Ok(Found::Nothing(
-                        "The emails from the last answer aren’t in Gmail any more.".into(),
+                        "The emails from the last answer aren’t in Gmail any more, or can’t be read."
+                            .into(),
                     ));
                 }
                 Ok(Found::Mail {
-                    note: "Flare Desk fetched the emails from the last answer again.".into(),
+                    note: "Flare Desk fetched the emails from the last answer again.".to_string()
+                        + &unread(missing),
                     mail,
                     words: Vec::new(),
                     list,
@@ -307,21 +325,35 @@ impl Host {
             Ask::Unclear => Ok(Found::Nothing(ASK_FOR_WHAT.into())),
         }
     }
-    async fn search_mail(&self, gmail: &Gmail, search: Search, now: u64) -> Result<Found, String> {
+    async fn search_mail(
+        &self,
+        gmail: &Arc<Gmail>,
+        search: Search,
+        now: u64,
+    ) -> Result<Found, String> {
         let shown = search.shown();
-        let mut found = gmail.search(&search.query(now)).await?;
+        let Fetched {
+            mail: mut found,
+            mut missing,
+        } = gmail.search(&search.query(now)).await?;
         let when = match search.span {
             Some(span) => self.when(Some(span)),
             None => " from the last year".into(),
         };
         let mut note = format!("Flare Desk searched Gmail for {shown}{when}.");
-        if found.is_empty() {
-            found = gmail.search(&search.wider()).await?;
+        if found.is_empty() && missing == 0 {
+            Fetched {
+                mail: found,
+                missing,
+            } = gmail.search(&search.wider()).await?;
             let when = self.when(search.span);
-            if found.is_empty() {
+            if found.is_empty() && missing == 0 {
                 return Ok(Found::Nothing(format!("Flare Desk found no {shown}{when}, also with a wider search. Try another word or name.")));
             }
             note = format!("Flare Desk found no {shown}{when}, so it looked for mail that has only some of this. It may be about something else.");
+        }
+        if found.is_empty() {
+            return Ok(Found::Nothing(format!("{note} {NONE_READ}")));
         }
         search.rank(&mut found);
         if search.whole {
@@ -330,11 +362,13 @@ impl Host {
         let count = found.len();
         found.truncate(crate::gmail_api::MAX_READ);
         let ids: Vec<_> = found.into_iter().map(|mail| mail.id).collect();
-        let mail = gmail.read(&ids).await?;
+        let Fetched {
+            mail,
+            missing: unreadable,
+        } = gmail.read(&ids).await?;
+        missing += unreadable;
         if mail.is_empty() {
-            return Ok(Found::Nothing(format!(
-                "{note} But the emails it found couldn’t be read."
-            )));
+            return Ok(Found::Nothing(format!("{note} {NONE_READ}")));
         }
         note.push_str(&if count == mail.len() {
             format!(" The model got {}.", emails(count))
@@ -346,6 +380,7 @@ impl Host {
             };
             format!(" The model got {} of {of} it found.", mail.len())
         });
+        note.push_str(&unread(missing));
         Ok(Found::Mail {
             note,
             mail,
@@ -354,12 +389,17 @@ impl Host {
         })
     }
     /// The last messages of one conversation, oldest first.
-    async fn whole_thread(&self, gmail: &Gmail, id: &str, note: String) -> Result<Found, String> {
+    async fn whole_thread(
+        &self,
+        gmail: &Arc<Gmail>,
+        id: &str,
+        note: String,
+    ) -> Result<Found, String> {
         let thread = gmail.thread(id).await?;
         let count = thread.len();
         let first = count.saturating_sub(crate::gmail_api::MAX_READ);
         let ids: Vec<_> = thread[first..].iter().map(|mail| mail.id.clone()).collect();
-        let mail = gmail.read(&ids).await?;
+        let Fetched { mail, missing } = gmail.read(&ids).await?;
         let Some(last) = mail.last() else {
             return Ok(Found::Nothing(
                 "This email conversation couldn’t be read.".into(),
@@ -375,25 +415,27 @@ impl Host {
             last.subject
         );
         Ok(Found::Mail {
-            note: format!("{note} {read}").trim().into(),
+            note: format!("{note} {read}{}", unread(missing)).trim().into(),
             mail,
             words: Vec::new(),
             list: false,
         })
     }
-    fn listed(&self, mail: Vec<Mail>, what: &str, span: Option<Span>, now: u64) -> Found {
+    fn listed(&self, found: Fetched, what: &str, span: Option<Span>, now: u64) -> Found {
         let when = self.when(Some(span.unwrap_or(Span {
             after: Some(now.saturating_sub(14 * 24 * 60 * 60)),
             before: None,
         })));
+        let Fetched { mail, missing } = found;
         if mail.is_empty() {
             return Found::Nothing(format!(
-                "Flare Desk found no {what}{when}. Newsletters and automatic mail don’t count.",
+                "Flare Desk found no {what}{when}. Newsletters and automatic mail don’t count.{}",
+                unread(missing),
                 what = what.trim_start_matches("the newest ")
             ));
         }
         Found::Mail {
-            note: format!("Flare Desk looked at {what}{when}, without newsletters and automatic mail. The model got only the beginning of each."),
+            note: format!("Flare Desk looked at {what}{when}, without newsletters and automatic mail. The model got only the beginning of each.{}", unread(missing)),
             mail,
             words: Vec::new(),
             list: true,
@@ -414,15 +456,39 @@ impl Host {
         let day = self.store.lock().unwrap().local_time(ms);
         day.unwrap_or_else(|_| "unknown   ".into())
     }
+    /// Ends the access to Gmail and clears what came from it. Quitting halfway
+    /// leaves the rest for the next start.
+    pub async fn disconnect_mail(&self) -> Result<Ended, String> {
+        let mailbox = self.mail.get().ok_or("Gmail isn’t available.")?;
+        // If even this fails, clearing now may still work.
+        let _ = self.store.lock().unwrap().forget_mail_later();
+        let ended = mailbox.gmail.disconnect().await;
+        // The user wants the answers gone, whatever became of the access.
+        let cleared = self.forget_mail().await;
+        let Disconnected { revoked, deleted } = ended?;
+        Ok(Ended {
+            revoked,
+            deleted,
+            cleared: cleared.is_ok(),
+            compacted: cleared.unwrap_or(false),
+        })
+    }
     /// Clears everything that came from mail, once no task can write it back.
-    pub async fn forget_mail(&self) -> Result<(), String> {
+    /// Says whether nothing of it is left in the database's file either.
+    pub async fn forget_mail(&self) -> Result<bool, String> {
         let until = tokio::time::Instant::now() + STOP_TIME;
         loop {
             let running = {
                 let cancel = self.cancel.lock().unwrap();
                 let mut store = self.store.lock().unwrap();
+                // An ordinary question holds the earlier answers too.
+                let holds = |id: &String| -> Result<bool, String> {
+                    let conversation = store.task(id)?.conversation_id;
+                    let tasks = store.snapshot_of(&conversation)?.tasks;
+                    Ok(uses_mail(&tasks, &conversation))
+                };
                 match cancel.as_ref() {
-                    Some((id, _)) if store.task(id)?.mail => id.clone(),
+                    Some((id, _)) if holds(id)? => id.clone(),
                     _ => return store.forget_mail(),
                 }
             };
@@ -451,6 +517,14 @@ impl Host {
             .map_err(|_| "The address is invalid.")?;
         page.set_fragment(Some(&format!("all/{thread}")));
         Ok(page.into())
+    }
+}
+const NONE_READ: &str = "But the emails it found couldn’t be read.";
+/// Said after what was found.
+fn unread(missing: usize) -> String {
+    match missing {
+        0 => String::new(),
+        _ => format!(" {} couldn’t be read.", emails(missing)),
     }
 }
 fn emails(count: usize) -> String {

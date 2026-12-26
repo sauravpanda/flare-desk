@@ -82,8 +82,8 @@ pub(crate) struct Fake {
     /// Answers for the next requests to a path, instead of the usual ones.
     instead: Mutex<HashMap<&'static str, (u16, Value)>>,
     seen: Mutex<Vec<(&'static str, HashMap<String, String>)>>,
-    /// Holds every token request until released.
-    hold: tokio::sync::Semaphore,
+    /// Holds every answer about a token until released.
+    pub(crate) hold: tokio::sync::Semaphore,
     page: Mutex<Option<Url>>,
     /// The mailbox, newest first, as the API gives it.
     pub(crate) mail: Mutex<Vec<Value>>,
@@ -106,7 +106,7 @@ impl Fake {
         seen.iter().filter(|(at, _)| *at == path).count()
     }
     /// Waits until there were this many requests to a path.
-    async fn asked(&self, path: &str, times: usize) {
+    pub(crate) async fn asked(&self, path: &str, times: usize) {
         for _ in 0..2000 {
             if self.count(path) >= times {
                 return;
@@ -152,6 +152,7 @@ async fn token(With(fake): Shared, body: String) -> axum::response::Response {
 }
 async fn revoke(With(fake): Shared, body: String) -> axum::response::Response {
     fake.seen.lock().unwrap().push(("revoke", form(&body)));
+    let _held = fake.hold.acquire().await;
     fake.answer("revoke", json!({}))
 }
 async fn profile(With(fake): Shared, headers: HeaderMap) -> axum::response::Response {
@@ -418,6 +419,9 @@ impl Desk {
         Arc::new(gmail)
     }
     /// The app after quitting and opening it again.
+    pub(crate) fn refuse(&self, calls: &'static str) {
+        *self.vault.refuse.lock().unwrap() = Some(calls);
+    }
     pub(crate) fn reopened(&self) -> Arc<Gmail> {
         Self::started(
             &self.base,
@@ -1172,6 +1176,37 @@ async fn a_disconnect_during_a_refresh_leaves_no_key_behind() {
 }
 
 #[tokio::test]
+async fn a_replaced_key_is_stored_before_a_disconnect_also_if_nobody_waits() {
+    let desk = Desk::connected().await;
+    let gmail = desk.reopened();
+    let replaced = json!({"access_token": "next", "expires_in": 3599, "token_type": "Bearer",
+        "refresh_token": "next-key", "scope": SCOPE});
+    desk.google.say("token", 200, replaced);
+    let (writing, written) = std::sync::mpsc::channel();
+    let (go_on, wait) = std::sync::mpsc::channel::<()>();
+    *desk.vault.meanwhile.lock().unwrap() = Some(Box::new(move || {
+        writing.send(()).unwrap();
+        let _ = wait.recv();
+    }));
+    // A question that has run out of time while macOS asks about the Keychain.
+    let asking = gmail.access();
+    let gave_up = tokio::time::timeout(Duration::from_millis(300), asking).await;
+    assert!(gave_up.is_err());
+    written.recv().unwrap();
+    let leaving = tokio::spawn({
+        let gmail = gmail.clone();
+        async move { gmail.disconnect().await.unwrap() }
+    });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(!leaving.is_finished());
+    go_on.send(()).unwrap();
+    let done = leaving.await.unwrap();
+    assert!(done.revoked && done.deleted);
+    assert_eq!(desk.google.last("revoke")["token"], "next-key");
+    assert!(!desk.vault.has(KEY));
+}
+
+#[tokio::test]
 async fn no_network_is_said_so() {
     let vault = Arc::new(MemoryVault::default());
     // Nothing listens there once this is dropped.
@@ -1190,6 +1225,7 @@ async fn no_network_is_said_so() {
         folder.unfinished(),
         |_| Ok(()),
     );
+    let gmail = Arc::new(gmail);
     let error = gmail.access().await.err().unwrap();
     assert_eq!(error, Problem::Offline.to_string());
     assert!(!gmail.status().await.unwrap().expired);

@@ -964,6 +964,7 @@ dependencies = [
  "flarellm-native",
  "fs2",
  "futures-util",
+ "html5ever",
  "hyper",
  "hyper-util",
  "libc",

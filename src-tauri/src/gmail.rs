@@ -470,7 +470,16 @@ impl Gmail {
         }
     }
     /// A token for the Gmail API, fetched again when the old one runs out.
-    pub async fn access(&self) -> Result<Secret, String> {
+    /// It goes on when the caller has given up: Google may just have replaced the
+    /// key, and a disconnect has to wait until the new one is stored.
+    pub async fn access(self: &Arc<Self>) -> Result<Secret, String> {
+        let gmail = self.clone();
+        let access = tokio::spawn(async move { gmail.current_access().await });
+        access
+            .await
+            .unwrap_or_else(|_| Err(Problem::Unexpected.to_string()))
+    }
+    async fn current_access(&self) -> Result<Secret, String> {
         self.load().await?;
         let _changing = self.changing.lock().await;
         let account = {
@@ -534,6 +543,16 @@ impl Gmail {
         let same = |(kept, _): &(Secret, Instant)| kept.expose() == token.expose();
         if state.access.as_ref().is_some_and(same) {
             state.access = None;
+        }
+    }
+    /// Google took neither the last access token nor this new one, so the user
+    /// has to sign in again.
+    pub(crate) fn expire(&self, token: &Secret) {
+        let mut state = self.state.lock().unwrap();
+        let same = |(kept, _): &(Secret, Instant)| kept.expose() == token.expose();
+        if state.access.as_ref().is_some_and(same) {
+            state.access = None;
+            state.expired = true;
         }
     }
     /// Ends the access at Google and deletes the key. What is here is deleted
@@ -754,11 +773,13 @@ pub mod commands {
     use super::*;
     use crate::{
         contract::{Submit, Task},
-        host::{mail::Mailbox, Host},
+        host::{
+            mail::{Ended, Mailbox},
+            Host,
+        },
         ManagedHost,
     };
     use tauri::{AppHandle, Manager, State};
-    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 
     type Shared<'a> = State<'a, Arc<Gmail>>;
     pub fn start(app: &tauri::App, host: &Host) -> Result<(), String> {
@@ -786,14 +807,7 @@ pub mod commands {
         let text = format!(
             "The answer is made by the model server at {address}. For that, it gets the text of the emails that Flare Desk found.\n\nIf this server passes text on to another computer, your mail goes there too. A model that runs inside Flare Desk keeps it on this Mac.\n\nThis counts until you quit Flare Desk."
         );
-        let dialog = app.dialog().message(text);
-        dialog
-            .title("Send text from your mail to this server?")
-            .buttons(MessageDialogButtons::OkCancelCustom(
-                "Send".into(),
-                "Don’t Send".into(),
-            ))
-            .blocking_show()
+        crate::phones::allowed(app, "Send text from your mail to this server?", text)
     }
     /// Opens a page in the user's default browser, without starting a program
     /// whose arguments others could read.
@@ -849,25 +863,17 @@ pub mod commands {
         gmail: Shared<'_>,
         host: State<'_, ManagedHost>,
     ) -> Result<Ended, String> {
+        if let Ok(host) = host.get().cloned() {
+            return host.disconnect_mail().await;
+        }
+        // The history can't be opened. The access is ended all the same.
         let Disconnected { revoked, deleted } = gmail.disconnect().await?;
-        // Nothing uses the access any more, whatever happens to the answers.
-        let host = host.get().cloned();
-        let cleared = match host {
-            Ok(host) => host.forget_mail().await.is_ok(),
-            Err(_) => false,
-        };
         Ok(Ended {
             revoked,
             deleted,
-            cleared,
+            cleared: false,
+            compacted: false,
         })
-    }
-    #[derive(serde::Serialize)]
-    pub struct Ended {
-        revoked: bool,
-        deleted: bool,
-        /// The answers that came from mail are gone too.
-        cleared: bool,
     }
     /// The same as `desk_submit`, for a question about the user's mail.
     #[tauri::command]

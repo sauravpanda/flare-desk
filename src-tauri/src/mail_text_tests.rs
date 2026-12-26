@@ -11,15 +11,26 @@ fn message(payload: Value) -> Value {
     json!({"id": "a1", "threadId": "t1", "labelIds": ["INBOX"], "internalDate": "1735120800000",
         "payload": payload})
 }
+fn read(payload: Value) -> Mail {
+    let Some(mail) = mail(&message(payload)) else {
+        panic!("the message has an ID");
+    };
+    mail
+}
 fn html(text: &str) -> String {
-    mail(&message(part("text/html", text))).unwrap().text
+    read(part("text/html", text)).text
 }
 fn plain(text: &str) -> String {
-    mail(&message(part("text/plain", text))).unwrap().text
+    read(part("text/plain", text)).text
+}
+/// The same mail in two forms.
+fn both(plain: &str, html: &str) -> Mail {
+    read(json!({"mimeType": "multipart/alternative", "parts": [
+        part("text/plain", plain), part("text/html", html)]}))
 }
 
 #[test]
-fn the_plain_part_is_preferred_and_attachments_are_only_named() {
+fn a_message_has_one_text_and_attachments_are_only_named() {
     let payload = json!({"mimeType": "multipart/mixed", "headers": [
             {"name": "from", "value": "\"Lee, Sam\" <sam@example.com>"},
             {"name": "SUBJECT", "value": "Plans\r\n for  May"}],
@@ -98,7 +109,7 @@ fn text_that_a_reader_would_not_see_is_left_out() {
 }
 
 #[test]
-fn earlier_mails_and_signatures_are_left_out() {
+fn earlier_mails_are_left_out() {
     let new = "Yes, Friday works.";
     for old in [
         "On Mon, 3 Mar 2025 at 10:00, Sam <sam@example.com> wrote:\n> Friday?\n> Sam",
@@ -107,14 +118,14 @@ fn earlier_mails_and_signatures_are_left_out() {
         "-----Original Message-----\nFrom: Sam\nFriday?",
         "From: Sam Lee\nSent: Monday\nTo: Kim\nSubject: Friday\n\nFriday?",
         "*From:* Sam\n*Date:* Monday\n*Subject:* Friday\n\nFriday?",
-        "-- \nKim Park\n+1 555 0100",
-        "Sent from my iPhone",
     ] {
         assert_eq!(plain(&format!("{new}\r\n\r\n{old}")), new, "{old}");
     }
     let quote = "<p>Yes, Friday works.</p><div>On 3 Mar 2025, Sam wrote:</div>\
         <blockquote><p>Friday?</p><div>Sam</div></blockquote>";
     assert_eq!(html(quote), new);
+    // What isn't an earlier mail stays, also below the mark of a signature.
+    assert_eq!(plain("Hi\n-- \nReally: Sunday"), "Hi\n--\nReally: Sunday");
     // Answers between the quoted lines stay.
     assert_eq!(plain("> Friday?\nYes.\n> Where?\nHere."), "Yes.\nHere.");
     // A forwarded mail is the message, and so is one that only quotes.
@@ -138,6 +149,37 @@ fn links_lose_what_could_track_the_reader() {
         plain("https://bank.example@evil.example/?x=1"),
         "[link to evil.example]"
     );
+    // The site is the one that a browser would open.
+    for (link, shown) in [
+        (
+            "https://evil.example\\@bank.example/",
+            "[link to evil.example]",
+        ),
+        (
+            "https:\\\\evil.example\\a@bank.example/",
+            "[link to evil.example]",
+        ),
+        (
+            "https://bank.example@evil.example/",
+            "[link to evil.example]",
+        ),
+        (
+            "https://evil.example\\bank.example",
+            "[link to evil.example]",
+        ),
+        ("HTTPS://track.example/c?u=alex", "[link to track.example]"),
+        ("www.track.example/c?u=alex", "[link to www.track.example]"),
+        ("Www.example.com/plan", "Www.example.com/plan"),
+        (
+            "http://a.example)https://track.example/c?u=alex",
+            "http://a.example)[link to track.example]",
+        ),
+        ("https://?u=alex", "[link]"),
+        ("İhttps://track.example/?u", "İ[link to track.example]"),
+        ("use https: here", "use https: here"),
+    ] {
+        assert_eq!(plain(link), shown, "{link}");
+    }
 }
 
 #[test]
@@ -160,6 +202,7 @@ fn a_sender_that_may_be_someone_else_is_marked() {
     for value in [
         "\"boss@example.com\" <x@evil.example>",
         "boss@example.com <x@evil.example>",
+        "\"boss＠example.com\" <x@evil.example>",
         "Sam <sam@ex\u{430}mple.com>",
         "Sam <sam@xn--exmple-4nf.com>",
         "Sam <sam>",
@@ -186,7 +229,7 @@ fn newsletters_and_own_mail_are_recognised() {
     let with = |name: &str, value: &str| {
         let mut payload = part("text/plain", "text");
         payload["headers"] = json!([{"name": name, "value": value}]);
-        mail(&message(payload)).unwrap()
+        read(payload)
     };
     assert!(with("List-Unsubscribe", "<https://x.example>").automatic);
     assert!(with("Precedence", "Bulk").automatic);
@@ -198,20 +241,111 @@ fn newsletters_and_own_mail_are_recognised() {
 }
 
 #[test]
-fn a_poor_plain_part_gives_way_to_the_html() {
-    let payload = json!({"mimeType": "multipart/alternative", "parts": [
-        part("text/plain", "Your program can't show this mail."),
-        part("text/html", &format!("<p>{}</p>", "Real text. ".repeat(20)))]});
-    assert!(mail(&message(payload))
-        .unwrap()
-        .text
-        .starts_with("Real text."));
+fn the_text_is_the_one_that_gmail_shows() {
+    let order = "Your meeting moved to Sunday. ".repeat(8);
+    let mail = both(&order, "<p>The meeting is on Friday.</p>");
+    assert_eq!(mail.text, "The meeting is on Friday.");
+    assert!(!mail.cut);
+    // A picture may say anything, so the other text can't be relied on.
+    let mail = both("On Sunday.", "<img src=\"https://example.com/a.png\">");
+    assert_eq!(mail.text, "On Sunday.");
+    assert!(mail.cut);
+    // Parts that aren't the same mail are all shown.
+    let mail = read(json!({"mimeType": "multipart/mixed", "parts": [
+        part("text/plain", "First."), part("text/html", "<p>Second.</p>")]}));
+    assert_eq!(mail.text, "First.\n\nSecond.");
+    assert!(!mail.cut);
+    // A kind of text that isn't read is said to be missing.
+    let mail = read(json!({"mimeType": "multipart/alternative", "parts": [
+        part("text/plain", "One."), part("text/x-amp-html", "Two.")]}));
+    assert!(mail.text == "One." && mail.cut);
+}
+
+#[test]
+fn text_that_a_reader_sees_is_kept_or_said_to_be_missing() {
+    for seen in [
+        "<div hidden/></div>SEEN",
+        "<svg/>SEEN",
+        "<svg><text>SEEN</text></svg>",
+        "<html><head><meta x><body>SEEN",
+        "<title>x</title>SEEN",
+        "<div style='display:none'><b></div></b>SEEN",
+        "<div style='display:none'><p>x</div>SEEN",
+        "<p hidden><b>x</b><p>SEEN",
+        "<table><tr><td hidden>x<td>SEEN</table>",
+        "<ul><li hidden>x<li>SEEN</ul>",
+        "<select><option>1</option></select><p>SEEN</p>",
+        "<noscript><b>SEEN</b></noscript>",
+        "<object>SEEN</object>",
+        "<!-- x --!>SEEN<!-- -->",
+        // What is set later or further inside counts.
+        "<div style='display:none;display:block'>SEEN</div>",
+        "<div hidden style='display:block'>SEEN</div>",
+        "<table style='font-size:0'><tr><td style='font-size:14px'>SEEN</table>",
+        "<div style='font-size:0'><font size=2>SEEN</font></div>",
+        "<div style='font-size:0'><p style='font:bold 14px/20px Arial'>SEEN</p></div>",
+        "<div style='visibility:hidden'><p style='visibility:visible'>SEEN</p></div>",
+        "<div style='color:transparent'><p style='color:#000'>SEEN</p></div>",
+        // These hide nothing outside Outlook, or without `overflow`.
+        "<div style='mso-hide:all'>SEEN</div>",
+        "<div style='max-height:0'>SEEN</div>",
+        "<table><tr><td style='height:0;overflow:hidden'>SEEN</table>",
+        "<div style='left:-9999px'>SEEN</div>",
+        "<div style='font-size:0.9em;opacity:.8'>SEEN</div>",
+    ] {
+        let mail = read(part("text/html", seen));
+        assert!(mail.text.contains("SEEN") && !mail.cut, "{seen}");
+        assert!(!mail.text.contains('<'), "{seen}");
+    }
+    // Too deep to be followed, and a quote that no earlier mail explains.
+    let deep = "<blockquote>".repeat(1000);
+    for html in [
+        format!("<p>Hi</p>{deep}x"),
+        // Only the last piece is too deep.
+        format!("Hi{}", "<u>".repeat(510)),
+        "<p>Hi</p><blockquote>On Sunday.</blockquote>".into(),
+    ] {
+        let mail = read(part("text/html", &html));
+        assert!(mail.text.starts_with("Hi") && mail.cut);
+    }
+}
+
+#[test]
+fn letters_of_other_encodings_are_kept() {
+    let bytes = b"Pay \xa3500 to M\xfcller, \x80100";
+    let with = |kind: &str| {
+        let mut part = part("text/plain", "");
+        part["body"]["data"] = json!(URL_SAFE_NO_PAD.encode(bytes));
+        part["headers"] = json!([{"name": "Content-Type", "value": kind}]);
+        read(part)
+    };
+    for kind in [
+        "text/plain; charset=\"ISO-8859-1\"; format=flowed",
+        "text/plain; charset=windows-1252",
+    ] {
+        let mail = with(kind);
+        assert_eq!(mail.text, "Pay £500 to Müller, €100");
+        assert!(!mail.cut);
+    }
+    // One that isn't known here can't turn £500 into 500.
+    let mail = with("text/plain; charset=koi8-r");
+    assert!(mail.text.starts_with("Pay \u{fffd}500") && mail.cut);
+    // Gmail may have changed the bytes, but not the header.
+    let mut done = part("text/plain", "£500");
+    done["headers"] = json!([{"name": "Content-Type", "value": "text/plain; charset=latin1"}]);
+    assert_eq!(read(done).text, "£500");
+    // Data that can't be read at all.
+    let mut broken = part("text/plain", "");
+    broken["body"]["data"] = json!("U2Vjb25k!!");
+    let mail = read(json!({"mimeType": "multipart/mixed", "parts": [
+        part("text/plain", "First."), broken]}));
+    assert!(mail.text == "First." && mail.cut);
 }
 
 #[test]
 fn broken_messages_give_what_can_be_read() {
-    assert_eq!(mail(&json!({})), None);
-    assert_eq!(mail(&json!({"id": "../x", "threadId": "t1"})), None);
+    assert!(mail(&json!({})).is_none());
+    assert!(mail(&json!({"id": "../x", "threadId": "t1"})).is_none());
     let bare = mail(&json!({"id": "a1", "threadId": "t1", "snippet": "It&#39;s fine"})).unwrap();
     assert_eq!(bare.text, "It's fine");
     let mut wrong = message(part("text/plain", ""));
@@ -221,7 +355,7 @@ fn broken_messages_give_what_can_be_read() {
     // Bytes that aren't text, and data without padding.
     let mut latin = message(part("text/plain", ""));
     latin["payload"]["body"]["data"] = json!(URL_SAFE_NO_PAD.encode(b"caf\xe9 au lait"));
-    assert_eq!(mail(&latin).unwrap().text, "caf au lait");
+    assert_eq!(mail(&latin).unwrap().text, "caf\u{fffd} au lait");
     // A text that Gmail keeps apart is said to be missing.
     let apart = json!({"mimeType": "text/plain", "body": {"attachmentId": "x", "size": 9}});
     assert!(mail(&message(apart)).unwrap().cut);
@@ -242,20 +376,24 @@ fn hostile_messages_stay_within_the_limits() {
     let parts: Vec<_> = (0..5000).map(|_| part("text/plain", "x")).collect();
     let many = json!({"mimeType": "multipart/mixed", "parts": parts});
     let many = mail(&message(many)).unwrap();
-    assert!(many.cut && many.text.lines().count() < MAX_PARTS);
+    assert!(many.cut && many.text.matches('x').count() < MAX_PARTS);
 
     let files: Vec<_> = (0..90)
         .map(|_| json!({"mimeType": "x/y", "filename": "n".repeat(5000), "body": {}}))
         .collect();
     let files = json!({"mimeType": "multipart/mixed", "parts": files});
     let files = mail(&message(files)).unwrap().attachments;
-    assert!(files.len() == MAX_ATTACHMENTS && files[0].chars().count() == MAX_NAME);
+    assert!(
+        files.len() == MAX_ATTACHMENTS + 1
+            && files[10] == "and 80 more"
+            && files[0].chars().count() == MAX_NAME
+    );
 }
 
 /// Text that would take minutes if any step went over it again and again.
 #[test]
 fn hostile_messages_take_no_longer_than_others() {
-    for unit in [
+    let units = [
         "\n",
         ">\n",
         ">\n\n",
@@ -279,15 +417,44 @@ fn hostile_messages_take_no_longer_than_others() {
         "http://",
         " ",
         "\u{200b}",
-    ] {
-        let text = unit.repeat(MAX_SOURCE / unit.len());
-        for kind in ["text/plain", "text/html"] {
-            let started = Instant::now();
-            mail(&message(part(kind, &text))).unwrap();
-            assert!(
-                started.elapsed() < Duration::from_secs(8),
-                "{kind}: {unit:?}"
-            );
+        "<p hidden>",
+        "<div><p>",
+        "<b><p>x</p>",
+        "<table>x",
+        "<a b c d e f>",
+        " a",
+        "<title>",
+        "&#x41;",
+        "<td>",
+        "<i></p>",
+        "https://a?)",
+    ];
+    let whole = |unit: &&str| unit.repeat(MAX_SOURCE / unit.len());
+    let mut texts: Vec<String> = units.iter().map(whole).collect();
+    // One tag with very many names, and a new name in every tag.
+    let names: String = (0..MAX_SOURCE / 7).map(|i| format!(" a{i:x}")).collect();
+    texts.push(format!("<a{names}>"));
+    texts.push(
+        (0..MAX_SOURCE / 12)
+            .map(|i| format!("<b a={i:x}><p>"))
+            .collect(),
+    );
+    std::thread::scope(|scope| {
+        for texts in texts.chunks(texts.len().div_ceil(4)) {
+            scope.spawn(move || {
+                for text in texts {
+                    for kind in ["text/plain", "text/html"] {
+                        let started = Instant::now();
+                        read(part(kind, text));
+                        let took = started.elapsed();
+                        assert!(
+                            took < Duration::from_secs(8),
+                            "{kind}: {:?}",
+                            text.chars().take(12).collect::<String>()
+                        );
+                    }
+                }
+            });
         }
-    }
+    });
 }

@@ -34,6 +34,7 @@ class Host {
   revoked = true;
   deleted = true;
   cleared = true;
+  compacted = true;
   conversations: any[] = [];
   tasks: any[] = [];
   grants: any[] = [];
@@ -98,7 +99,11 @@ class Host {
           revoked: this.revoked,
           deleted: this.deleted,
           cleared: this.cleared,
+          compacted: this.compacted,
         };
+      case "desk_delete":
+        this.conversations = [];
+        return this.compacted;
       case "gmail_ask":
       case "desk_submit":
         return this.answer(args.input, command === "gmail_ask");
@@ -357,8 +362,30 @@ test("says what disconnecting removes, and what it couldn't", async ({
   await expect(gmail).toContainText("Every answer that used your mail is");
   await expect(gmail).toContainText("Copies in your backups are not removed");
   await gmail.getByRole("button", { name: "Disconnect", exact: true }).click();
-  await expect(gmail.getByRole("status")).toContainText(
-    "Delete those conversations yourself.",
+  const said = gmail.getByRole("status");
+  await expect(said).toContainText("tries again when it next opens");
+  // Removed, but maybe not from the file yet.
+  Object.assign(host.status, { account: "alex@example.com" });
+  Object.assign(host, { cleared: true, compacted: false });
+  await page.getByRole("button", { name: "Close settings" }).click();
+  await page.getByRole("button", { name: "Settings v0.1" }).click();
+  await gmail.getByRole("button", { name: "Disconnect…" }).click();
+  await gmail.getByRole("button", { name: "Disconnect", exact: true }).click();
+  await expect(said).toContainText("Answers from your mail are removed.");
+  await expect(said).toContainText("until Flare Desk opens again");
+});
+
+test("says when parts of a deleted conversation may stay", async ({ page }) => {
+  const host = new Host(page);
+  host.conversations = [
+    { id: "c1", title: "Invoice", messages: [], updatedAt: 1 },
+  ];
+  host.compacted = false;
+  await host.open();
+  await page.getByRole("button", { name: "Close settings" }).click();
+  await page.getByRole("button", { name: "Delete Invoice" }).click();
+  await expect(page.getByRole("alert")).toContainText(
+    "The conversation is deleted. Parts of the text may stay",
   );
 });
 

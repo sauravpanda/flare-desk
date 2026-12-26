@@ -20,6 +20,10 @@ export type GmailStatus = {
 };
 
 /** Only macOS debug builds have these commands so far. */
+/** Said when text from mail was removed, but the storage couldn't be compacted. */
+export const LEFT_IN_STORAGE =
+  "Parts of the text may stay in the app’s storage until Flare Desk opens again.";
+
 export const gmail = desktopTools
   ? {
       status: () => invoke<GmailStatus>("gmail_status"),
@@ -33,12 +37,14 @@ export const gmail = desktopTools
       /**
        * Not revoked means that Google didn't confirm it, not deleted that the
        * key is still on this Mac, and not cleared that answers from mail are.
+       * Not compacted means that parts of them may be in the storage's file.
        */
       disconnect: async () => {
         const ended = await invoke<{
           revoked: boolean;
           deleted: boolean;
           cleared: boolean;
+          compacted: boolean;
         }>("gmail_disconnect");
         await desk.refresh();
         return ended;

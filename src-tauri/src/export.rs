@@ -5,7 +5,7 @@
 use crate::{
     contract::*,
     remote::REMOTE_KEY,
-    store::{forget_mail, validate_conversation, Store},
+    store::{forget_error, forget_mail, validate_conversation, Store},
 };
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -97,12 +97,17 @@ pub fn export(store: &Store) -> Result<Export, String> {
         .collect::<Result<_, _>>()
         .map_err(storage)?;
     let mut conversations = snapshot.conversations;
+    let mut used_mail = HashSet::new();
     for c in &mut conversations {
         detach_messages(c);
         // A file is out of reach when the user disconnects Gmail.
-        forget_mail(c, &snapshot.tasks);
+        if forget_mail(c, &snapshot.tasks) {
+            used_mail.insert(c.id.clone());
+        }
     }
     let mut tasks = snapshot.tasks;
+    let forgotten = |task: &&mut Task| used_mail.contains(&task.conversation_id);
+    tasks.iter_mut().filter(forgotten).for_each(forget_error);
     tasks.iter_mut().for_each(detach);
     let mut approvals = snapshot.approvals;
     approvals.iter_mut().for_each(|a| a.decided_by = None);
@@ -227,11 +232,14 @@ pub fn import(store: &mut Store, file: Export) -> Result<ImportReport, String> {
     let mut report = ImportReport::default();
     let tx = store.db.transaction().map_err(storage)?;
     let mut added = HashSet::new();
+    let mut used_mail = HashSet::new();
     // The newest conversation comes first in the file and last in the table.
     for c in file.conversations.iter().rev() {
         let mut c = c.clone();
         detach_messages(&mut c);
-        forget_mail(&mut c, &file.tasks);
+        if forget_mail(&mut c, &file.tasks) {
+            used_mail.insert(c.id.clone());
+        }
         let existing: Option<String> = tx
             .query_row("SELECT data FROM conversations WHERE id=?1", [&c.id], |r| {
                 r.get(0)
@@ -263,6 +271,9 @@ pub fn import(store: &mut Store, file: Export) -> Result<ImportReport, String> {
         }
         let mut task = task.clone();
         detach(&mut task);
+        if used_mail.contains(&task.conversation_id) {
+            forget_error(&mut task);
+        }
         let unfinished =
             task.state.active() || task.state == Status::WaitingForApproval || task.needs_review;
         if unfinished {

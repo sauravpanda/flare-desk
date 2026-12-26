@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Mail } from "lucide-react";
-import { gmail, type GmailStatus } from "./host/gmail";
+import { gmail, LEFT_IN_STORAGE, type GmailStatus } from "./host/gmail";
 
 const POLL_MS = 1000;
 const notConfirmed =
@@ -110,15 +110,19 @@ export default function GmailAccount() {
   };
   const disconnect = () =>
     run(async () => {
-      const { revoked, deleted, cleared } = await gmail!.disconnect();
+      const { revoked, deleted, cleared, compacted } =
+        await gmail!.disconnect();
       setAsking(false);
       // What is left of a key that wasn't deleted is in the status.
       const gone = revoked
         ? "Gmail is disconnected. Google ended the access."
         : `Gmail is disconnected here, but ${notConfirmed}`;
       const kept =
-        "Answers from your mail couldn’t be removed. Delete those conversations yourself.";
-      setNotice([deleted && gone, !cleared && kept].filter(Boolean).join(" "));
+        "Answers from your mail couldn’t be removed yet. Flare Desk tries again when it next opens. You can also delete those conversations yourself.";
+      const left = cleared
+        ? !compacted && `Answers from your mail are removed. ${LEFT_IN_STORAGE}`
+        : kept;
+      setNotice([deleted && gone, left].filter(Boolean).join(" "));
     });
 
   if (!status && !error) return null;

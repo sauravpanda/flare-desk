@@ -89,6 +89,7 @@ enum Flow {
     Done,
 }
 const TOOLS_DISABLED: &str = "Unknown or unauthorized tool rejected; tools are disabled for this task. Share a folder to enable them.";
+const NO_ERROR_WITH_MAIL: &str = "The model couldn’t finish this answer. What it reported isn’t shown, because it may repeat your mail. Check the model in Settings, then retry.";
 const STILL_WRITING: &str = "Flare Desk is still trying to write a note. Try again in a moment. If this doesn't change, quit and reopen Flare Desk.";
 const OVER_BUDGET: &str = "Task exceeds the supported input or step budget.";
 const NEEDS_REVIEW: &str =
@@ -1664,7 +1665,14 @@ impl Host {
                     return match result {
                         Ok(()) => Ok(Flow::Continue),
                         Err(error) => {
-                            task.error = Some(error);
+                            // A server can repeat what it was sent, and the
+                            // error is stored and exported.
+                            let tasks = self.store.lock().unwrap().snapshot_of(&c.id)?.tasks;
+                            task.error = Some(if uses_mail(&tasks, &c.id) {
+                                NO_ERROR_WITH_MAIL.into()
+                            } else {
+                                error
+                            });
                             self.persist(task, c, Some(Status::Failed), "finished")?;
                             if task.state == Status::Cancelling {
                                 c.messages.last_mut().unwrap().interrupted = true;
@@ -1851,6 +1859,11 @@ fn keep_authors(c: &mut Conversation, snapshot: &Snapshot) {
     let stored: std::collections::HashMap<_, _> = stored.iter().map(|m| (&m.id, m)).collect();
     for m in &mut c.messages {
         let known = stored.get(&m.id);
+        // A page that is behind must not bring back what was cleared.
+        if let Some(known) = known.filter(|k| k.content == crate::store::MAIL_FORGOTTEN) {
+            *m = (*known).clone();
+            continue;
+        }
         m.phone = known.and_then(|k| k.phone.clone());
         m.mail = known.and_then(|k| k.mail.clone());
     }

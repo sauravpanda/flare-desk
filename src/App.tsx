@@ -35,7 +35,7 @@ import {
 import { checkServer, NoModelError, normalizeEndpoint } from "./api";
 import { desk, desktopTools, historyFiles, nativeModels } from "./host/client";
 import { closedTwice } from "./host/closed";
-import { gmail } from "./host/gmail";
+import { gmail, LEFT_IN_STORAGE } from "./host/gmail";
 import NativeModelFields, { fileName, type ModelState } from "./NativeModel";
 import {
   isActive,
@@ -603,6 +603,12 @@ export default function App() {
                   onClick={() => {
                     void desk
                       .deleteConversation(c.id)
+                      .then((gone) => {
+                        if (gone === false)
+                          setError(
+                            `The conversation is deleted. ${LEFT_IN_STORAGE}`,
+                          );
+                      })
                       .catch((e) => setError(String(e)));
                     if (activeId === c.id) {
                       setActiveId(null);

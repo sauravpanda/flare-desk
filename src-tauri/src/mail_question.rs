@@ -471,26 +471,41 @@ pub fn for_model(
         out.push_str(&format!(
             "From: {from}\nDate: {}\nSubject: {}\n",
             day(mail.date),
-            mail.subject
+            defused(&mail.subject)
         ));
         if !mail.attachments.is_empty() {
             let names = mail.attachments.join(", ");
-            out.push_str(&format!("Attached, not opened: {names}\n"));
+            out.push_str(&format!("Attached, not opened: {}\n", defused(&names)));
         }
         out.push('\n');
-        // A mail can't begin another one.
-        out.push_str(&text.replace("===", "=="));
+        out.push_str(&defused(&text));
     }
     (out, cut)
+}
+/// The app marks where an email begins and where the last one ends with three
+/// of these. A mail can't: longer runs become shorter, whatever their form.
+fn defused(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut run = 0;
+    for c in text.chars() {
+        run = match c {
+            '=' | '＝' | '﹦' | '═' | '⹀' => run + 1,
+            _ => 0,
+        };
+        if run < 3 {
+            out.push(c);
+        }
+    }
+    out
 }
 fn sender_line(mail: &Mail) -> String {
     let address = &mail.from.address;
     // A name with another address in it would only mislead the model.
-    if mail.from.name.is_empty() || mail.from.suspicious {
+    defused(&if mail.from.name.is_empty() || mail.from.suspicious {
         address.clone()
     } else {
         format!("{} <{address}>", mail.from.name)
-    }
+    })
 }
 /// The part of a text that fits. It begins where a word of the question is, if
 /// that would be left out otherwise.

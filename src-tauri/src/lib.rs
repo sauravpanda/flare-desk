@@ -41,6 +41,8 @@ mod approval_key_test;
 #[cfg_attr(test, allow(dead_code))]
 mod lock_test;
 #[cfg(all(target_os = "macos", any(test, debug_assertions)))]
+mod mail_html;
+#[cfg(all(target_os = "macos", any(test, debug_assertions)))]
 mod mail_question;
 #[cfg(all(target_os = "macos", any(test, debug_assertions)))]
 mod mail_text;
@@ -251,7 +253,7 @@ fn desk_settings(host: tauri::State<ManagedHost>, settings: Settings) -> Result<
     host.get()?.store.lock().unwrap().settings(settings)
 }
 #[tauri::command]
-fn desk_delete(host: tauri::State<ManagedHost>, conversation_id: String) -> Result<(), String> {
+fn desk_delete(host: tauri::State<ManagedHost>, conversation_id: String) -> Result<bool, String> {
     host.get()?.store.lock().unwrap().delete(&conversation_id)
 }
 /// Shares a folder the user picked with the file tools, on this device only.
