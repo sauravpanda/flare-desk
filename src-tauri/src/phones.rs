@@ -292,6 +292,12 @@ fn message(question: &PairingQuestion) -> String {
         question.login
     )
 }
+/// Asks the user about something else than a phone, in the same way.
+#[cfg(target_os = "macos")]
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) fn allowed(app: &AppHandle, title: &str, message: String) -> bool {
+    matches!(put(app, title, message, true), Ok(Answer::Allow))
+}
 /// Anything but a press of the Allow button refuses.
 fn answer(pressed: &MessageDialogResult) -> Answer {
     match pressed {
@@ -412,6 +418,10 @@ mod tests {
         }
         // And every question is asked with the same buttons.
         assert_eq!(here.matches(".buttons(buttons())").count(), 1);
+        // So is the one about sending mail to a model server.
+        let gmail = include_str!("gmail.rs");
+        assert_eq!(gmail.matches("crate::phones::allowed(").count(), 1);
+        assert!(!gmail.contains("blocking_show") && !gmail.contains("tauri_plugin_dialog"));
     }
     #[test]
     fn dialogs_come_one_after_another_with_a_pause() {

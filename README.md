@@ -32,7 +32,7 @@ _The interface in the browser preview. The reply is scripted demo text, not mode
 
   The laptop side also has to be started with `FLARE_DESK_PHONE_ACCESS=1`. Read [Testing on a real iPhone](docs/real-device-test.md) first: using Tailscale's HTTPS puts the laptop's Tailscale name in a public log for good.
 
-- **Gmail (macOS).** You can connect one account with read-only access, and disconnect it. The code to fetch mail exists, but **you can't ask about your mail yet**. You need [your own Google Cloud project](docs/gmail-setup.md). Whether [Google's rules for AI tools](docs/gmail.md#googles-rules-for-ai-tools) allow this is an open question to settle before any release.
+- **Gmail (macOS).** Connect one account with read-only access and ask about your mail. The app finds the emails, and the model only reads them. Check its answers: in a [test with made-up mail](docs/gmail.md#results), both models got some wrong, and the Fast one repeated an order planted in an email. You need [your own Google Cloud project](docs/gmail-setup.md). Whether [Google's rules for AI tools](docs/gmail.md#googles-rules-for-ai-tools) allow this is an open question to settle before any release.
 - **Phone control (Android).** A developer screen can read the screen and tap, type and swipe. The model can't use it. See [Phone control](docs/phone-control.md).
 
 ## Quick start
@@ -173,7 +173,7 @@ Further reading:
 - [Chrome extension](docs/chrome-extension.md): page capture, permissions and test results
 - [Device pairing](docs/device-pairing.md): how a phone and a laptop trust each other, and what a phone may do
 - [Testing on a real iPhone](docs/real-device-test.md): the steps nobody has run yet
-- [Reading Gmail](docs/gmail.md): the design, and what is built
+- [Reading Gmail](docs/gmail.md): how questions about mail work, and test results
 
 ## Roadmap
 

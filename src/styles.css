@@ -1744,6 +1744,7 @@ details code {
 /* Folder tools: the shared-folder chip, tool activity rows, and the approval
    card for a proposed note. */
 .folder-share,
+.mail-toggle,
 .folder-chip {
   display: inline-flex;
   align-items: center;
@@ -1757,8 +1758,17 @@ details code {
   font-size: 10px;
   line-height: 1;
 }
-.folder-share:hover:not(:disabled) {
+.folder-share:hover:not(:disabled),
+.mail-toggle:hover:not(:disabled) {
   border-color: var(--border-accent);
+}
+.mail-toggle {
+  color: var(--text-muted);
+}
+.mail-toggle[aria-pressed="true"] {
+  border-color: var(--border-accent);
+  background: var(--surface-selected);
+  color: var(--accent);
 }
 .folder-chip > span {
   overflow: hidden;
@@ -2793,4 +2803,68 @@ html.scanning #root {
   min-height: 44px;
   padding: 0 24px;
   font-size: 15px;
+}
+/* The emails that an answer was made from, above that answer. */
+.mail-used {
+  margin: 0 0 14px 44px;
+  padding: 6px 12px;
+  border-left: 2px solid var(--border-subtle);
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.mail-used p {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0;
+}
+.mail-used p svg {
+  flex: none;
+  position: relative;
+  top: 2px;
+}
+.mail-used ul {
+  display: grid;
+  gap: 8px;
+  margin: 8px 0;
+  padding: 0;
+  list-style: none;
+}
+.mail-used li {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: var(--surface-muted);
+}
+.mail-used li div {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.mail-used strong {
+  color: var(--text-strong);
+  font-weight: 600;
+}
+.mail-used small {
+  color: var(--text-muted);
+}
+.mail-used button {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--accent);
+  font-size: 11px;
+}
+.mail-used button:hover {
+  border-color: var(--border-accent);
 }

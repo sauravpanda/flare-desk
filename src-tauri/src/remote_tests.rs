@@ -610,6 +610,8 @@ fn task() -> Task {
         review: None,
         remote: None,
         limited: false,
+        mail: false,
+        cleared: Vec::new(),
     }
 }
 fn approval() -> Approval {

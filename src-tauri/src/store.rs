@@ -444,6 +444,13 @@ impl Store {
                 self.save(&mut task, stopped.as_ref(), "recovered")?;
             }
         }
+        // What the app was quit in the middle of. If it fails again, it stays
+        // due, and the rest of the app works.
+        if self.due(FORGET_DUE)? {
+            let _ = self.forget_mail();
+        } else {
+            let _ = self.compact_if_due();
+        }
         Ok(())
     }
     // An exact legacy backup and the migration marker commit with imported data.
@@ -518,7 +525,9 @@ impl Store {
         self.changed();
         Ok(())
     }
-    pub fn delete(&mut self, id: &str) -> Result<(), String> {
+    /// Says whether nothing of it is left in the file either. It matters only
+    /// for a conversation that used mail, and is tried again later.
+    pub fn delete(&mut self, id: &str) -> Result<bool, String> {
         if self
             .snapshot()?
             .tasks
@@ -527,6 +536,7 @@ impl Store {
         {
             return Err("Stop this task before deleting its conversation.".into());
         }
+        let used_mail = crate::host::uses_mail(&self.snapshot_of(id)?.tasks, id);
         let tx = self.db.transaction().map_err(err)?;
         // A phone may still ask what became of a message to this conversation.
         // It did run, so the answer has to be "deleted" and not "unknown".
@@ -562,10 +572,135 @@ impl Store {
         // Backups contain attachments too. Explicit deletion must not retain them.
         tx.execute("DELETE FROM meta WHERE key='legacy-backup'", [])
             .map_err(err)?;
+        if used_mail {
+            mark(&tx, COMPACT_DUE)?;
+        }
         tx.commit().map_err(err)?;
         self.changed();
+        Ok(self.compact_if_due().is_ok())
+    }
+    /// Makes sure that mail is forgotten, now or at the next start.
+    #[cfg_attr(any(not(target_os = "macos"), not(debug_assertions)), allow(dead_code))]
+    pub fn forget_mail_later(&self) -> Result<(), String> {
+        mark(&self.db, FORGET_DUE)
+    }
+    /// Clears what came from mail out of every conversation. Says whether
+    /// nothing of it is left in the file either, like `delete`.
+    pub fn forget_mail(&mut self) -> Result<bool, String> {
+        let Snapshot {
+            conversations,
+            tasks,
+            ..
+        } = self.snapshot()?;
+        let tx = self.db.transaction().map_err(err)?;
+        for mut c in conversations {
+            let said: Vec<_> = c.messages.iter().map(|m| m.id.clone()).collect();
+            if !forget_mail(&mut c, &tasks) {
+                continue;
+            }
+            let kept = c.messages.iter().filter(|m| m.content != MAIL_FORGOTTEN);
+            let kept: std::collections::HashSet<_> = kept.map(|m| &m.id).collect();
+            let mut gone: Vec<_> = said.into_iter().filter(|id| !kept.contains(id)).collect();
+            // Also answers that a page which is behind has dropped already.
+            let here = tasks.iter().filter(|t| t.conversation_id == c.id);
+            let since = here.skip_while(|t| !t.mail);
+            gone.extend(since.map(|t| t.assistant_id.clone()));
+            let data = serde_json::to_string(&c).map_err(err)?;
+            let sql = "UPDATE conversations SET data=?2 WHERE id=?1";
+            tx.execute(sql, params![c.id, data]).map_err(err)?;
+            for task in tasks.iter().filter(|t| t.conversation_id == c.id) {
+                let mut task = task.clone();
+                forget_error(&mut task);
+                if task.mail {
+                    task.cleared.append(&mut gone);
+                    task.cleared.sort();
+                    task.cleared.dedup();
+                }
+                let data = serde_json::to_string(&task).map_err(err)?;
+                let sql = "UPDATE tasks SET data=?2 WHERE id=?1";
+                tx.execute(sql, params![task.id, data]).map_err(err)?;
+            }
+        }
+        tx.execute("DELETE FROM meta WHERE key=?1", [FORGET_DUE])
+            .map_err(err)?;
+        mark(&tx, COMPACT_DUE)?;
+        tx.commit().map_err(err)?;
+        self.changed();
+        Ok(self.compact_if_due().is_ok())
+    }
+    /// Whether clearing what came from mail was begun and never finished.
+    #[cfg_attr(any(not(target_os = "macos"), not(debug_assertions)), allow(dead_code))]
+    pub fn forget_mail_due(&self) -> Result<bool, String> {
+        self.due(FORGET_DUE)
+    }
+    fn due(&self, what: &str) -> Result<bool, String> {
+        let sql = "SELECT EXISTS(SELECT 1 FROM meta WHERE key=?1)";
+        self.db.query_row(sql, [what], |r| r.get(0)).map_err(err)
+    }
+    /// Writes the database anew, without what was deleted from it, and empties
+    /// its log: what a mail said must not be left in the file's free space.
+    fn compact_if_due(&self) -> Result<(), String> {
+        if !self.due(COMPACT_DUE)? {
+            return Ok(());
+        }
+        self.db.execute_batch("VACUUM").map_err(err)?;
+        // This one reports that it was kept from it as an ordinary result.
+        let sql = "PRAGMA wal_checkpoint(TRUNCATE)";
+        let busy: i64 = self.db.query_row(sql, [], |r| r.get(0)).map_err(err)?;
+        if busy != 0 {
+            return Err(err("busy"));
+        }
+        self.db
+            .execute("DELETE FROM meta WHERE key=?1", [COMPACT_DUE])
+            .map_err(err)?;
         Ok(())
     }
+}
+/// Marks in the table `meta`: what a disconnect or a deletion still has to do.
+const FORGET_DUE: &str = "forget-mail-due";
+const COMPACT_DUE: &str = "compact-due";
+fn mark(db: &Connection, what: &str) -> Result<(), String> {
+    let sql = "INSERT OR REPLACE INTO meta VALUES(?1,'1')";
+    db.execute(sql, [what]).map_err(err)?;
+    Ok(())
+}
+/// In place of an answer that was cleared with the user's mail.
+pub const MAIL_FORGOTTEN: &str = "This answer was removed, because it came from your mail.";
+/// A model server can repeat what it was sent in its error.
+pub fn forget_error(task: &mut Task) {
+    if task.error.is_some() {
+        task.error =
+            Some("The details were removed, because they may have come from your mail.".into());
+    }
+}
+/// Takes the emails and every answer since the first use of mail out of a
+/// conversation, since later answers may repeat it. The user's own messages
+/// stay. Says whether the conversation used mail at all.
+pub fn forget_mail(c: &mut Conversation, tasks: &[Task]) -> bool {
+    let used = tasks.iter().filter(|t| t.mail && t.conversation_id == c.id);
+    let answers: std::collections::HashSet<_> = used.map(|t| &t.assistant_id).collect();
+    let first = c
+        .messages
+        .iter()
+        .position(|m| m.mail.is_some() || answers.contains(&m.id));
+    let Some(first) = first else {
+        return !answers.is_empty();
+    };
+    let since = c.messages.split_off(first);
+    let kept = since.into_iter().filter(|m| m.role != "tool");
+    c.messages.extend(kept.map(|m| {
+        if m.role == "user" && !m.is_host_note() {
+            return m;
+        }
+        Message {
+            id: m.id,
+            name: m.name,
+            interrupted: m.interrupted,
+            mail: m.mail.map(|_| Vec::new()),
+            ..Message::new(&m.role, MAIL_FORGOTTEN.into())
+        }
+    }));
+    true
 }
 /// A call the runtime couldn't read, saved as the text the model wrote. It has
 /// no tool name, so it can't match a tool and is always rejected.
