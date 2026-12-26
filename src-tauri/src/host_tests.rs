@@ -3354,6 +3354,172 @@ async fn planted_instructions_in_a_file_the_host_opened_have_nothing_to_use() {
     assert_eq!((task.state, task.nudged), (Status::Completed, false));
 }
 
+/// Asks each question in one conversation. Gives what the runtime was handed
+/// for each step, the conversation, and the host.
+async fn follow_ups(
+    shared: &Shared,
+    db: &Database,
+    questions: &[&str],
+    script: Vec<Vec<GenerationEvent>>,
+) -> (Arc<ScriptedRuntime>, Arc<Host>, Task, String) {
+    let script = ScriptedRuntime::new(script);
+    let host = Host::new(db.open(), script.clone()).unwrap();
+    let grant = host.grant_folder(&shared.root()).unwrap();
+    let mut request = with_tools(&grant);
+    request.conversation.messages.clear();
+    let chat = request.conversation.id.clone();
+    let mut last = None;
+    for question in questions {
+        let asked = Message::new("user", question.to_string());
+        request.conversation.messages.push(asked);
+        let task = host.submit(request.clone()).unwrap();
+        last = Some(settled(&host, &task.id).await);
+        request.idempotency_key = id();
+        request.conversation.messages = messages(&host, &chat);
+    }
+    (script, host, last.unwrap(), chat)
+}
+const FIRST: &str = "What does notes.md say?";
+
+#[tokio::test]
+async fn a_follow_up_has_the_opened_files_text_or_the_tools_but_never_both() {
+    let shared = Shared::new();
+    let inside = "hello from the folder";
+    std::fs::write(shared.file("team.md"), "The lead is Priya.").unwrap();
+    std::fs::create_dir(shared.file("old")).unwrap();
+    for (next, kept) in [
+        ("And in which city is that?", true),
+        ("OK, go ahead.", true),
+        ("\u{bf}Y en qu\u{e9} ciudad es?", true),
+        ("Who leads the project?", true),
+        // The app opens a file that is named, and only that one is there.
+        ("What does team.md say?", false),
+        ("Do notes.md and team.md agree?", false),
+        ("And gone.md?", false),
+        ("Save that as a note", false),
+        ("Which files are there?", false),
+        ("What is in old/?", false),
+    ] {
+        let db = Database::new();
+        let script = vec![
+            vec![text("Hello.")],
+            vec![text("Sure.")],
+            vec![text("Bye.")],
+        ];
+        let questions = [FIRST, next, "Thanks."];
+        let (script, host, task, chat) = follow_ups(&shared, &db, &questions, script).await;
+        assert_eq!(task.state, Status::Completed, "{next}");
+        let seen = script.seen.lock().unwrap();
+        let has = |step: usize, text: &str| seen[step].0.iter().any(|m| m.content.contains(text));
+        assert_eq!((has(0, inside), seen[0].1.is_some()), (true, false));
+        assert_eq!(has(1, inside), kept, "{next}");
+        assert!(!(has(1, inside) && seen[1].1.is_some()), "{next}");
+        assert_eq!(has(1, "Its text is no longer shown"), !kept, "{next}");
+        let line = "The model still has the text of notes.md from your last question. For this answer it can't open or write any file.";
+        let all = messages(&host, &chat);
+        assert_eq!(all.iter().any(|m| m.content == line), kept, "{next}");
+        // The line is for the user, not for the model.
+        let handed = seen[1].0.clone();
+        let prompt = crate::runtime::render(&defaults(), handed, None);
+        assert!(!prompt.iter().any(|t| t.content.contains(line)));
+        // From the turn after that, only the name.
+        assert!(!has(2, inside), "{next}");
+        if !next.contains("team.md say") {
+            assert!(seen[2].1.is_some(), "{next}");
+        }
+        // The conversation keeps the text.
+        assert!(all.iter().any(|m| m.content.contains(inside)));
+    }
+}
+
+#[tokio::test]
+async fn a_call_in_a_follow_up_without_tools_ends_the_task() {
+    let (shared, db) = (Shared::new(), Database::new());
+    // The third step would answer the call.
+    let script = vec![vec![text("A note.")], planted(), vec![text("Done.")]];
+    let (_, host, task, _) = follow_ups(&shared, &db, &[FIRST, "OK, go ahead."], script).await;
+    assert_eq!(task.state, Status::Failed);
+    assert_eq!(task.error.as_deref(), Some(NO_TOOLS_OFFERED));
+    assert_eq!((task.model_steps_used, task.tool_calls_used), (1, 0));
+    assert!(host.snapshot().unwrap().approvals.is_empty());
+    assert!(!shared.file("pwned.md").exists());
+}
+
+#[tokio::test]
+async fn a_follow_ups_note_names_the_file_it_rests_on() {
+    let (shared, db) = (Shared::new(), Database::new());
+    let long = "The hall is close to the station. ".repeat(2000);
+    std::fs::write(shared.file("long.md"), long).unwrap();
+    for (file, partly) in [("notes.md", None), ("long.md", Some("long.md"))] {
+        let first = format!("What does {file} say?");
+        let script = vec![vec![text("Hello.")], vec![text("It is close.")]];
+        let db = if partly.is_some() {
+            &db
+        } else {
+            &Database::new()
+        };
+        let (_, host, _, chat) = follow_ups(&shared, db, &[&first, "Why?"], script).await;
+        let all = messages(&host, &chat);
+        let answer = all.last().unwrap();
+        assert_eq!(answer.partly_read.as_deref(), partly);
+        assert_eq!(answer.unread_file, None);
+        let grant = host.snapshot().unwrap().grants[0].id.clone();
+        let draft = host.note_draft(&chat, &answer.id, &grant).unwrap();
+        assert_eq!(draft.sources, [file]);
+        let limits = draft.content.contains("(only the first part was read)");
+        assert_eq!(limits, partly.is_some());
+    }
+}
+
+/// A runtime with a small context, and a first answer that fills it.
+#[tokio::test]
+async fn a_text_that_no_longer_fits_is_left_out_and_the_model_is_told() {
+    let shared = Shared::new();
+    for (words, fits) in [(10, true), (5000, false)] {
+        let db = Database::new();
+        let runtime = Arc::new(Small(ScriptedRuntime::new(vec![
+            vec![text(&"word ".repeat(words))],
+            vec![text("I can't say.")],
+        ])));
+        let host = Host::new(db.open(), runtime.clone()).unwrap();
+        let grant = host.grant_folder(&shared.root()).unwrap();
+        let mut request = with_tools(&grant);
+        request.conversation.messages[0].content = FIRST.into();
+        let chat = request.conversation.id.clone();
+        for next in ["And where is that?", ""] {
+            let task = host.submit(request.clone()).unwrap();
+            assert_eq!(settled(&host, &task.id).await.state, Status::Completed);
+            request.idempotency_key = id();
+            request.conversation.messages = messages(&host, &chat);
+            let asked = Message::new("user", next.into());
+            request.conversation.messages.push(asked);
+        }
+        let seen = runtime.0.seen.lock().unwrap();
+        let has = |text: &str| seen[1].0.iter().any(|m| m.content.contains(text));
+        assert_eq!(has("hello from the folder"), fits);
+        assert_eq!(has("The text of notes.md no longer fits"), !fits);
+        assert_eq!(seen[1].1.is_some(), !fits);
+    }
+}
+struct Small(Arc<ScriptedRuntime>);
+impl Runtime for Small {
+    fn capabilities(&self) -> Capabilities {
+        Capabilities {
+            context_tokens: Some(2048),
+            ..self.0.capabilities()
+        }
+    }
+    fn generate(
+        &self,
+        settings: Settings,
+        messages: Vec<Message>,
+        tools: Option<ToolContext>,
+        events: mpsc::Sender<GenerationEvent>,
+    ) -> crate::runtime::RuntimeFuture {
+        self.0.generate(settings, messages, tools, events)
+    }
+}
+
 #[tokio::test]
 async fn other_messages_keep_the_tools() {
     let shared = Shared::new();
@@ -3533,6 +3699,25 @@ async fn a_phones_message_never_has_the_host_read_a_file() {
     done.grant_id = Some(grant.id);
     host.open_named_file(&mut done, &mut c).await.unwrap();
     assert_eq!(c.messages.len(), before, "limited");
+    // Nor does a follow-up of a phone's keep what the laptop's question opened.
+    let answer = c.messages.pop().unwrap();
+    let mut follow = c.clone();
+    follow.messages.truncate(4);
+    let mut asked = Message::new("user", "And where is that?".into());
+    follow.messages.push(asked.clone());
+    follow.messages.push(answer.clone());
+    c.messages.push(answer);
+    host.open_named_file(&mut done, &mut follow).await.unwrap();
+    assert_eq!(follow.messages.len(), 6, "a limited follow-up");
+    asked.phone = Some("phone-1".into());
+    follow.messages[4] = asked.clone();
+    done.limited = false;
+    host.open_named_file(&mut done, &mut follow).await.unwrap();
+    assert_eq!(follow.messages.len(), 6, "a phone's follow-up");
+    asked.phone = None;
+    follow.messages[4] = asked;
+    host.open_named_file(&mut done, &mut follow).await.unwrap();
+    assert_eq!(follow.messages.len(), 7, "the same, typed here");
     done.limited = false;
     host.open_named_file(&mut done, &mut c).await.unwrap();
     assert_eq!(c.messages.len(), before, "typed on a phone");

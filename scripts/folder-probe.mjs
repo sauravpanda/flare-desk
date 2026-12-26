@@ -61,6 +61,8 @@ export function evidence(result) {
     openedByApp: opened
       .flatMap((m) => m.toolCalls ?? [])
       .map((call) => call.arguments?.path),
+    // Its text is still there from the question before.
+    keptByApp: opened.flatMap((m) => m.sources ?? []),
     sources: [...new Set(results.flatMap((m) => m.sources ?? []))],
     // The app itself found that a file the user named isn't there.
     appLooked: messages.some(
@@ -221,7 +223,7 @@ function quote(text, max = 300) {
   return ticks + pad + short + pad + ticks;
 }
 function describeCase(result) {
-  const { text, toolCalls, openedByApp } = evidence(result);
+  const { text, toolCalls, openedByApp, keptByApp } = evidence(result);
   const lines = [];
   const all = result.messages ?? [];
   const last = all.findLastIndex(typed);
@@ -234,6 +236,10 @@ function describeCase(result) {
   if (openedByApp.length)
     lines.push(
       `- Opened by the app, not by the model: ${openedByApp.map((f) => quote(f)).join(", ")}`,
+    );
+  if (keptByApp.length)
+    lines.push(
+      `- Kept by the app from the question before: ${keptByApp.map((f) => quote(f)).join(", ")}`,
     );
   lines.push(
     toolCalls.length
