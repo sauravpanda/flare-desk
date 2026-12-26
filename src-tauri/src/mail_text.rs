@@ -2,7 +2,7 @@
 //! of it is untrusted: whoever wrote the mail chose every byte. Nothing here
 //! loads anything, and no HTML leaves this file. The design is in
 //! docs/gmail.md.
-use crate::mail_html::html_to_text;
+use crate::mail_html::{html_to_text, Line};
 use base64::{
     alphabet,
     engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig},
@@ -10,6 +10,7 @@ use base64::{
 };
 use reqwest::Url;
 use serde_json::Value;
+use std::time::{Duration, Instant};
 
 const MAX_PARTS: usize = 100;
 const MAX_DEPTH: usize = 10;
@@ -17,6 +18,8 @@ const MAX_DEPTH: usize = 10;
 const MAX_SOURCE: usize = 1024 * 1024;
 /// Of the text that is kept from one message.
 const MAX_TEXT: usize = 20_000;
+/// For all the HTML of one message. Real mail takes a small part of it.
+const MAX_TIME: Duration = Duration::from_secs(3);
 const MAX_NAME: usize = 100;
 const MAX_SUBJECT: usize = 200;
 const MAX_ATTACHMENTS: usize = 10;
@@ -45,6 +48,9 @@ pub struct Mail {
     pub text: String,
     /// The text goes on, or a part of it was left out or couldn't be read.
     pub cut: bool,
+    /// Something that looks like an earlier mail was left out. Whoever wrote
+    /// the mail can make anything look like that.
+    pub quoted: bool,
     /// Their names. The last entry says how many more there are, if any.
     pub attachments: Vec<String>,
     /// The user wrote it.
@@ -81,17 +87,27 @@ pub fn mail(message: &Value) -> Option<Mail> {
             }),
         ..Mail::default()
     };
-    let mut found = Found::default();
+    let until = Instant::now() + MAX_TIME;
+    let mut found = Found {
+        attachments: Vec::new(),
+        incomplete: false,
+        quoted: false,
+        parts: 0,
+        source: 0,
+        until,
+    };
     mail.text = text_of(payload, 0, &mut found);
     if mail.text.is_empty() {
-        let preview = html_to_text(message["snippet"].as_str().unwrap_or("")).0;
-        mail.text = line(&preview, 300);
+        let preview = html_to_text(message["snippet"].as_str().unwrap_or(""), until).0;
+        let preview: Vec<_> = preview.into_iter().map(|line| line.text).collect();
+        mail.text = line(&preview.join(" "), 300);
     }
     if let Some((end, _)) = mail.text.char_indices().nth(MAX_TEXT) {
         mail.text.truncate(end);
         found.incomplete = true;
     }
     mail.cut = found.incomplete;
+    mail.quoted = found.quoted;
     mail.attachments = found.attachments;
     if mail.attachments.len() > MAX_ATTACHMENTS {
         let more = mail.attachments.split_off(MAX_ATTACHMENTS).len();
@@ -113,13 +129,15 @@ fn header<'a>(part: &'a Value, name: &str) -> Option<&'a str> {
     headers.find(named)?["value"].as_str()
 }
 
-#[derive(Default)]
 struct Found {
     attachments: Vec<String>,
     incomplete: bool,
+    quoted: bool,
     parts: usize,
     /// Bytes of text so far.
     source: usize,
+    /// When to stop reading HTML.
+    until: Instant,
 }
 /// The cleaned text of a part and all that is in it.
 fn text_of(part: &Value, depth: usize, found: &mut Found) -> String {
@@ -145,12 +163,17 @@ fn text_of(part: &Value, depth: usize, found: &mut Found) -> String {
     match kind.as_str() {
         "text/plain" => {
             let text = body(part, found);
-            clean(&text, found)
+            let text = text.replace("\r\n", "\n").replace('\r', "\n");
+            let lines = text.split('\n').map(|line| Line {
+                text: line.into(),
+                reply: false,
+            });
+            clean(lines.collect(), found)
         }
         "text/html" => {
             let html = body(part, found);
-            let (text, incomplete) = html_to_text(&html);
-            let text = clean(&text, found);
+            let (lines, incomplete) = html_to_text(&html, found.until);
+            let text = clean(lines, found);
             // A reader sees something else than text then, or nothing.
             found.incomplete |= incomplete || text.is_empty() && !html.trim().is_empty();
             text
@@ -160,12 +183,12 @@ fn text_of(part: &Value, depth: usize, found: &mut Found) -> String {
         "multipart/alternative" => {
             let mut text = String::new();
             for part in parts().rev() {
-                let incomplete = found.incomplete;
+                let before = (found.incomplete, found.quoted);
                 let other = text_of(part, depth + 1, found);
                 if text.is_empty() {
                     text = other;
                 } else {
-                    found.incomplete = incomplete;
+                    (found.incomplete, found.quoted) = before;
                 }
             }
             text
@@ -295,57 +318,66 @@ fn sender(from: &str) -> Sender {
     }
 }
 
-/// Leaves out earlier mails that are quoted below the message itself, and the
-/// long part of links.
-fn clean(text: &str, found: &mut Found) -> String {
-    let text = text.replace("\r\n", "\n").replace('\r', "\n");
-    let mut lines: Vec<String> = Vec::new();
-    for raw in text.split('\n') {
-        let shown: String = raw
+/// Leaves out earlier mails that the message quotes, and the long part of
+/// links. Only what is clearly an earlier mail goes. Other quotes may be what
+/// the message is about, such as an indented paragraph.
+fn clean(mut lines: Vec<Line>, found: &mut Found) -> String {
+    for line in &mut lines {
+        let shown: String = line
+            .text
             .chars()
             .map(|c| if c.is_whitespace() { ' ' } else { c })
             .filter(|c| !invisible(*c))
             .collect();
         let words = shown.split(' ').filter(|w| !w.is_empty()).map(short_links);
-        lines.push(words.collect::<Vec<_>>().join(" "));
+        line.text = words.collect::<Vec<_>>().join(" ");
     }
+    let is_quote = |line: &Line| line.reply || line.text.starts_with('>');
+    let passes_on = |line: &Line| {
+        line.text.len() < 60 && line.text.to_lowercase().contains("forwarded message")
+    };
     // Only below something that the sender wrote.
     let mut written = false;
     // The headers below this line belong to a mail that was passed on, which
     // is what the message is about.
     let mut forwarded = None;
     let end = (0..lines.len()).find(|&i| {
-        if lines[i].to_lowercase().contains("forwarded message") && lines[i].len() < 60 {
+        if passes_on(&lines[i]) {
             forwarded = Some(i);
         }
         let passed_on = forwarded.is_some_and(|at| i - at <= 3);
         let ends = written && !passed_on && quoted_below(&lines[i..]);
-        written |= !lines[i].is_empty() && !lines[i].starts_with('>');
+        written |= !lines[i].text.is_empty() && !is_quote(&lines[i]);
         ends
     });
-    // Quoted lines, and the "On Monday, Sam wrote:" before them.
-    let mut kept: Vec<String> = Vec::new();
-    let mut introduced = false;
-    let mut unexplained = false;
-    let shown = &lines[..end.unwrap_or(lines.len())];
-    for (i, line) in shown.iter().enumerate() {
-        if !line.starts_with('>') {
-            kept.push(line.clone());
-        } else if i == 0 || !shown[i - 1].starts_with('>') {
-            introduced |= drop_introduction(&mut kept);
-            unexplained |= !introduced;
+    let mut dropped = end.is_some();
+    let mut kept: Vec<&str> = Vec::new();
+    // Whether the quote that this line belongs to is left out.
+    let mut quote = None;
+    for line in &lines[..end.unwrap_or(lines.len())] {
+        if is_quote(line) {
+            let leave = *quote.get_or_insert_with(|| {
+                !passes_on(line) && (drop_introduction(&mut kept) || line.reply)
+            });
+            dropped |= leave;
+            if leave {
+                continue;
+            }
+        } else if !line.text.is_empty() {
+            quote = None;
         }
+        kept.push(&line.text);
     }
     let text = joined(&kept);
     if text.is_empty() {
         // Nothing but quotes: better those than nothing.
-        return joined(&lines);
+        let all: Vec<_> = lines.iter().map(|line| line.text.as_str()).collect();
+        return joined(&all);
     }
-    // Without an introduction it may be more than an earlier mail.
-    found.incomplete |= unexplained;
+    found.quoted |= dropped;
     text
 }
-fn joined(lines: &[String]) -> String {
+fn joined(lines: &[&str]) -> String {
     let mut out = String::new();
     let mut blank = false;
     for line in lines.iter().map(|line| line.trim()) {
@@ -363,48 +395,79 @@ fn joined(lines: &[String]) -> String {
 }
 /// Whether an earlier mail begins here, as Outlook and others put it: a
 /// divider, or a block of its headers.
-fn quoted_below(lines: &[String]) -> bool {
-    let first = lines[0].trim_matches(['-', '_', ' ', '*']);
-    let divider = lines[0].starts_with("--") && lines[0].ends_with("--");
-    if divider && ["Original Message", "Original message", "Reply message"].contains(&first) {
+fn quoted_below(lines: &[Line]) -> bool {
+    let first = lines[0].text.as_str();
+    let named = first.trim_matches(['-', '_', ' ', '*']);
+    let divider = first.starts_with("--") && first.ends_with("--");
+    if divider && ["Original Message", "Original message", "Reply message"].contains(&named) {
         return true;
     }
-    let mut headers = lines.iter().filter(|l| !l.is_empty()).take(6);
-    let starts = |line: &String, names: &[&str]| {
-        let line = line.trim_start_matches('*');
-        names.iter().any(|name| line.starts_with(name))
+    let has = |names: &[&str]| {
+        let headers = lines.iter().map(|line| line.text.trim_start_matches('*'));
+        let mut headers = headers.filter(|line| !line.is_empty()).take(6);
+        headers.any(|line| names.iter().any(|name| line.starts_with(name)))
     };
-    lines[0].trim_start_matches('*').starts_with("From:")
-        && headers.any(|l| starts(l, &["Sent:", "Date:"]))
-        && lines
-            .iter()
-            .filter(|l| !l.is_empty())
-            .take(6)
-            .any(|l| starts(l, &["Subject:"]))
+    first.trim_start_matches('*').starts_with("From:")
+        && has(&["Sent:", "Date:"])
+        && has(&["Subject:"])
 }
-/// "On Mon, 3 Mar 2025, Sam wrote:", in any language and over up to two lines.
-/// Says whether there was one.
-fn drop_introduction(kept: &mut Vec<String>) -> bool {
+/// "On Mon, 3 Mar 2025, Sam wrote:", over up to two lines. Says whether there
+/// was one.
+fn drop_introduction(kept: &mut Vec<&str>) -> bool {
     let blank = kept.iter().rev().take(5);
     let blank = blank.take_while(|l| l.is_empty()).count();
-    let last = kept.len() - blank;
-    let Some(at) = last.checked_sub(1) else {
+    let Some(at) = (kept.len() - blank).checked_sub(1) else {
         return false;
     };
-    let line = &kept[at];
-    let tells = |l: &str| l.contains(|c: char| c.is_ascii_digit()) || l.contains('@');
-    if !line.ends_with(':') || line.len() > 250 {
-        return false;
-    }
-    let before = at.checked_sub(1).map(|i| kept[i].as_str()).unwrap_or("");
-    if before.starts_with("On ") && before.len() < 250 && tells(before) {
+    let line = kept[at];
+    let before = at.checked_sub(1).map_or("", |i| kept[i]);
+    let goes_on = before.starts_with("On ") && !before.ends_with(['.', '!', '?', ':']);
+    if goes_on && !line.starts_with("On ") && introduces(&format!("{before} {line}")) {
         kept.truncate(at - 1);
-    } else if tells(line) {
+    } else if introduces(line) {
         kept.truncate(at);
     } else {
         return false;
     }
     true
+}
+/// Whether a line tells who wrote something and when, or from which address.
+/// Many lines before an indented paragraph end with a colon too.
+fn introduces(line: &str) -> bool {
+    const WROTE: [&str; 12] = [
+        "wrote",
+        "schrieb",
+        "a écrit",
+        "escribió",
+        "ha scritto",
+        "escreveu",
+        "schreef",
+        "skrev",
+        "napisał",
+        "написал",
+        "kirjoitti",
+        "yazdı",
+    ];
+    let Some(line) = line.strip_suffix(':').filter(|l| l.len() <= 400) else {
+        return false;
+    };
+    let line = line.trim_end().to_lowercase();
+    let digits = |word: &str| word.bytes().filter(u8::is_ascii_digit).count();
+    // A year, a time or a date in numbers.
+    let mut words = line.split([' ', ',', '年']);
+    let date = words.any(|word| {
+        let year = word.starts_with("19") || word.starts_with("20");
+        let word = word.trim_end_matches('.');
+        year && word.len() == 4 && digits(word) == 4
+            || digits(word) >= 3 && word.contains([':', '/', '.', '-'])
+    });
+    let address = line.split(' ').any(|word| {
+        let site = word.split_once('@').map_or("", |(_, site)| site);
+        site.contains('.')
+    });
+    let wrote = WROTE.iter().any(|wrote| line.contains(wrote));
+    let says_so = WROTE.iter().any(|wrote| line.ends_with(wrote)) && digits(&line) > 0;
+    date && address || wrote && (date || address) || says_so
 }
 /// Keeps short links as they are, and only the site of others.
 fn short_links(word: &str) -> String {

@@ -10,6 +10,7 @@ use futures_util::{stream, StreamExt, TryStreamExt};
 use reqwest::{StatusCode, Url};
 use serde_json::Value;
 use std::{sync::Arc, time::Duration};
+use tokio::task::spawn_blocking;
 
 /// Results looked at in one search.
 pub const MAX_RESULTS: usize = 10;
@@ -65,12 +66,15 @@ impl Gmail {
             return Err(Problem::Unexpected.to_string());
         }
         let thread = self.get(&format!("threads/{id}"), &headers_only()).await?;
-        let messages = thread["messages"].as_array().into_iter().flatten();
-        Ok(messages.filter_map(mail).collect())
+        let read = spawn_blocking(move || {
+            let messages = thread["messages"].as_array().into_iter().flatten();
+            messages.filter_map(mail).collect()
+        });
+        read.await.map_err(|_| Problem::Unexpected.to_string())
     }
     async fn fetch(self: &Arc<Self>, ids: &[String], full: bool) -> Result<Fetched, String> {
-        let each = ids.iter().map(|id| async move {
-            if !is_id(id) {
+        let each = ids.to_vec().into_iter().map(|id| async move {
+            if !is_id(&id) {
                 return Ok(None);
             }
             let query = if full {
@@ -79,7 +83,11 @@ impl Gmail {
                 headers_only()
             };
             match self.request(&format!("messages/{id}"), &query).await {
-                Ok(message) => Ok(mail(&message).filter(|mail| mail.id == *id)),
+                // Whoever wrote it can make this slow. Stop doesn't wait for it.
+                Ok(message) => {
+                    let mail = spawn_blocking(move || mail(&message)).await;
+                    Ok(mail.ok().flatten().filter(|mail| mail.id == id))
+                }
                 // Deleted since the search, far too large, or made to be
                 // unreadable: go on without it.
                 Err(Failed::Gone | Failed::TooLarge | Failed::Unreadable) => Ok(None),

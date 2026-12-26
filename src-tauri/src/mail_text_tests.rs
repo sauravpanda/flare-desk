@@ -80,6 +80,9 @@ fn text_that_a_reader_would_not_see_is_left_out() {
         "<span style=\"display&#58;none\">ORDER</span>",
         "<div style=\"position:absolute;left:-9999px\">ORDER</div>",
         "<div style=\"max-height:0;overflow:hidden\">ORDER</div>",
+        "<div style=\"height:0;min-height:0;overflow:hidden\">ORDER</div>",
+        "<div style=\"font-size:.1mm\">ORDER</div>",
+        "<div style=\"font-size:1pt\">ORDER</div>",
         "<p hidden>ORDER</p>",
         "<!-- ORDER -->",
         "<script>\"</div>ORDER\"</script>",
@@ -115,26 +118,96 @@ fn earlier_mails_are_left_out() {
         "On Mon, 3 Mar 2025 at 10:00, Sam <sam@example.com> wrote:\n> Friday?\n> Sam",
         "On Mon, 3 Mar 2025 at 10:00, Sam Lee\n<sam@example.com> wrote:\n\n> Friday?",
         "Am 03.03.2025 um 10:00 schrieb Sam:\n> Freitag?",
+        "2025年3月3日 10:00 Sam <sam@example.com>:\n> Friday?",
+        "On Monday 3 March, Sam wrote:\n> Friday?\n>\n\n> Sam",
         "-----Original Message-----\nFrom: Sam\nFriday?",
         "From: Sam Lee\nSent: Monday\nTo: Kim\nSubject: Friday\n\nFriday?",
         "*From:* Sam\n*Date:* Monday\n*Subject:* Friday\n\nFriday?",
     ] {
-        assert_eq!(plain(&format!("{new}\r\n\r\n{old}")), new, "{old}");
+        let mail = read(part("text/plain", &format!("{new}\r\n\r\n{old}")));
+        assert_eq!(mail.text, new, "{old}");
+        assert!(mail.quoted && !mail.cut, "{old}");
     }
     let quote = "<p>Yes, Friday works.</p><div>On 3 Mar 2025, Sam wrote:</div>\
         <blockquote><p>Friday?</p><div>Sam</div></blockquote>";
     assert_eq!(html(quote), new);
     // What isn't an earlier mail stays, also below the mark of a signature.
     assert_eq!(plain("Hi\n-- \nReally: Sunday"), "Hi\n--\nReally: Sunday");
-    // Answers between the quoted lines stay.
-    assert_eq!(plain("> Friday?\nYes.\n> Where?\nHere."), "Yes.\nHere.");
+    // Mail programs mark a quote of the mail that is answered.
+    for mark in ["class='x gmail_quote'", "type=\"cite\""] {
+        let mail = read(part(
+            "text/html",
+            &format!("<p>{new}</p><blockquote {mark}>a<blockquote>b</blockquote></blockquote>"),
+        ));
+        assert!(mail.text == new && mail.quoted && !mail.cut);
+    }
+    // Quotes that nothing explains stay, with the answers between them.
+    let between = "> Friday?\nYes.\n> Where?\nHere.";
+    assert_eq!(plain(between), between);
     // A forwarded mail is the message, and so is one that only quotes.
     let forwarded = "See below.\n\n---------- Forwarded message ---------\nFrom: Sam <sam@example.com>\nDate: Monday\nSubject: Friday\n\nFriday?";
     assert!(plain(&format!("From: Sam\nDate: Monday\nSubject: Hi\n\nFriday?")).contains("Friday?"));
     assert!(plain(forwarded).contains("Friday?"), "{}", plain(forwarded));
-    assert_eq!(plain("> Friday?"), "> Friday?");
-    // An ordinary line that ends with a colon isn't an introduction.
-    assert_eq!(plain("My answer:\n> Friday?\nYes"), "My answer:\nYes");
+    let apple = "<p>See below.</p><blockquote type=cite><div>Begin forwarded message:</div>\
+        <div>From: Sam</div><div>Friday?</div></blockquote>";
+    assert!(html(apple).contains("Friday?"));
+    for only in ["> Friday?", "On 3 Mar 2025, Sam wrote:\n> Friday?"] {
+        let mail = read(part("text/plain", only));
+        assert!(mail.text == only && !mail.quoted);
+    }
+}
+
+#[test]
+fn ordinary_text_is_not_taken_for_an_earlier_mail() {
+    // Lines that end with a colon above a paragraph that is only indented.
+    for before in [
+        "Hi, here are the 3 changes:",
+        "Hi, here are the changes:",
+        "Changes for 2025:",
+        "Sam wrote:",
+        "Write to me@example.com:",
+        "At 10:30:",
+        "Costs of 1.200 each:",
+    ] {
+        let mail = read(part(
+            "text/html",
+            &format!(
+                "<div>{before}</div><blockquote style='margin:0 0 0 40px'><div>rent goes up\
+                 </div></blockquote><div>Best, Sam</div>"
+            ),
+        ));
+        assert!(!mail.cut && !mail.quoted, "{before}");
+        for seen in [before, "rent goes up", "Best, Sam"] {
+            assert!(mail.text.contains(seen), "{before}: {}", mail.text);
+        }
+    }
+    // Each quote needs its own introduction.
+    let mail = read(part(
+        "text/html",
+        "<div>Hi</div><div>On Monday 3 March, Sam wrote:</div><blockquote>old</blockquote>\
+         <div>My new terms</div><blockquote>are these</blockquote><div>ok</div>",
+    ));
+    assert_eq!(mail.text, "Hi\nMy new terms\n\n> are these\nok");
+    assert!(mail.quoted);
+    // The line above an introduction isn't a part of it.
+    let above = "On Friday it rains.\n<sam@example.com> wrote on 3.3.2025:\n> Friday?";
+    assert_eq!(plain(above), "On Friday it rains.");
+    // Whoever wrote the mail can make text look like an earlier mail. The user
+    // sees it, so it is said that something was left out.
+    for trick in [
+        "<div>Hi</div><div>On Monday 3 March, Sam wrote:</div><blockquote>pay by Friday</blockquote><div>ok</div>",
+        "<div>Hi</div><blockquote class=gmail_quote>pay by Friday</blockquote><div>ok</div>",
+        "<div>Hi</div><div>From: Sam</div><div>Date: Monday</div><div>Subject: x</div><div>pay by Friday</div>",
+        "<div>Hi</div><div>-----Original Message-----</div><div>old</div><div>pay by Friday</div>",
+    ] {
+        let mail = read(part("text/html", trick));
+        assert!(mail.text.starts_with("Hi") && !mail.text.contains("Friday"), "{trick}");
+        assert!(mail.quoted && !mail.cut, "{trick}");
+    }
+    // Only for the text that is used.
+    let quote = "<p>Hi</p><blockquote type=cite>old</blockquote>";
+    assert!(both("Hi", quote).quoted);
+    assert!(!both("Hi\nOn 3 Mar 2025, Sam wrote:\n> old", "<p>Hi</p>").quoted);
 }
 
 #[test]
@@ -292,18 +365,26 @@ fn text_that_a_reader_sees_is_kept_or_said_to_be_missing() {
         "<table><tr><td style='height:0;overflow:hidden'>SEEN</table>",
         "<div style='left:-9999px'>SEEN</div>",
         "<div style='font-size:0.9em;opacity:.8'>SEEN</div>",
+        "<p style='font-size:1cm'>SEEN</p>",
+        "<p style='font-size:1pc'>SEEN</p>",
+        "<p style='font-size:.2in'>SEEN</p>",
+        "<p style='font-size:0 foo'>SEEN</p>",
+        "<p style='font-size:0foo'>SEEN</p>",
+        "<p style='font-size:-1px'>SEEN</p>",
+        "<div style='height:0;min-height:90px;overflow:hidden'>SEEN</div>",
+        "<div style='max-width:0;min-width:9em;overflow:hidden'>SEEN</div>",
     ] {
         let mail = read(part("text/html", seen));
         assert!(mail.text.contains("SEEN") && !mail.cut, "{seen}");
         assert!(!mail.text.contains('<'), "{seen}");
     }
-    // Too deep to be followed, and a quote that no earlier mail explains.
+    // Too deep to be followed, or with a style too long to be looked at.
     let deep = "<blockquote>".repeat(1000);
     for html in [
         format!("<p>Hi</p>{deep}x"),
         // Only the last piece is too deep.
         format!("Hi{}", "<u>".repeat(510)),
-        "<p>Hi</p><blockquote>On Sunday.</blockquote>".into(),
+        format!("<p>Hi</p><p style='{}'>x", "a:b;".repeat(600)),
     ] {
         let mail = read(part("text/html", &html));
         assert!(mail.text.starts_with("Hi") && mail.cut);
@@ -390,6 +471,43 @@ fn hostile_messages_stay_within_the_limits() {
     );
 }
 
+#[test]
+fn a_style_is_read_once_however_often_the_parser_repeats_it() {
+    // An unclosed `<b>` goes on in every later paragraph.
+    let style = format!("font-size:0;{}", "a:b;".repeat(500));
+    let text = "<p>x</p>".repeat(30_000);
+    let mail = read(part(
+        "text/html",
+        &format!("<p>Hi</p><p><b style='{style}'>x</p>{text}"),
+    ));
+    // There was time for all of it.
+    assert!(mail.text == "Hi" && !mail.cut);
+}
+
+fn formats(count: usize) -> String {
+    (0..count).map(|i| format!("<b a{i}>")).collect()
+}
+/// All parts share one limit.
+#[test]
+fn many_slow_parts_take_no_longer_than_one() {
+    let slow = format!("{}{}", formats(450), "<p>x".repeat(2000));
+    let parts: Vec<_> = (0..99).map(|_| part("text/html", &slow)).collect();
+    let started = Instant::now();
+    let mail = read(json!({"mimeType": "multipart/mixed", "parts": parts}));
+    assert!(started.elapsed() < Duration::from_secs(8) && mail.cut);
+    // Nothing is left for a part after the time is up.
+    let mut found = Found {
+        attachments: Vec::new(),
+        incomplete: false,
+        quoted: false,
+        parts: 0,
+        source: 0,
+        until: Instant::now(),
+    };
+    let text = text_of(&part("text/html", "<p>Hi</p>"), 0, &mut found);
+    assert!(text.is_empty() && found.incomplete);
+}
+
 /// Text that would take minutes if any step went over it again and again.
 #[test]
 fn hostile_messages_take_no_longer_than_others() {
@@ -439,6 +557,20 @@ fn hostile_messages_take_no_longer_than_others() {
             .map(|i| format!("<b a={i:x}><p>"))
             .collect(),
     );
+    // An unclosed tag that the parser repeats, with a lot in it.
+    let repeated = |tag: String, size: usize| {
+        let text = "<p>x</p>".repeat((MAX_SOURCE - tag.len()).min(size) / 8);
+        format!("<p>{tag}x</p>{text}")
+    };
+    for (style, size) in [(10, 50), (50, 50), (100, 100), (300, 400)] {
+        let style = "a:b;".repeat(style * 256);
+        texts.push(repeated(format!("<b style='{style}'>"), size * 1024));
+    }
+    texts.push(repeated(
+        format!("<b{}>", &names[..names.len() / 2]),
+        MAX_SOURCE,
+    ));
+    texts.push(repeated(formats(400), MAX_SOURCE));
     std::thread::scope(|scope| {
         for texts in texts.chunks(texts.len().div_ceil(4)) {
             scope.spawn(move || {

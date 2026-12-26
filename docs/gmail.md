@@ -122,11 +122,15 @@ The user turns on **Gmail** in the message box, next to the shared folder. It is
 
 The user sees the search that was used. Words from the question are always quoted, so they can't become other search operators. If nothing is found, one wider search is tried, and the app says so. If nothing is found then, the app says that itself, and no model is asked. A search covers one year unless the question says otherwise.
 
-**The app cleans the text.** If a mail comes as plain text and as HTML, it reads the HTML, because that is what Gmail shows and the two can say different things. The parser follows the same rules as browsers, and nothing is loaded. The app leaves out earlier mails quoted below the message, tracking pixels and long link addresses. Of a link it shows the site that a browser would open. Attachments are named, never opened.
+**The app cleans the text.** If a mail comes as plain text and as HTML, it reads the HTML, because that is what Gmail shows and the two can say different things. The parser follows the same rules as browsers, and nothing is loaded. The app leaves out earlier mails that the message quotes, tracking pixels and long link addresses. Of a link it shows the site that a browser would open. Attachments are named, never opened.
 
 **Only some hidden text is removed:** what the usual styles on an element itself hide. Style sheets aren't looked at, and white text on white isn't noticed. So a mail can still tell the model something that the user doesn't see.
 
-**A mail is marked as read only in part** when the app dropped or couldn't read something that the user can see. That includes a part in an unknown encoding, a quote without a line such as "On Monday, Sam wrote:", and a mail that is only a picture. Earlier mails that are introduced that way are left out without a mark. A message that can't be read at all doesn't stop the others, and is counted.
+**A mail is marked as read only in part** when the app dropped or couldn't read something that the user can see. That includes a part in an unknown encoding, a style too long to look at, and a mail that is only a picture.
+
+**An earlier mail is left out only if it is clearly one:** the mail program marked it as a quote, a line above it tells who wrote it and when, or a block of mail headers or "Original Message" stands above it. Other quotes stay, because they may just be indented paragraphs. Whoever writes a mail can make new text look like an earlier mail. So a separate, quieter note says "Quoted text was left out" whenever this happened.
+
+**Cleaning can't hold the app up.** All the HTML of a message has three seconds. It is read away from the app's other work, so stopping an answer doesn't wait for it. A message that can't be read at all doesn't stop the others, and is counted.
 
 **The model reads.** With 2,048 tokens there is room for about 1,000 tokens of mail. The text is shared out among at most three messages, or a list of up to ten with sender, subject and first line for _"What needs a reply?"_. When something was left out, the answer says so.
 
@@ -134,16 +138,16 @@ The user sees the search that was used. Words from the question are always quote
 
 ### Limits
 
-| Limit                                | Value                                 |
-| ------------------------------------ | ------------------------------------- |
-| Results looked at in one search      | 10                                    |
-| Messages read in full                | 3                                     |
-| One response from Google             | 5 MB                                  |
-| Parts in one message, and nesting    | 100, and 10 deep                      |
-| HTML of one part                     | 100,000 elements, 500 deep, 3 seconds |
-| Text kept from one message           | 20,000 characters                     |
-| Time for everything before the model | 30 seconds                            |
-| Tries when Google is busy            | 3, one second and up                  |
+| Limit                                | Value                                             |
+| ------------------------------------ | ------------------------------------------------- |
+| Results looked at in one search      | 10                                                |
+| Messages read in full                | 3                                                 |
+| One response from Google             | 5 MB                                              |
+| Parts in one message, and nesting    | 100, and 10 deep                                  |
+| HTML of one part                     | 100,000 elements, 500 deep, 3 seconds per message |
+| Text kept from one message           | 20,000 characters                                 |
+| Time for everything before the model | 30 seconds                                        |
+| Tries when Google is busy            | 3, one second and up                              |
 
 Search costs 5 units of Google's quota, a message's headers 20 and a full message 60, so one question stays under 400 of the 6,000 units allowed per minute.
 
