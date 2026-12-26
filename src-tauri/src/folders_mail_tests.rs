@@ -57,7 +57,12 @@ impl Laptop {
 
 #[tokio::test]
 async fn a_folder_does_not_tell_a_phone_that_a_conversation_used_mail() {
-    let (garden, laptop) = (Garden::new(), Laptop::on().await);
+    // It sends more at once than a phone may.
+    let limits = Limits {
+        burst: 100.0,
+        ..Limits::default()
+    };
+    let (garden, laptop) = (Garden::new(), Laptop::with(limits).await);
     let _desk = laptop.gets_mail().await;
     let phone = laptop.phone();
     let shared = laptop.shares(&garden, "Garden");
