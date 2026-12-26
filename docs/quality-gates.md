@@ -314,12 +314,18 @@ The tools are off only for the answer about the named file. Eighteen cases were 
 
 No person has reviewed the verdicts. The folder workflow is still **not** release-ready.
 
+### A person's review of the verdicts
+
+`npm run review:page` turns a committed report into one HTML file, `dist-review/index.html`, on which a person says whether about fifteen answers were right. The checker's verdict appears only after each click, and the first click counts. The file works offline and stores nothing; the person copies the result out of it. It is generated, so it isn't committed.
+
+Nobody picks the answers. All answers that claim something that never happened are shown (`claimsWhatNeverHappened` in `scripts/review-page.mjs`, which looks for English phrases and can miss one). A fixed shuffle then fills each model up to five, about half of them passes. That makes the share of agreement a statement about these answers, not about the whole report. No review has been recorded yet.
+
 ## Evidence for this slice
 
 - Native fake runtime and local HTTP fixture: deterministic orchestration/transport tests only.
 - Browser and packaged Chrome tests: simulated Flare responses, including history/migration/reload behavior.
 - Native IPC reload browser test: simulated bridge; native worker lifetime is separately tested in Rust.
-- Real model: **not rerun or validated in this slice**. The previously recorded SmolLM2 135M Q8/GGUF fallback response was incoherent with raw `Ġ`/`Ċ` markers. Root cause remains unassigned; reproduce against a recorded current upstream revision before attributing it to a tokenizer/runtime/model bug. Do not promote this old transport smoke result to a quality pass.
+- Real model: **not rerun or validated in this slice**. The previously recorded SmolLM2 135M Q8 response, incoherent with raw `Ġ`/`Ċ` markers, came from `flare-server`, not from the model. Without a `tokenizer.json`, it read the byte-level tokenizer inside the GGUF file as a SentencePiece one, which garbled the question as well as the answer. [flarellm PR 549](https://github.com/sauravpanda/flarellm/pull/549) fixed that. With the same file, the server just before it (`07a696e`) still gives garbled text, and the one at the revision pinned here (`8c3e915`) answers "The capital of France is Paris." Only servers older than that PR are affected. The minimum version below has the fix, and in-app models always load a `tokenizer.json`. One gap remains: a file that doesn't name its tokenizer type (`tokenizer.ggml.model`) is still read as SentencePiece. This explains the old transport smoke result; it does not make it a quality pass.
 - Server streaming and stopping: checked by hand on macOS against `flare-server` at flarellm commit [`ac53cb2`](https://github.com/sauravpanda/flarellm/commit/ac53cb2f98a84861cd7753d613352190589f854d), the minimum version, with Qwen3 0.6B Q8_0. The desktop HTTP adapter, browser host and unpacked extension all showed text while the server was generating. After a disconnect the server's CPU use fell to zero, and the next reply started within 0.4 seconds. This is transport evidence, not a quality result. Confirmed server cancellation still needs a server acknowledgement; see [task foundations](task-foundations.md#ownership-and-runtime-boundary).
 - To repeat the desktop check: `FLARE_SERVER_URL=http://127.0.0.1:8080 cargo test --manifest-path src-tauri/Cargo.toml -- --ignored --nocapture a_real_flare_server`.
 - On-device runtime: `flarellm-native` runs in-process on desktop and iOS. The three catalog models gave coherent short replies in the iOS Simulator, but no fixture report has been recorded for any of them. An iPhone has run development builds; the physical-device measurements listed below have not been made.
