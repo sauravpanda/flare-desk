@@ -2,10 +2,12 @@
 //! and one decision that is sent once. The design is in docs/device-pairing.md.
 use super::*;
 use crate::{
+    devices::OfferedKey,
     remote::{ApprovalKey, ApprovalKeyState, ApprovalKeyStatus, RemoteApprovalState, RemoteDeny},
     review::plain,
 };
 use serde::Deserialize;
+use tokio::sync::oneshot;
 
 const KEY: &str = "/v1/device/approval-key";
 
@@ -61,6 +63,17 @@ struct Clock {
     time: u64,
     at: Instant,
 }
+/// The laptop's answer to a decision, if it says that this note was decided. The
+/// answer isn't signed, so whoever has the laptop's address could still lie.
+fn decided_task(task: RemoteTask, decided: &Decided) -> Result<RemoteTask, Problem> {
+    let task = same_task(task, &decided.task)?;
+    let note = task.approvals.iter().find(|a| a.id == decided.approval);
+    if note.is_some_and(|a| a.state != RemoteApprovalState::Pending) {
+        Ok(task)
+    } else {
+        Err(Problem::Unanswered)
+    }
+}
 /// The same failure, of the other key.
 fn of_approval(problem: Problem) -> Problem {
     match problem {
@@ -78,8 +91,11 @@ impl View {
 }
 impl Client {
     /// The laptop's signed word on the approval key, and its time.
-    async fn key_status(&self, call: Call<'_>) -> Result<(ApprovalKeyStatus, Clock), Problem> {
-        let greeting = self.greet().await?;
+    async fn key_status(
+        &self,
+        greeting: Greeting,
+        call: Call<'_>,
+    ) -> Result<(ApprovalKeyStatus, Clock), Problem> {
         let clock = Clock {
             time: greeting.time,
             at: greeting.at,
@@ -101,13 +117,19 @@ impl Client {
 
 impl Link {
     async fn ask_key_status(&self) -> Result<(Option<KeyId>, Clock), Problem> {
-        let asked = self.client.key_status(Call::get(KEY)).await;
+        let greeting = self.learn(self.client.greet().await).await?;
+        let asked = self.client.key_status(greeting, Call::get(KEY)).await;
         let (status, clock) = self.learn(asked).await?;
-        Ok((self.key_status(status).await?, clock))
+        Ok((self.key_status(status, clock.time).await?, clock))
     }
     /// Shows what the laptop said, deletes the keys that it has no use for, and
-    /// returns the one that counts.
-    async fn key_status(&self, status: ApprovalKeyStatus) -> Result<Option<KeyId>, Problem> {
+    /// returns the one that counts. One whose offer may still arrive is kept. The
+    /// user would otherwise be told that somebody else's key waits.
+    async fn key_status(
+        &self,
+        status: ApprovalKeyStatus,
+        now: u64,
+    ) -> Result<Option<KeyId>, Problem> {
         use ApprovalKeyState as Said;
         if status.state == Said::Unknown {
             return Err(Problem::UpdateNeeded(UpdateNeeded::Ours));
@@ -115,16 +137,28 @@ impl Link {
         let (host, keys) = (self.host.clone(), self.client.keys.clone());
         let (id, device) = (self.client.host_id.clone(), self.client.device.clone());
         let host_key = hex(&self.client.host_key);
+        let valid = self.client.limits.valid.as_millis() as u64;
         let (shown, allowed) = blocking(move || {
-            let names = pairing(&host.store.lock().unwrap(), &id, &device)?.approval_key_names;
+            let laptop = pairing(&host.store.lock().unwrap(), &id, &device)?;
+            let names = laptop.approval_key_names;
+            let offered = laptop.approval_key_offer;
+            let mut late = offered.clone();
+            late = late.filter(|offer| now < offer.at.saturating_add(valid));
             let (mut allowed, mut waiting) = (None, None);
             for name in &names {
                 let public = match keys.public_key(&approval_key(name)?) {
                     Ok(public) => Some(hex(&public)),
                     // It went with the passcode.
-                    Err(KeyError::Missing | KeyError::Damaged) => continue,
+                    Err(KeyError::Missing | KeyError::Damaged) => None,
                     Err(error) => return Err(Problem::ApprovalKey(error)),
                 };
+                // It arrived, or it is gone.
+                if public.is_none() || public == status.public_key || public == status.allowed_key {
+                    late = late.filter(|offer| offer.name != *name);
+                }
+                if public.is_none() {
+                    continue;
+                }
                 if public == status.allowed_key {
                     allowed = Some(name.clone());
                 } else if status.state == Said::Waiting && public == status.public_key {
@@ -146,9 +180,11 @@ impl Link {
                 _ => Approving::Off,
             };
             let kept = |name: &String| {
-                Some(name) == allowed.as_ref() || waiting.as_ref().is_some_and(|(w, _)| w == name)
+                Some(name) == allowed.as_ref()
+                    || waiting.as_ref().is_some_and(|(w, _)| w == name)
+                    || late.as_ref().is_some_and(|offer| offer.name == *name)
             };
-            if !names.iter().all(kept) {
+            if late != offered || !names.iter().all(kept) {
                 for name in names.iter().filter(|name| !kept(name)) {
                     keys.delete(&approval_key(name)?)
                         .map_err(Problem::ApprovalKey)?;
@@ -156,6 +192,7 @@ impl Link {
                 let mut store = host.store.lock().unwrap();
                 let mut laptop = pairing(&store, &id, &device)?;
                 laptop.approval_key_names.retain(kept);
+                laptop.approval_key_offer = late.clone();
                 store.save_laptop(&laptop).map_err(|_| Problem::Storage)?;
             }
             let allowed = allowed.as_deref().map(approval_key).transpose()?;
@@ -191,8 +228,9 @@ impl Link {
         }
     }
     /// Makes a key and has the user prove that it works. Its name is saved
-    /// before the laptop hears of it.
-    async fn new_approval_key(&self) -> Result<ApprovalKey, Problem> {
+    /// before the laptop hears of it. While an earlier offer may still arrive, its
+    /// key is offered again, so there is never a second one.
+    async fn new_approval_key(&self) -> Result<(String, ApprovalKey), Problem> {
         let (host, keys) = (self.host.clone(), self.client.keys.clone());
         let (id, device) = (self.client.host_id.clone(), self.client.device.clone());
         let reason = format!(
@@ -200,6 +238,14 @@ impl Link {
             plain(&self.view.borrow().name)
         );
         blocking(move || {
+            let offered = pairing(&host.store.lock().unwrap(), &id, &device)?.approval_key_offer;
+            if let Some(OfferedKey { name, .. }) = offered {
+                let key = approval_key(&name)?;
+                let public = keys.public_key(&key).map_err(Problem::ApprovalKey)?;
+                let sign = |text: &[u8]| keys.sign(&key, text, Consent::Ask(&reason));
+                let offer = ApprovalKey::new(&id, &device, &public, sign);
+                return Ok((name, offer.map_err(Problem::ApprovalKey)?));
+            }
             let name = crate::contract::id();
             let created = NewKey::create(keys.clone(), approval_key(&name)?);
             let (key, public) = created.map_err(of_approval)?;
@@ -208,12 +254,34 @@ impl Link {
             let offer = offer.map_err(Problem::ApprovalKey)?;
             let mut store = host.store.lock().unwrap();
             let mut laptop = pairing(&store, &id, &device)?;
-            laptop.approval_key_names.push(name);
+            laptop.approval_key_names.push(name.clone());
             store.save_laptop(&laptop).map_err(|_| Problem::Storage)?;
             key.keep.store(true, Ordering::SeqCst);
-            Ok(offer)
+            Ok((name, offer))
         })
         .await?
+    }
+    /// Saves which key's offer may still arrive, and returns what was saved.
+    async fn offering(&self, offer: Option<OfferedKey>) -> Result<Option<OfferedKey>, Problem> {
+        let host = self.host.clone();
+        let (id, device) = (self.client.host_id.clone(), self.client.device.clone());
+        blocking(move || {
+            let mut store = host.store.lock().unwrap();
+            let mut laptop = pairing(&store, &id, &device)?;
+            let before = std::mem::replace(&mut laptop.approval_key_offer, offer);
+            store.save_laptop(&laptop).map_err(|_| Problem::Storage)?;
+            Ok(before)
+        })
+        .await?
+    }
+    /// Asks in a dialog of the system. No answer in time is a no, and a later
+    /// one is ignored. `operating` is held meanwhile, so there is one question at
+    /// a time.
+    async fn confirmed(&self, answer: oneshot::Receiver<bool>) -> Result<(), Problem> {
+        match timeout(self.client.limits.question, answer).await {
+            Ok(Ok(true)) => Ok(()),
+            _ => Err(Problem::ApprovalKey(KeyError::Cancelled)),
+        }
     }
     /// Sends a decision. Without an answer it is repeated exactly, for as long as
     /// it can count, which the laptop answers with what it did the first time.
@@ -248,7 +316,7 @@ impl Link {
             body,
         };
         let answer = self.client.answer(greeting, call, true, MAX_TASK).await;
-        let problem = match answer.and_then(|task| same_task(task, &decided.task)) {
+        let problem = match answer.and_then(|task| decided_task(task, &decided)) {
             Ok(task) => {
                 self.record(None).await?;
                 self.stopped(&task.summary);
@@ -290,11 +358,11 @@ impl Link {
             body,
         };
         let answer = self.client.answer(greeting, call, true, MAX_TASK).await;
-        let task = answer.and_then(|task| same_task(task, &decided.task));
+        let task = answer.and_then(|task| decided_task(task, decided));
         Ok(task.ok().map(|task| task.summary))
     }
-    /// Repeats the decision, or asks the laptop whether the note still waits. If it does once the decision
-    /// can't arrive any more, the user can decide again.
+    /// Repeats the decision, or asks the laptop whether the note still waits. If
+    /// it does once the decision can't arrive any more, the user can decide again.
     pub(super) async fn check_decision(
         &self,
         mut operation: Operation,
@@ -372,28 +440,40 @@ impl Companion {
         if settled(&link.view.borrow()) {
             return Ok(());
         }
-        let offer = link.new_approval_key().await?;
+        if link.client.key.lock().unwrap().other.is_some() {
+            return Err(Problem::Renewing);
+        }
+        let (name, offer) = link.new_approval_key().await?;
         let call = Call {
             method: Method::POST,
             target: KEY,
             body: serde_json::to_vec(&offer).map_err(|_| Problem::Storage)?,
         };
-        let problem = match link.client.key_status(call).await {
-            Ok((status, _)) => return link.key_status(status).await.map(|_| ()),
+        let greeting = link.learn(link.client.greet().await).await?;
+        let at = greeting.time;
+        let before = link.offering(Some(OfferedKey { name, at })).await?;
+        let problem = match link.client.key_status(greeting, call).await {
+            Ok((status, clock)) => {
+                return link.key_status(status, clock.time).await.map(|_| ());
+            }
             Err(problem) => problem,
         };
-        // It may have arrived. If not, this deletes the key.
+        if problem.says_not_done() || matches!(problem, Problem::Key(_)) {
+            // This one never counts. An earlier one may still arrive.
+            link.offering(before).await?;
+        }
+        // It may have arrived. If it can't any more, this deletes the key.
         if link.ask_key_status().await.is_ok() && settled(&link.view.borrow()) {
             return Ok(());
         }
         link.learn(Err(problem)).await
     }
     /// Asks the user, and approves the copy of the note that was on the screen.
-    /// `confirm` shows the question in a dialog of the system, and waits.
+    /// `confirm` shows the question in a dialog of the system.
     pub async fn approve(
         &self,
         review: &str,
-        confirm: impl FnOnce(&str) -> bool + Send + 'static,
+        confirm: impl FnOnce(&str) -> oneshot::Receiver<bool>,
     ) -> Result<(), Problem> {
         let link = &self.link;
         let _operating = link.operating.lock().await;
@@ -411,19 +491,19 @@ impl Companion {
                 Problem::Refused(ErrorCode::Forbidden)
             });
         };
+        link.confirmed(confirm(&shown.question)).await?;
+        // The laptop may have moved on while the user was asked.
+        self.reviewed(review)?;
         let operation = id();
         let (keys, copy) = (link.client.keys.clone(), shown.clone());
         let (host, device) = (link.client.host_id.clone(), link.client.device.clone());
         let named = operation.clone();
         let signed = blocking(move || {
-            let time = || {
-                let since = clock.at.elapsed().as_millis() as u64;
-                clock.time.saturating_add(since)
-            };
-            copy.sign(confirm, time, &*keys, &key, &host, &device, &named)
+            let since = clock.at.elapsed().as_millis() as u64;
+            let time = clock.time.saturating_add(since);
+            copy.sign(time, &*keys, &key, &host, &device, &named)
         });
         let signed = signed.await??;
-        // The laptop may have moved on while the user was asked.
         self.reviewed(review)?;
         let decided = Decided {
             task: shown.task.clone(),

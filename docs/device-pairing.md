@@ -419,13 +419,17 @@ All of these must hold, and the laptop checks each one:
 1. A dialog of iOS with text from the phone's host: "Create “team-lead.md” in “Project” on “Studio”". It is needed because Face ID shows no text. iOS shows the app's text only with Touch ID and the passcode.
 2. Face ID, Touch ID or the passcode, for that one signature.
 
-The time in the signature is taken after the dialog, just before Face ID. Once the user has confirmed, the phone checks that the note it showed still waits, and sends the decision. If the task changes while the note is shown, the review ends: the phone says so, and the new note has to be read and approved on its own.
+The time in the signature is taken after the dialog, just before Face ID. Once the user has confirmed, the phone checks that the note it showed still waits, and sends the decision. Either question may stay open for a minute, because iOS can drop one without a word when something else is on the screen. After that it counts as **Cancel**, and a late answer is ignored. Only one question is open at a time. If the task changes while the note is shown, the review ends: the phone says so, and the new note has to be read and approved on its own.
 
 The digits for a new approval key are on the phone's screen only while the laptop's newest signed word is that this very key waits. They go eight seconds after that word, or when the app leaves the foreground, so the phone keeps asking while it shows them. It doesn't change its device key meanwhile, because that would end the request.
 
 **After a lost answer.** The phone sends exactly the same request again, signature included, every few seconds until 75 seconds after the first. The laptop answers a repeat with what it did the first time, so nothing is decided twice and nobody is asked again. A refusal of a repeat proves nothing, so the phone then asks for the task: a note that no longer waits was decided, and the task shows how. Only a note that still waits after 75 seconds was never decided by that request. The phone says so, and the user can decide anew from the note itself. The signature is only in the app's memory. If iOS ends the app meanwhile, the phone knows the operation, the task and the approval's ID from its storage, and asks for the task in the same way.
 
-**The phone's approval keys.** The name of a new key is saved before the laptop hears of it, once the user has confirmed its first use. The phone deletes a key only when it has the laptop's signed word that the key neither counts nor waits, when the laptop is forgotten or paired again, or at the start if no record names it.
+An answer counts only if it has this approval in it, and no longer as pending. The answers to decisions aren't signed, so whoever controls the laptop's address could still misreport the result: say that a note was written when it wasn't, or the other way round. They can't approve anything with that. The laptop's own window shows what happened. A signed answer, bound to the request's nonce, is an open item of the release gate.
+
+**The phone's approval keys.** The name of a new key is saved before the laptop hears of it, once the user has confirmed its first use. The phone deletes a key only when it has the laptop's signed word that the key neither counts nor waits, when the laptop is forgotten or paired again, or at the start if no record names it. A key whose offer got no answer is kept for 75 seconds more by the gateway's clock, also after a restart, even if the laptop says that none waits. The offer could still arrive, and without the key the phone would report somebody else's. Trying again meanwhile offers the same key. No key is offered while a change of the device key isn't finished, because finishing it would end the offer.
+
+**Characters that can't be seen.** One list, `unseen` in `devices.rs`, says which characters show nothing or reorder the text around them. The laptop refuses them in names, and the phone warns when a name or the note has one. In the note, line breaks, tabs and direction marks are fine. Joiners and variation selectors are fine everywhere, since emoji and some languages need them.
 
 The approval key exists only while the phone has a passcode: iOS deletes it when the passcode is turned off, and the phone then says that approving has to be set up again. A new face or a changed passcode doesn't delete it, because changing either needs the passcode. The Simulator can't hold such a key. It asks the same question for a key in a file, so the questions can be tried there, but the Enclave's own rule can't.
 
@@ -715,6 +719,7 @@ The phone's part:
 - [ ] The real-device checklist is complete and dated.
 - [ ] Slow uploads through the real Tailscale Serve are checked: whether Serve passes a message on as it arrives or holds it until it is complete, and that the 10-second limit and cutting off stalled requests still work.
 - [ ] The dialogs for pairing and approving are checked by hand: a real press of Return on macOS refuses, a double click on "Allow" doesn't answer a dialog that waits behind it, and on Windows and Linux only "Allow" allows. Esc, the close button and Return refuse there.
+- [ ] The laptop signs its answer to a decision, bound to the request's nonce, and the phone believes no other.
 - [ ] A separate security review of tasks 2 to 11 has no open serious finding.
 - [ ] Local-only use and the extension behave as before.
 

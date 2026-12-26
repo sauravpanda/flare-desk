@@ -71,6 +71,8 @@ pub struct Limits {
     /// How long digits to compare are shown without a newer answer that this
     /// phone's approval key still waits.
     pub digits: Duration,
+    /// How long the question before Face ID may stay open.
+    pub question: Duration,
     /// How often to repeat a decision about a note that has no answer.
     pub repeat: Duration,
     /// How long the laptop may still accept a signed request that was held up
@@ -92,6 +94,7 @@ impl Default for Limits {
             ask_every: Duration::from_secs(1),
             ask_for: Duration::from_secs(150),
             digits: Duration::from_secs(8),
+            question: crate::keys::QUESTION,
             repeat: Duration::from_secs(5),
             valid: Duration::from_secs(75),
             goodbye: Duration::from_secs(5),
@@ -144,6 +147,9 @@ pub enum Problem {
     Unsettled,
     /// A new device key would end the approval key's request on the laptop.
     ApprovalWaiting,
+    /// A change of the device key isn't finished. Finishing it would end the
+    /// offer of an approval key.
+    Renewing,
 }
 impl Problem {
     /// Trying the same thing again later may work.
@@ -858,6 +864,7 @@ impl Pairing {
             key_name: id(),
             next_key_name: None,
             approval_key_names: Vec::new(),
+            approval_key_offer: None,
             unanswered: None,
         };
         let client = client(&laptop, keys.clone(), &options)?;

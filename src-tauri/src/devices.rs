@@ -85,9 +85,19 @@ pub struct Laptop {
     /// and one that waits for its user.
     #[serde(default)]
     pub approval_key_names: Vec<String>,
+    /// The one of them whose offer has no answer. It may still arrive.
+    #[serde(default)]
+    pub approval_key_offer: Option<OfferedKey>,
     /// Sent, or about to be, with no answer yet.
     #[serde(default)]
     pub unanswered: Option<Operation>,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OfferedKey {
+    pub name: String,
+    /// By the gateway's clock.
+    pub at: u64,
 }
 /// A request kept until the laptop answers, so that it can be asked about after
 /// a restart. It is never sent again without the user.
@@ -142,10 +152,28 @@ pub(crate) fn valid_name(name: &str) -> bool {
 /// that reorders, breaks or hides something. The zero-width joiners are fine:
 /// some scripts and emoji need them.
 pub(crate) fn shows_as_it_is(text: &str) -> bool {
-    !text.chars().any(|c| {
-        c.is_control()
-            || matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{e0000}'..='\u{e007f}')
-    })
+    !text.chars().any(unseen)
+}
+/// A character that shows nothing, or that changes how the text around it reads.
+/// The one list for names, and for the phone's warning about a note.
+pub(crate) fn unseen(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{ad}'
+                | '\u{34f}'
+                | '\u{61c}'
+                | '\u{115f}'
+                | '\u{1160}'
+                | '\u{17b4}'
+                | '\u{17b5}'
+                | '\u{180e}'
+        )
+        || matches!(c, '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{2800}')
+        || matches!(
+            c,
+            '\u{3164}' | '\u{feff}' | '\u{ffa0}' | '\u{e0000}'..='\u{e007f}'
+        )
 }
 pub(crate) fn valid_key(key: &str) -> bool {
     unhex(key).is_some_and(|bytes| bytes.len() == 65 && bytes[0] == 4)

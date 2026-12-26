@@ -12,7 +12,9 @@ use ring::{
     rand::SystemRandom,
     signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_ASN1_SIGNING},
 };
-use std::fmt;
+#[cfg(any(test, target_os = "ios"))]
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::{fmt, time::Duration};
 
 /// An uncompressed P-256 point.
 pub type PublicKey = [u8; 65];
@@ -416,11 +418,24 @@ fn presence_error(code: isize) -> KeyError {
         code => KeyError::Unavailable(code as i32),
     }
 }
+/// How long a question to the user may stay open. iOS can drop one without a
+/// word when something else is on the screen.
+pub const QUESTION: Duration = Duration::from_secs(60);
+/// The user's answer. None in time counts as a no, and a later one for nothing.
+#[cfg(any(test, target_os = "ios"))]
+fn answer_in_time(told: &Receiver<Result<(), KeyError>>, limit: Duration) -> Result<(), KeyError> {
+    match told.recv_timeout(limit) {
+        Ok(answer) => answer,
+        Err(RecvTimeoutError::Timeout) => Err(KeyError::Cancelled),
+        Err(RecvTimeoutError::Disconnected) => Err(KeyError::Unavailable(0)),
+    }
+}
+
 /// The system's question for Face ID or the passcode. The Simulator has it too,
 /// where any answer will do.
 #[cfg(target_os = "ios")]
 mod presence {
-    use super::{presence_error, KeyError};
+    use super::{answer_in_time, presence_error, KeyError};
     use block2::RcBlock;
     #[cfg(not(target_abi = "sim"))]
     use core_foundation::base::CFType;
@@ -505,7 +520,8 @@ mod presence {
                     reply: &*answer
                 ];
             }
-            told.recv().unwrap_or(Err(KeyError::Unavailable(0)))?;
+            // An error drops the context, which takes the question away.
+            answer_in_time(&told, super::QUESTION)?;
             Ok(context)
         }
         /// To hand to the keychain.

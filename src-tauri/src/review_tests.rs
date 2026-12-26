@@ -108,15 +108,7 @@ fn the_user_is_asked_for_what_is_signed() {
     let public = keys.create(&key).unwrap();
     let review = review();
     let signed = review
-        .sign(
-            |text| text == review.question,
-            || 7,
-            &keys,
-            &key,
-            HOST,
-            DEVICE,
-            "operation-1",
-        )
+        .sign(7, &keys, &key, HOST, DEVICE, "operation-1")
         .unwrap();
     assert_eq!(
         *keys.asked.lock().unwrap(),
@@ -136,7 +128,7 @@ fn the_user_is_asked_for_what_is_signed() {
 fn nothing_is_signed_without_the_user() {
     let keys = InMemory::default();
     let key = KeyId::new(KeyRole::Approval, "key-1").unwrap();
-    let sign = || review().sign(|_| true, || 7, &keys, &key, HOST, DEVICE, "operation-1");
+    let sign = || review().sign(7, &keys, &key, HOST, DEVICE, "operation-1");
     // Turning the passcode off deletes the key. Nobody is asked then.
     assert_eq!(sign(), Err(Problem::ApprovalKey(KeyError::Missing)));
     assert!(keys.asked.lock().unwrap().is_empty());
@@ -148,17 +140,8 @@ fn nothing_is_signed_without_the_user() {
     // The phone's own key can't approve.
     let device = KeyId::new(KeyRole::Device, "key-1").unwrap();
     keys.create(&device).unwrap();
-    let result = review().sign(|_| true, || 7, &keys, &device, HOST, DEVICE, "operation-1");
+    let result = review().sign(7, &keys, &device, HOST, DEVICE, "operation-1");
     assert_eq!(result, Err(Problem::ApprovalKey(KeyError::WrongUse)));
-}
-#[test]
-fn face_id_comes_only_after_a_yes_to_the_question() {
-    let keys = InMemory::default();
-    let key = KeyId::new(KeyRole::Approval, "key-1").unwrap();
-    keys.create(&key).unwrap();
-    let result = review().sign(|_| false, || 7, &keys, &key, HOST, DEVICE, "operation-1");
-    assert_eq!(result, Err(Problem::ApprovalKey(KeyError::Cancelled)));
-    assert!(keys.asked.lock().unwrap().is_empty());
 }
 #[test]
 fn a_name_cant_rewrite_the_question() {
@@ -179,6 +162,21 @@ fn characters_that_cant_be_seen_are_reported() {
     assert!(hidden(|t| t.approvals[0].content = "a\u{200b}b".into()));
     assert!(hidden(|t| t.approvals[0].target = "a\u{200f}.md".into()));
     assert!(hidden(|t| t.summary.folder = Some("a\tb".into())));
+    assert!(hidden(|t| t.approvals[0]
+        .read_files
+        .push("a\u{200b}.md".into())));
+    let text = |text: String| {
+        let mut view = view(task());
+        Arc::make_mut(view.task.as_mut().unwrap()).approvals[0].content = text;
+        Review::of(&view, "approval-1").unwrap().hidden_characters
+    };
+    for c in "\u{ad}\u{34f}\u{115f}\u{1160}\u{180e}\u{2800}\u{3164}\u{ffa0}".chars() {
+        assert!(text(format!("a{c}b")), "{c:?}");
+        // The laptop refuses it in a name.
+        assert!(!crate::devices::shows_as_it_is(&format!("a{c}b")), "{c:?}");
+    }
+    // Persian with a joiner, and an emoji with a variation selector.
+    assert!(!text("می\u{200c}خواهم ❤\u{fe0f}".into()));
     // Lines, joined emoji, and Hebrew with a direction mark.
     assert!(!hidden(
         |t| t.approvals[0].content = "a\r\n\t👩\u{200d}💻 ש\u{200f}".into()

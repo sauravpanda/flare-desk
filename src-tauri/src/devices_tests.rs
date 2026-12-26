@@ -50,6 +50,7 @@ fn laptop() -> Laptop {
         key_name: "first".into(),
         next_key_name: None,
         approval_key_names: Vec::new(),
+        approval_key_offer: None,
         unanswered: None,
     }
 }
@@ -616,7 +617,7 @@ fn the_records_have_no_place_for_a_secret() {
     );
     assert_eq!(
         fields(serde_json::to_value(laptop()).unwrap()),
-        "address approvalKeyNames deviceId id keyName name nextKeyName publicKey unanswered"
+        "address approvalKeyNames approvalKeyOffer deviceId id keyName name nextKeyName publicKey unanswered"
     );
     assert_eq!(
         fields(serde_json::to_value(Gateway::default()).unwrap()),

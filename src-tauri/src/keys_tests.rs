@@ -430,3 +430,15 @@ mod temporary_keychain {
         assert_eq!(users_keychains(), users);
     }
 }
+#[test]
+fn no_answer_in_time_is_a_no() {
+    let (tell, told) = std::sync::mpsc::channel();
+    let ask = |limit| answer_in_time(&told, Duration::from_millis(limit));
+    assert_eq!(ask(10), Err(KeyError::Cancelled));
+    tell.send(Ok(())).unwrap();
+    assert_eq!(ask(10_000), Ok(()));
+    tell.send(Err(KeyError::LockedOut)).unwrap();
+    assert_eq!(ask(10_000), Err(KeyError::LockedOut));
+    drop(tell);
+    assert_eq!(ask(10_000), Err(KeyError::Unavailable(0)));
+}

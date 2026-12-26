@@ -787,6 +787,7 @@ impl Phone {
             key_name: "key-1".into(),
             next_key_name: None,
             approval_key_names: Vec::new(),
+            approval_key_offer: None,
             unanswered: None,
         };
         let key = phone
@@ -2773,6 +2774,7 @@ async fn a_phone_changes_its_key_and_is_removed_through_the_real_gateway() {
     let lost = Laptop_ {
         next_key_name: Some(new.clone()),
         approval_key_names: Vec::new(),
+        approval_key_offer: None,
         ..old
     };
     phone.host.store.lock().unwrap().save_laptop(&lost).unwrap();

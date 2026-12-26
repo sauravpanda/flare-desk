@@ -5,6 +5,7 @@
 use crate::{
     companion::{Problem, View},
     contract::id,
+    devices::unseen,
     keys::{Consent, KeyError, KeyId, KeyStore},
     remote::{ErrorCode, RemoteApproval, RemoteApprovalState, RemoteApprove},
 };
@@ -38,6 +39,7 @@ impl Review {
         offered(view, shown)?;
         let folder = task.summary.folder.clone().ok_or(not_offered)?;
         let names = [&view.name, &folder, &shown.target];
+        let names = names.into_iter().chain(&shown.read_files);
         Ok(Self {
             id: id(),
             task: task.summary.id.clone(),
@@ -47,7 +49,7 @@ impl Review {
                 plain(&folder),
                 plain(&view.name)
             ),
-            hidden_characters: names.iter().any(|name| name.chars().any(unseen))
+            hidden_characters: names.flat_map(|name| name.chars()).any(unseen)
                 || shown.content.chars().any(unseen_in_text),
             laptop: view.name.clone(),
             folder,
@@ -71,35 +73,25 @@ impl Review {
         }
         Ok(())
     }
-    /// Asks the user twice, and signs this copy. Waits for the answers, so it
-    /// needs a blocking thread.
-    ///
-    /// `confirm` shows the question in a dialog of the system. Face ID alone
-    /// shows no text, so without the dialog only the page would say what is
-    /// approved. `time` is the gateway's. It is taken after the dialog, because
-    /// the laptop accepts a signature only for a minute.
-    #[allow(clippy::too_many_arguments)]
+    /// Has the user prove that they are there, and signs this copy. Waits for
+    /// them, so it needs a blocking thread. The question comes first, in a dialog
+    /// of the system: Face ID shows no text. `time` is the gateway's, taken after
+    /// that, because the laptop accepts a signature only for a minute.
     pub fn sign(
         &self,
-        confirm: impl FnOnce(&str) -> bool,
-        time: impl FnOnce() -> u64,
+        time: u64,
         keys: &dyn KeyStore,
         key: &KeyId,
         host: &str,
         device: &str,
         operation: &str,
     ) -> Result<RemoteApprove, Problem> {
-        // Nothing to ask for without a key.
-        keys.public_key(key).map_err(Problem::ApprovalKey)?;
-        if !confirm(&self.question) {
-            return Err(Problem::ApprovalKey(KeyError::Cancelled));
-        }
         let sign = |text: &[u8]| keys.sign(key, text, Consent::Ask(&self.question));
         RemoteApprove::sign::<KeyError>(
             host,
             device,
             operation,
-            time(),
+            time,
             &self.folder,
             &self.approval,
             sign,
@@ -117,16 +109,10 @@ fn offered(view: &View, approval: &RemoteApproval) -> Result<(), Problem> {
     Ok(())
 }
 
-/// A character that has no place in a name: it shows nothing, or it changes how
-/// the text around it reads.
-fn unseen(c: char) -> bool {
-    c.is_control() || matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}') || unseen_in_text(c)
-}
-/// The same for a text. Some languages and emoji need joiners and direction
-/// marks there, and those can't turn a line around.
+/// The same for a text, which has lines. Some languages need direction marks
+/// there, and those can't turn a line around.
 fn unseen_in_text(c: char) -> bool {
-    (c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
-        || matches!(c, '\u{200b}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{e0000}'..='\u{e007f}')
+    unseen(c) && !matches!(c, '\n' | '\r' | '\t' | '\u{61c}' | '\u{200e}' | '\u{200f}')
 }
 /// A name as the system's question can show it: one line that can't be mistaken
 /// for the rest of the question. A long one keeps its end, where a file's type is.

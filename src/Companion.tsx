@@ -87,9 +87,11 @@ function explain(error: unknown, laptop = "the laptop") {
     busy: `${laptop} is working on another task, or this conversation waits for an answer there. Send it when that is done.`,
     "conversation-changed": `This conversation has changed on ${laptop}. Read it, then send again.`,
     "too-large": "This is too long to send.",
-    "key-waiting": `${name} already has a request to approve notes from this phone. Refuse or dismiss it there, in Settings → Phones, or wait five minutes. If you didn’t start it, remove this phone there and pair it again.`,
-    "approval-waiting": `First answer the request to approve notes on ${name}. A new key would end it.`,
-    "busy-deciding": `${name} is working on another task. Nothing was decided. Try again when that is done.`,
+    "key-waiting": `${laptop} already has a request to approve notes from this phone. Refuse or dismiss it there, in Settings → Phones, or wait five minutes. If you didn’t start it, remove this phone there and pair it again.`,
+    "approval-waiting": `First answer the request to approve notes on ${laptop}. A new key would end it.`,
+    "busy-deciding": `${laptop} is working on another task. Nothing was decided. Try again when that is done.`,
+    renewing:
+      "This phone’s key is still being changed. Nothing was sent. Try again in a moment.",
     "signature-expired":
       "It took too long to confirm. Nothing was approved. Try again.",
     "approval-changed": `This note has changed on ${laptop}. Go back and read it again.`,
@@ -1024,7 +1026,14 @@ const RemoteMessageItem = memo(
 );
 
 /** What the laptop's own card says about a note, for the user to weigh. */
-function NoteFacts({ approval }: { approval: RemoteApproval }) {
+function NoteFacts({
+  approval,
+  allFiles = false,
+}: {
+  approval: RemoteApproval;
+  /** Name every file, because the approval covers them all. */
+  allFiles?: boolean;
+}) {
   return (
     <>
       {approval.unrequested && (
@@ -1041,7 +1050,8 @@ function NoteFacts({ approval }: { approval: RemoteApproval }) {
       )}
       {!!approval.readFiles?.length && (
         <p className="approval-source">
-          Written after reading {fileList(approval.readFiles)}.
+          Written after reading{" "}
+          {fileList(approval.readFiles, allFiles ? Infinity : undefined)}.
         </p>
       )}
     </>
@@ -1209,7 +1219,7 @@ function ReviewScreen({
               </span>
             </p>
           )}
-          <NoteFacts approval={approval} />
+          <NoteFacts approval={approval} allFiles />
           <dl>
             {facts.map(([label, value]) => (
               <div key={label}>

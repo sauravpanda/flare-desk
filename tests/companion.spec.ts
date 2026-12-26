@@ -575,7 +575,7 @@ const waitingNote = {
   replacesFile: false,
   withoutReading: true,
   unrequested: true,
-  readFiles: ["team.md"],
+  readFiles: ["team.md", "a.md", "b.md", "c.md", "d.md"],
   laptopOnly: null as string | null,
   binding: "b1",
 };
@@ -623,7 +623,7 @@ test("shows the whole note before asking, and approves what it showed", async ({
     "studio",
     "Robin leads.",
     "The last message doesn’t clearly ask for a note.",
-    "Written after reading team.md.",
+    "Written after reading team.md, a.md, b.md, c.md and d.md.",
     "Written without reading any file in the folder.",
   ])
     await expect(screen).toContainText(text);
@@ -648,7 +648,7 @@ test("shows the whole note before asking, and approves what it showed", async ({
     ["locked-out", /too many wrong tries/],
     ["no-passcode", /needs a phone with a passcode/],
     ["approval-key-gone", /key for approving is gone/],
-    ["busy", /Nothing was decided/],
+    ["busy", /^studio is working on another task. Nothing was decided/],
   ] as const) {
     phone.refuse.companion_approve = problem;
     await approve.click();
@@ -735,7 +735,7 @@ test("sets up approving by comparing digits on both devices", async ({
   phone.refuse.companion_set_up_approving = "key-waiting";
   await button(page, "Set up approving").click();
   await expect(section.getByRole("alert")).toHaveText(
-    /Refuse or dismiss it there.* or wait five minutes/,
+    /^studio already has .* Refuse or dismiss it there.* or wait five minutes/,
   );
   delete phone.refuse.companion_set_up_approving;
   await button(page, "Set up approving").click();
@@ -886,6 +886,11 @@ test("the phone's key is renewed, and a lost answer asks nothing of the user", a
   phone.refuse.companion_renew = "unavailable";
   await renew.click();
   await expect(page.getByRole("alert")).toContainText("Something went wrong");
+  phone.refuse.companion_renew = "approval-waiting";
+  await renew.click();
+  await expect(page.getByRole("alert")).toContainText(
+    "approve notes on studio.",
+  );
   phone.refuse.companion_renew = "unanswered";
   await renew.click();
   await expect(page.getByRole("alert")).toHaveCount(0);
@@ -902,7 +907,7 @@ test("the phone's key is renewed, and a lost answer asks nothing of the user", a
   await expect(waiting).toHaveCount(0);
   await renew.click();
   await expect(page.getByText("This phone has a new key.")).toBeVisible();
-  expect(phone.commands("companion_renew")).toHaveLength(3);
+  expect(phone.commands("companion_renew")).toHaveLength(4);
   await phone.change((s) => (s.laptop.connection = "unreachable"));
   await expect(renew).toBeDisabled();
 });

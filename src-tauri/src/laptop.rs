@@ -17,7 +17,10 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-use tokio::{sync::Notify, task::JoinHandle};
+use tokio::{
+    sync::{oneshot, Notify},
+    task::JoinHandle,
+};
 
 /// A streamed answer changes with every word. The page isn't told more often.
 const BETWEEN_CHANGES: Duration = Duration::from_millis(50);
@@ -58,6 +61,7 @@ impl From<Problem> for Reason {
             Problem::NotPaired => "not-paired",
             Problem::Unsettled => "unsettled",
             Problem::ApprovalWaiting => "approval-waiting",
+            Problem::Renewing => "renewing",
             // The laptop's own word, such as "pairing-used".
             Problem::Refused(code) => {
                 let word = serde_json::to_value(code).ok();
@@ -399,11 +403,11 @@ impl Laptops {
     pub async fn set_up_approving(&self) -> Result<(), Reason> {
         Ok(self.paired().await?.set_up_approving().await?)
     }
-    /// `confirm` shows a dialog of the system and waits for the answer.
+    /// `confirm` shows a dialog of the system, which sends the answer.
     pub async fn approve(
         &self,
         review: &str,
-        confirm: impl FnOnce(&str) -> bool + Send + 'static,
+        confirm: impl FnOnce(&str) -> oneshot::Receiver<bool>,
     ) -> Result<(), Reason> {
         Ok(self.paired().await?.approve(review, confirm).await?)
     }
@@ -495,14 +499,18 @@ pub mod commands {
         Ok(laptops.inner().clone())
     }
     /// The question before Face ID, which the page can neither write nor answer.
-    /// Waits for the user, so not on the main thread.
-    fn confirm(app: &AppHandle, question: &str) -> bool {
+    fn confirm(app: &AppHandle, question: &str) -> oneshot::Receiver<bool> {
+        let (tell, told) = oneshot::channel();
         let (yes, no) = ("Approve".to_string(), "Cancel".to_string());
         app.dialog()
             .message(question)
             .title("Approve this note?")
             .buttons(MessageDialogButtons::OkCancelCustom(yes, no))
-            .blocking_show()
+            // Nobody listens any more to an answer that comes too late.
+            .show(move |yes| {
+                let _ = tell.send(yes);
+            });
+        told
     }
     #[tauri::command]
     pub async fn companion_status(app: AppHandle) -> Result<Status, Reason> {
