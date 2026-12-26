@@ -289,7 +289,7 @@ A phone gets no file contents except what an answer says about a folder that the
 
 **What the task can do.** It lists, searches and reads in that folder, with the tool budget and the path checks of any other task. `write_note` isn't offered, and is refused if the model calls it anyway. Hidden files are never opened. If the message names one file, the app opens it as it does for the laptop, and the model then has no tools.
 
-**What the model gets** is the same as above, and what this task itself has read. Contents from earlier messages stay out, also from the same folder: a stored result doesn't say which folder it came from. So a follow-up question reads the file again.
+**What the model gets** is the same as above, and what this task itself has read. Contents from earlier messages stay out, also from the same folder: a stored result doesn't say which folder it came from. So a follow-up question reads the file again. That goes for a file that the app opened too: on the laptop the next question can keep its text, but a phone's next message can't.
 
 **When the permission ends** during a task, because the folder, the sharing or the phone was taken away, the host stops the model at once, also when it says nothing. The permission is checked under the lock that every step is stored under, so nothing said after the change is stored. The unfinished answer is replaced by a line that says it was stopped, and from the moment of the change no phone gets it. A finished answer stays in the conversation, as one written on the laptop does.
 

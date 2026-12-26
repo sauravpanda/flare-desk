@@ -1243,7 +1243,8 @@ impl Host {
                 before.extend([request, answer]);
             }
         }
-        if before.is_empty() && named.is_empty() {
+        // A phone's next message starts without the text: `step` takes it out.
+        if before.is_empty() && named.is_empty() && !task.limited {
             if let Some(file) = self.still_open(task, c).filter(wanted) {
                 partly = earlier_turn(c).iter().find_map(|m| m.partly_read.clone());
                 before.push(if self.still_fits(task, c) {

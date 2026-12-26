@@ -283,6 +283,42 @@ async fn a_file_that_a_phone_names_is_opened_for_it() {
         let (messages, tools) = seen.remove(0);
         assert!(!text_of(&messages).contains(NOTES) && !tools.is_empty());
     }
+    // Also not when the user's question on the laptop opened it, in the same
+    // folder. There, the next question would keep it.
+    let mut conversation = {
+        let store = laptop.store();
+        let task = store.task(&task.summary.id).unwrap();
+        store.conversation(&task.conversation_id).unwrap()
+    };
+    let question = "Who leads, says notes.md?".into();
+    conversation.messages.push(Message::new("user", question));
+    laptop.says(&["Alex.", END]);
+    let typed = Submit {
+        idempotency_key: id(),
+        retry_of: None,
+        grant_id: Some(shared.id.clone()),
+        settings: defaults(),
+        conversation,
+    };
+    let typed = laptop.host.submit(typed).unwrap();
+    laptop.ended().await;
+    let opened = laptop.seen.lock().unwrap().remove(0);
+    assert!(text_of(&opened.0).contains(NOTES));
+    laptop.says(&["Hm.", END]);
+    let shown = laptop.on_phone(&phone, &typed.id).await;
+    let next = RemoteSubmit {
+        folder_id: Some(shared.id.clone()),
+        ..submission("OK, go on", Some(&shown))
+    };
+    let next: RemoteTask = laptop.submits(&phone, &next).await.read();
+    laptop.ended().await;
+    {
+        let mut seen = laptop.seen.lock().unwrap();
+        let (messages, tools) = seen.remove(0);
+        assert!(!text_of(&messages).contains(NOTES) && !tools.is_empty());
+    }
+    let shown = laptop.on_phone(&phone, &next.summary.id).await;
+    assert!(!text_of(&shown).contains("still has the text"));
     // Not a hidden one.
     laptop.says(&["Hm.", END]);
     laptop
