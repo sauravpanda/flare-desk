@@ -80,6 +80,8 @@ export type NoteDraft = {
   sources: string[];
   /** The default path already names a file in the folder. */
   exists: boolean;
+  /** The answer stopped at its length limit. */
+  cutOff?: boolean;
 };
 /** Permission to use the file tools inside one folder, on one device. */
 export type Grant = {
@@ -115,6 +117,8 @@ export type Approval = {
   readFiles?: string[];
   /** The user's latest message does not ask for a note. */
   unrequested?: boolean;
+  /** "Save as note" for an answer that stopped at its length limit. */
+  cutOff?: boolean;
 };
 export type TaskEvent = {
   id: string;

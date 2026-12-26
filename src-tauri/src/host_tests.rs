@@ -1776,6 +1776,51 @@ async fn an_answer_is_saved_as_a_note_through_the_approval_path_without_the_mode
     );
 }
 
+/// The user is told in the dialog and again on the card, whatever they changed
+/// in between. The file has only what they saw in it.
+#[tokio::test]
+async fn a_note_from_an_answer_that_was_cut_off_is_marked_but_its_text_is_not() {
+    for cut_off in [true, false] {
+        let shared = Shared::new();
+        let db = Database::new();
+        let mut reply = vec![text("He looked at the sea, and")];
+        if cut_off {
+            reply.push(GenerationEvent::CutOff);
+        }
+        let host = Host::new(db.open(), ScriptedRuntime::new(vec![reply])).unwrap();
+        let grant = host.grant_folder(&shared.root()).unwrap();
+        let mut request = input();
+        request.conversation.messages[0].context = None;
+        let conversation_id = request.conversation.id.clone();
+        let task = host.submit(request).unwrap();
+        settled(&host, &task.id).await;
+        let answer = messages(&host, &conversation_id).pop().unwrap();
+        let draft = host
+            .note_draft(&conversation_id, &answer.id, &grant.id)
+            .unwrap();
+        assert_eq!(draft.cut_off, cut_off);
+        assert!(!draft.content.contains("limit"), "{}", draft.content);
+        let saving = host
+            .save_note(SaveNote {
+                idempotency_key: id(),
+                conversation_id,
+                message_id: answer.id,
+                grant_id: grant.id,
+                path: "story.md".into(),
+                content: "He looked at the sea, and smiled.".into(),
+            })
+            .unwrap();
+        let approval = host.snapshot().unwrap().approvals.pop().unwrap();
+        assert_eq!(approval.cut_off, cut_off);
+        host.approve(&approval.id).unwrap();
+        settled(&host, &saving.id).await;
+        assert_eq!(
+            std::fs::read_to_string(shared.file("story.md")).unwrap(),
+            "He looked at the sea, and smiled."
+        );
+    }
+}
+
 /// The note needs no model: a host whose runtime fails on every call still
 /// saves one. And it refuses what it cannot do, before anything is stored.
 #[tokio::test]

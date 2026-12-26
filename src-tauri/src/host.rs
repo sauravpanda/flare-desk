@@ -510,6 +510,7 @@ impl Host {
             path,
             content: note_text(&answer, &sources, partly),
             sources,
+            cut_off: answered.is_some_and(|m| m.cut_off),
         })
     }
     /// Saves a finished answer as a note the user asked for. The host, not
@@ -615,7 +616,13 @@ impl Host {
         };
         // Validated before anything is stored: a bad path or a changed file
         // is an error to the user, not a task.
-        let approval = proposal(&task, &call, &grant, &folder, &path, &content)?;
+        let approval = Approval {
+            cut_off: c
+                .messages
+                .iter()
+                .any(|m| m.id == input.message_id && m.cut_off),
+            ..proposal(&task, &call, &grant, &folder, &path, &content)?
+        };
         c.messages.push(request);
         store.save(&mut task, Some(&c), "submitted")?;
         transition(&mut task, Status::Running)?;
@@ -1895,6 +1902,7 @@ fn proposal(
         without_reading: false,
         read_files: Vec::new(),
         unrequested: false,
+        cut_off: false,
     })
 }
 /// A finished answer in the conversation: its text, the question it
