@@ -1181,7 +1181,12 @@ impl Host {
             let limit = self.part_limit(task, c, &file);
             let grant = self.store.lock().unwrap().grant(grant_id)?;
             let path = file.clone();
-            let read = in_time(move || Folder::open(&grant)?.read(&path, 0, limit)).await;
+            let said = asked.to_string();
+            let read = in_time(move || {
+                let folder = Folder::open(&grant)?.asked(Some(&said));
+                folder.read(&path, 0, limit)
+            })
+            .await;
             // One that can't be read is left to the model's tools, as before.
             if let Ok(part) = read {
                 if part["truncated"].as_bool() == Some(true) {
@@ -1364,6 +1369,9 @@ impl Host {
                 })
             }
             read => {
+                // A phone's words open no hidden file, and neither does a file.
+                let typed = typed_question(c).filter(|_| !task.limited);
+                let folder = folder.asked(typed);
                 let limit = match &read {
                     Action::Read { path, .. } => self.part_limit(task, c, path),
                     _ => None,

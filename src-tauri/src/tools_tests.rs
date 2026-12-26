@@ -179,6 +179,99 @@ fn list_and_search_stay_inside_the_folder_and_skip_hidden_binary_and_symlinks() 
         .any(|p| p.contains("hidden") || p.contains("secret") || p.contains("escape")));
 }
 
+/// Only what the user typed opens a hidden file, whatever a file or model says.
+#[test]
+fn a_hidden_file_opens_only_when_the_message_names_it() {
+    let fixture = Fixture::new();
+    let shared = fixture.base.join("shared");
+    std::fs::create_dir_all(shared.join(".config/deep")).unwrap();
+    for path in [
+        ".env",
+        ".env.local",
+        ".config/deep/key.txt",
+        ".config/my key.txt",
+    ] {
+        std::fs::write(shared.join(path), "alpha token").unwrap();
+    }
+    let read = |typed: Option<&str>, path: &str| {
+        let folder = fixture.folder().asked(typed);
+        folder.read(path, 0, None).map(|part| part["path"].clone())
+    };
+    for (typed, path) in [
+        ("What is in .env?", ".env"),
+        ("What does \u{201c}.env\u{201d} set?", "./.env"),
+        ("Read shared/.env", "shared/.env"),
+        ("Is .env's token old?", ".env"),
+        ("Sum up .config/deep/key.txt", ".config/deep/key.txt"),
+        ("Sum up .config/my key.txt", ".config/my key.txt"),
+        (
+            "Compare notes/a.md and notes/.hidden.md",
+            "notes/.hidden.md",
+        ),
+    ] {
+        assert!(read(Some(typed), path).is_ok(), "{typed}");
+    }
+    for (typed, path) in [
+        (None, ".env"),
+        (Some("Sum up my notes"), ".env"),
+        (Some("What does env set?"), ".env"),
+        (Some("What does .env.local set?"), ".env"),
+        (Some("What does .env set?"), ".env.local"),
+        (Some("What is in .config?"), ".config/deep/key.txt"),
+        (Some("Read deep/key.txt"), ".config/deep/key.txt"),
+        (Some("Read .hidden.md"), "notes/.hidden.md"),
+    ] {
+        let refused = read(typed, path).unwrap_err();
+        assert!(refused.contains("is hidden"), "{typed:?}: {refused}");
+    }
+    // No name opens a whole hidden folder.
+    let folder = fixture.folder().asked(Some("What is in .config?"));
+    for path in [".config", ".config/deep"] {
+        assert!(folder.list(path).unwrap_err().contains("is hidden"));
+        let found = folder.search("alpha", path);
+        assert!(found.unwrap_err().contains("is hidden"));
+    }
+    // One that the user shared is no longer hidden.
+    let root = shared.join(".config");
+    let (root, label) = grant_root(root.to_str().unwrap()).unwrap();
+    let grant = Grant {
+        root: root.to_string_lossy().into_owned(),
+        label,
+        ..fixture.grant()
+    };
+    let folder = Folder::open(&grant).unwrap();
+    assert!(folder.read("deep/key.txt", 0, None).is_ok());
+    assert!(folder.list(".").is_ok());
+}
+#[cfg(unix)]
+#[test]
+fn a_link_to_something_hidden_is_hidden_too() {
+    use std::os::unix::fs::symlink;
+    let fixture = Fixture::new();
+    let shared = fixture.base.join("shared");
+    std::fs::create_dir(shared.join(".config")).unwrap();
+    std::fs::write(shared.join(".config/key.txt"), "alpha token").unwrap();
+    symlink(shared.join(".config/key.txt"), shared.join("plan.md")).unwrap();
+    symlink(shared.join(".config"), shared.join("more")).unwrap();
+    for (typed, path) in [
+        ("What does plan.md say?", "plan.md"),
+        ("What does more/key.txt say?", "more/key.txt"),
+    ] {
+        let folder = fixture.folder().asked(Some(typed));
+        let refused = folder.read(path, 0, None).unwrap_err();
+        assert!(refused.contains("is hidden"), "{refused}");
+        // Nor does the app open it, or say that it isn't there.
+        let named = folder.named_files(typed);
+        assert!(named.files.is_empty() && named.missing.is_empty());
+    }
+    let folder = fixture.folder().asked(Some("Read .config/key.txt"));
+    // The same file, which the user did name.
+    assert!(folder.read("plan.md", 0, None).is_ok());
+    assert!(folder.list("more").unwrap_err().contains("is hidden"));
+    let found = folder.search("alpha", "more");
+    assert!(found.unwrap_err().contains("is hidden"));
+}
+
 #[test]
 fn read_is_bounded_text_only_and_never_follows_links_outside() {
     let fixture = Fixture::new();
