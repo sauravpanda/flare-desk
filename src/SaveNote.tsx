@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { AlertTriangle, FilePen } from "lucide-react";
+import { cutOffWarning } from "./ToolActivity";
 import type { NoteDraft } from "./host/contract";
 
 /**
@@ -65,6 +66,12 @@ export function SaveNoteDialog({
           <p className="approval-warning" role="note">
             <AlertTriangle size={13} aria-hidden="true" />
             <span>A file with this name exists; saving replaces it.</span>
+          </p>
+        )}
+        {draft.cutOff && (
+          <p className="approval-warning" role="note">
+            <AlertTriangle size={13} aria-hidden="true" />
+            <span>{cutOffWarning}</span>
           </p>
         )}
         <label>
