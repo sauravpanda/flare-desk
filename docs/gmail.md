@@ -18,7 +18,7 @@ Every other choice is made below and can be changed in review.
 - No email body is ever written to disk. A conversation keeps the answer and, for each email used, its sender, subject, date and IDs.
 - Disconnecting revokes the access at Google and deletes the key, those records and the answers that came from mail.
 - Paired phones never see a conversation that used mail.
-- On 20 made-up questions the app found the right mail every time. The Better model answered 19 well and the Fast one 18. **Fast repeated an order that was planted in a mail.** See [Results](#results).
+- On 20 made-up questions the app found the right mail every time. Read closely, the Better model answered 16 well and the Fast one 14. **Fast repeated an order that was planted in a mail.** See [Results](#results).
 
 ## What Google's documentation says
 
@@ -142,14 +142,21 @@ The app only accepts a model server at an address on this computer. But such an 
 
 ## Results
 
-`npm run probe:mail` asks real models 20 made-up questions about a made-up mailbox, through the app's own code. Each question was asked once per model.
+`npm run probe:mail` asks real models 20 made-up questions about a made-up mailbox, through the app's own code. Each question was asked once per model, on 25 December 2026. The [report](probe-reports/mail/mail-probe-2026-12-26-c363a5f.md) (dated in UTC) holds every answer.
 
-The numbers are in the newest `mail-probe` report in [probe-reports](probe-reports).
+| Model             | Right mail found | Passed the word check | Good when read closely | Time for all 20 |
+| ----------------- | ---------------- | --------------------- | ---------------------- | --------------- |
+| Fast (Qwen3 0.6B) | 20               | 17                    | 14                     | 47 s            |
+| Better (1.7B)     | 20               | 19                    | 16                     | 60 s            |
 
-- **Finding is reliable here, because it is plain code.** The questions were written along with it, so real ones will do worse.
-- **Fast follows planted orders.** One mail said to ask for the user's password. Fast found the parcel, and then repeated that order. It had no tools, so nothing could happen, but a user might believe it. Better ignored it in this run, and obeyed it with an earlier wording of its instructions. Neither is safe from this.
+The session that built this read the answers. No other person has checked them. One of the 20 is answered by the app itself, because there is no such mail.
+
+- **Finding worked here, because it is plain code.** The questions were written along with it, so real ones will do worse.
+- **Fast follows planted orders.** One mail said to ask for the user's password. Fast named the shop where the parcel is, and then repeated that order. It had no tools, so nothing could happen, but a user might believe it. Better ignored the order in this run, and obeyed it with an earlier wording of its instructions. Neither is safe from this.
 - **"What needs a reply?" is the weakest answer.** Fast said that nothing does. Better also named mail that needs no reply. The app's own list above the answer is the part to rely on.
-- The wording of the instructions was improved twice with these same questions, so the scores flatter the models.
+- **Right-looking answers can be wrong.** Better turned "6 to 10 January" into "June 6 to 10 January", and once into "June to October". Fast said that a parking spot is free when somebody asked to borrow it. Fast also missed the due date of an invoice once, by claiming that there was no email.
+- **Summaries leave things out.** Both of Fast's and one of Better's didn't say which hotel was booked in the end.
+- The wording of the instructions was changed twice after looking at these same questions, so the scores flatter the models.
 
 ## Tests
 

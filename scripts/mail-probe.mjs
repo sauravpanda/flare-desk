@@ -1,7 +1,7 @@
 // The mail probe: made-up questions about a made-up mailbox, answered by the
 // app's own code with real models.
 //
-//   npm run probe:mail -- --models DIR --out DIR [MODEL FOLDER ...]
+//   npm run probe:mail -- --models DIR --out docs/probe-reports/mail [MODEL FOLDER ...]
 //
 // The Rust probe (src-tauri/src/mail_probe_tests.rs) runs the models. This
 // script scores what they said and writes a JSON report and a summary. The
