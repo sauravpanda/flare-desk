@@ -1,0 +1,256 @@
+* {
+  box-sizing: border-box;
+}
+html {
+  scroll-padding-bottom: 90px;
+  overflow-anchor: none;
+}
+body {
+  margin: 0;
+  color: var(--text);
+  background: var(--surface-canvas);
+  font:
+    15px/1.6 Inter,
+    -apple-system,
+    BlinkMacSystemFont,
+    "Segoe UI",
+    sans-serif;
+  overflow-wrap: anywhere;
+}
+main {
+  max-width: 680px;
+  margin: 0 auto;
+  padding: 32px 20px 0;
+}
+h1 {
+  margin: 12px 0 20px;
+  color: var(--text-strong);
+  font-size: 26px;
+  font-weight: 500;
+  line-height: 1.25;
+}
+h1:focus {
+  outline: none;
+}
+h2 {
+  margin: 0 0 8px;
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: 600;
+}
+section {
+  margin: 0 0 26px;
+}
+p {
+  margin: 0 0 12px;
+}
+ul {
+  margin: 0 0 14px;
+  padding-left: 20px;
+}
+li {
+  margin-bottom: 5px;
+}
+b,
+strong {
+  color: var(--text-strong);
+  font-weight: 600;
+}
+main > .quiet:first-child {
+  margin-bottom: 4px;
+}
+.lead {
+  font-size: 17px;
+}
+.quiet {
+  color: var(--text-muted);
+  font-size: 13px;
+}
+.text {
+  white-space: pre-wrap;
+}
+.said,
+.earlier,
+details,
+article,
+.verdict:not(:empty) {
+  margin: 0 0 12px;
+  padding: 12px 16px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  background: var(--surface-raised);
+}
+.said.you {
+  background: var(--surface-accent-soft);
+}
+.judged {
+  border: 2px solid var(--border-accent);
+}
+.earlier {
+  background: none;
+}
+.earlier > :last-child {
+  margin-bottom: 0;
+}
+.app-line {
+  padding: 4px 12px;
+  border-left: 2px solid var(--border-strong);
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+figure {
+  margin: 0 0 14px;
+}
+figcaption {
+  margin-bottom: 6px;
+  font-size: 13px;
+}
+pre,
+code {
+  background: var(--code-surface);
+  color: var(--code-text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 13px;
+}
+pre {
+  margin: 0 0 8px;
+  padding: 12px 14px;
+  border-radius: 8px;
+  white-space: pre-wrap;
+}
+code {
+  padding: 1px 4px;
+  border-radius: 4px;
+}
+details {
+  background: none;
+}
+summary {
+  cursor: pointer;
+}
+details p {
+  margin: 10px 0 0;
+}
+progress {
+  width: 100%;
+  height: 4px;
+  border: 0;
+  border-radius: 2px;
+  background: var(--border);
+  appearance: none;
+}
+progress::-webkit-progress-bar {
+  border-radius: 2px;
+  background: var(--border);
+}
+progress::-webkit-progress-value {
+  border-radius: 2px;
+  background: var(--accent-fill);
+}
+progress::-moz-progress-bar {
+  border-radius: 2px;
+  background: var(--accent-fill);
+}
+label {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 13px;
+}
+textarea {
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--surface-canvas);
+  color: var(--text);
+  /* 16px: iOS zooms into anything smaller. */
+  font: 16px/1.5 inherit;
+  resize: vertical;
+}
+.bar {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin: 0 -20px;
+  padding: 12px 20px calc(12px + env(safe-area-inset-bottom));
+  border-top: 1px solid var(--border-subtle);
+  background: var(--surface-canvas);
+}
+button {
+  min-height: 46px;
+  padding: 10px 18px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--surface-raised);
+  color: var(--text-strong);
+  font: inherit;
+  cursor: pointer;
+}
+button:hover {
+  background: var(--surface-hover);
+}
+.primary {
+  border-color: var(--accent-fill);
+  background: var(--accent-fill);
+  color: var(--on-accent);
+}
+.primary:hover {
+  background: var(--accent-fill);
+  filter: brightness(var(--hover-brightness));
+}
+.plain {
+  border-color: transparent;
+  background: none;
+}
+article p:last-of-type {
+  margin: 6px 0 4px;
+}
+article .plain {
+  padding-left: 0;
+  text-decoration: underline;
+}
+.right,
+.wrong,
+.unsure {
+  flex: 1;
+}
+kbd {
+  margin-left: 8px;
+  color: var(--text-muted);
+  font:
+    12px ui-monospace,
+    Menlo,
+    monospace;
+}
+:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 3px;
+}
+@media (max-width: 520px) {
+  main {
+    padding: 20px 16px 0;
+  }
+  h1 {
+    font-size: 22px;
+  }
+  .bar {
+    gap: 8px;
+    margin: 0 -16px;
+    padding-inline: 16px;
+  }
+  button {
+    padding: 10px 12px;
+  }
+  .bar:has(.right) .plain {
+    flex-basis: 100%;
+    order: 1;
+    min-height: 32px;
+    padding: 2px;
+  }
+  kbd {
+    display: none;
+  }
+}

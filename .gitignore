@@ -9,6 +9,8 @@ playwright-report/
 test-results/
 
 dist-extension/
+# Made by npm run review:page.
+dist-review/
 
 # Plugin crates build standalone for their own tests; the app Cargo.lock is the source of truth.
 plugins/*/target/
