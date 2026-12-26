@@ -459,7 +459,7 @@ export function assemble({ runs, workflow, ...about }) {
 
 const git = (...args) =>
   execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
-async function describeFile(path) {
+export async function describeFile(path) {
   const hash = createHash("sha256");
   for await (const chunk of createReadStream(path)) hash.update(chunk);
   return {
@@ -468,7 +468,7 @@ async function describeFile(path) {
     sha256: hash.digest("hex"),
   };
 }
-function buildProbe() {
+export function buildProbe() {
   const built = execFileSync(
     "nice",
     [

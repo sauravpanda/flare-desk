@@ -3778,7 +3778,10 @@ async fn a_step_looks_once_more_before_it_starts() {
     runtime.seen.lock().unwrap().clear();
     c.messages.push(Message::new("assistant", String::new()));
     let (_stop, mut cancel) = watch::channel(false);
-    let flow = host.step(&mut task, &mut c, &mut cancel).await.unwrap();
+    let flow = host
+        .step(&mut task, &mut c, &mut cancel, None)
+        .await
+        .unwrap();
     assert!(matches!(flow, Flow::Done));
     is_cut_short(&c, &task);
     // The model got nothing.

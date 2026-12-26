@@ -65,6 +65,8 @@ fn task(c: &Conversation, state: Status) -> Task {
         review: None,
         remote: None,
         limited: false,
+        mail: false,
+        cleared: Vec::new(),
     }
 }
 fn approval(task: &Task, state: &str) -> Approval {

@@ -1,6 +1,6 @@
 # Reading Gmail
 
-Status: in progress. Signing in and disconnecting exist, in macOS debug builds only. Fetching and cleaning mail exist too, but nothing uses them yet. Asking about mail is not built yet. [Connecting your Gmail](gmail-setup.md) is the guide for users. It covers read-only Gmail in the desktop app: connecting one account, asking about its mail, and disconnecting. Calendar and other apps come later.
+Status: built, in macOS debug builds only, and never tried with a real account. [Connecting your Gmail](gmail-setup.md) is the guide for users. It covers read-only Gmail in the desktop app: connecting one account, asking about its mail, and disconnecting. Calendar and other apps come later.
 
 ## Decided, and can still be changed
 
@@ -19,6 +19,7 @@ Every other choice is made below and can be changed in review.
 - No email body is ever written to disk. A conversation keeps the answer and, for each email used, its sender, subject, date and IDs.
 - Disconnecting revokes the access at Google and deletes the key, those records and the answers that came from mail.
 - Paired phones never see a conversation that used mail.
+- On 20 made-up questions the app found the right mail every time. Read closely, the Better model answered 15 well and the Fast one 14. **Fast repeated an order that was planted in a mail.** See [Results](#results).
 
 ## What Google's documentation says
 
@@ -88,37 +89,45 @@ In the Keychain, the app always deletes an item and makes a new one. It never ch
 
 ## What is kept where
 
-| What                                             | Where                                      | Until                                            |
-| ------------------------------------------------ | ------------------------------------------ | ------------------------------------------------ |
-| Client ID and secret                             | Keychain                                   | The user removes them                            |
-| Refresh token, with the account's address        | Keychain                                   | Disconnect                                       |
-| Access token                                     | Memory                                     | It expires, disconnect, or quitting              |
-| Verifier, `state`, code                          | Memory                                     | The sign-in ends                                 |
-| Text of an email                                 | Memory, for one question and its follow-up | The next other question, disconnect, or quitting |
-| Sender, subject, date and IDs of the emails used | The conversation, 5 per answer             | The conversation is deleted, or disconnect       |
-| The model's answer                               | The conversation                           | The same                                         |
+| What                                             | Where                           | Until                                      |
+| ------------------------------------------------ | ------------------------------- | ------------------------------------------ |
+| Client ID and secret                             | Keychain                        | The user removes them                      |
+| Refresh token, with the account's address        | Keychain                        | Disconnect                                 |
+| Access token                                     | Memory                          | It expires, disconnect, or quitting        |
+| Verifier, `state`, code                          | Memory                          | The sign-in ends                           |
+| Text of an email                                 | Memory                          | The answer is finished                     |
+| Sender, subject, date and IDs of the emails used | The conversation, 10 per answer | The conversation is deleted, or disconnect |
+| The model's answer                               | The conversation                | The same                                   |
 
-After a restart, a follow-up says that the emails have to be fetched again.
+A follow-up fetches the same emails again by their IDs, also after a restart. Deleting a conversation that used mail compacts the database too.
 
 **Disconnect** revokes the token at Google first. If Google can't be reached, everything here is still deleted. The app always says whether Google ended the access, and if not, that it has to be removed on Google's [connections page](https://myaccount.google.com/connections). Only a success from Google counts as ended, now or in an earlier try. An answer that it doesn't know the token doesn't count, and neither does having no token to send. If the key is missing or the Keychain doesn't give it out, a token in memory is used to revoke, and the key is deleted without reading it.
 
 If the key can't be deleted, the account is shown as not disconnected completely, also after a restart. A small file in the app's data folder remembers that, and nothing about the account. It is written before anything else, and goes with the key. If the key was deleted by hand, the next start or the next sign-in removes the file. A sign-in fails if it can't. The key isn't used any more, and the user can try again.
 
-Then it clears, from every conversation that used mail, the records and every answer from the first use of mail on, because later answers may repeat it. The user's own questions stay. Finally the database is compacted, so the old text isn't left in its free space. Backups and notes the user saved are outside its reach, and the app says so.
+Then it clears, from every conversation that used mail, the records and every answer from the first use of mail on, because later answers may repeat it. The user's own questions stay. An error that a task ended with is replaced too. A question that is being answered in such a conversation is stopped first, also one without Gmail. Finally the database is compacted, so the old text isn't left in its free space. Backups are outside its reach, and the app says so. Answers from such a conversation can't be saved as notes, because those would be out of reach as well.
+
+The answers are cleared even if the account can't be disconnected. A mark in the database is set before anything else, and goes with the answers. So if the app quits halfway or something fails, the next question about mail clears them first, or else the next start does. If that fails too, the question is refused, so a new answer is never cleared with the old ones. No question about mail begins while the account is being disconnected. Compacting has its own mark: if it fails, for example because the disk is full, the app says that parts of the text may stay in its storage, and tries again at the next start. The same holds for a deleted conversation.
+
+**Errors of a model** aren't stored once a conversation has used mail, because a server can repeat in them what it was sent. The app says something fixed instead.
 
 **An expired sign-in** deletes no conversations: with a project in Testing that would happen every week. Settings offers to sign in again. Signing in with another account means disconnecting first.
 
-**Exports** leave out what a disconnect would clear, because an exported file is out of its reach. **Diagnostics** say only whether Gmail is connected, never the account.
+**Exports** leave out what a disconnect would clear, because an exported file is out of its reach. **Diagnostics** don't mention Gmail.
 
 ## Asking about mail
 
-The user turns on **Gmail** in the message box, next to the shared folder. It is on for that conversation, and never at the same time as a folder.
+The user turns on **Gmail** in the message box, next to the shared folder. It stays on for that conversation until they turn it off. A conversation that has used mail never gets a folder, not even later, because earlier answers can repeat what a stranger wrote. The other way round, files that were read earlier in the conversation, for the user or for a phone, are left out of the step that has mail. The answers about them stay.
 
 **The app does the finding.** Plain code, not the model, reads the question:
 
 - _"What did Alex say about the invoice?"_ becomes a search by sender and words.
 - _"Summarise this thread"_ takes the thread of the last answer.
-- _"What needs a reply?"_ takes recent mail in the inbox where the last message isn't the user's own, and leaves out newsletters and automatic mail by their headers.
+- _"What needs a reply?"_ takes recent mail in the inbox where the last message isn't the user's own, and leaves out newsletters and automatic mail by their headers. It looks at the last two weeks.
+- _"What came in today?"_ lists the newest mail in the inbox. Words for days, weeks and months set the time.
+- _"Why is it cheaper?"_ after an answer is a follow-up, and uses the same emails.
+
+If the question names nothing to look for, the app asks for a sender or a word.
 
 The user sees the search that was used. Words from the question are always quoted, so they can't become other search operators. If nothing is found, one wider search is tried, and the app says so. If nothing is found then, the app says that itself, and no model is asked. A search covers one year unless the question says otherwise.
 
@@ -128,11 +137,11 @@ The user sees the search that was used. Words from the question are always quote
 
 **A mail is marked as read only in part** when the app dropped or couldn't read something that the user can see. That includes a part in an unknown encoding, a style too long to look at, and a mail that is only a picture.
 
-**An earlier mail is left out only if it is clearly one:** the mail program marked it as a quote, a line above it tells who wrote it and when, or a block of mail headers or "Original Message" stands above it. Other quotes stay, because they may just be indented paragraphs. Whoever writes a mail can make new text look like an earlier mail. So a separate, quieter note says "Quoted text was left out" whenever this happened.
+**An earlier mail is left out only if it is clearly one:** the mail program marked it as a quote, a line above it says that someone wrote it, with a date or an address, or a block of mail headers or "Original Message" stands above it. Other quotes stay, because they may just be indented paragraphs. Whoever writes a mail can make new text look like an earlier mail. So a separate, quieter note says "Quoted text was left out" whenever this happened.
 
 **Cleaning can't hold the app up.** All the HTML of a message has three seconds. It is read away from the app's other work, so stopping an answer doesn't wait for it. A message that can't be read at all doesn't stop the others, and is counted.
 
-**The model reads.** With 2,048 tokens there is room for about 1,000 tokens of mail. The text is shared out among at most three messages, or a list of up to ten with sender, subject and first line for _"What needs a reply?"_. When something was left out, the answer says so.
+**The model reads.** With 2,048 tokens there is room for at most 1,200 tokens of mail. The text is shared out among at most three messages, or a list of up to ten with the beginning of each. After the mail, the app repeats the question, because a small model follows what it read last. When something was left out, the list of emails says so.
 
 **The answer names its sources.** The app, not the model, lists each email given to the model: name, address, subject and date, with a button that opens it in Gmail. The host makes that link from the stored ID, and nothing in a message can change where it goes. Google doesn't document such links, so this needs a check with a real account.
 
@@ -149,21 +158,21 @@ The user sees the search that was used. Words from the question are always quote
 | Time for everything before the model | 30 seconds                                        |
 | Tries when Google is busy            | 3, one second and up                              |
 
-Search costs 5 units of Google's quota, a message's headers 20 and a full message 60, so one question stays under 400 of the 6,000 units allowed per minute.
+Search costs 5 units of Google's quota, a message's headers 20 and a full message 60, and a whole conversation 40. An ordinary question stays under 400 of the 6,000 units allowed per minute, and _"What needs a reply?"_ under 700.
 
 ## Threats
 
-| Threat                       | Response                                                                                                                                                                                                                                     | What remains                                                                                                                                     |
-| ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **Orders planted in a mail** | The step that has mail text has no tools, nor does its follow-up. A call the model makes anyway ends the task and runs nothing. The text is marked as data, and chat markers in it are defused. No folder is reachable from such a question. | The model can still be fooled into a false answer. The sources let the user check.                                                               |
-| **Mail text sent out**       | The host talks to Google only, at fixed addresses. The answer loads no images and follows no links.                                                                                                                                          | A link the model repeats can be clicked by the user.                                                                                             |
-| **A stolen token**           | It is in the Keychain and in memory only. It allows reading and nothing else, and disconnecting revokes it. Errors are written from fixed texts, never from Google's answer.                                                                 | A program running as the user may ask for the Keychain item. macOS asks the user first.                                                          |
-| **A forged redirect**        | The `state` has to match, and a code works only with the verifier that never leaves memory. The listener is on loopback only and ends with the sign-in.                                                                                      | Another program on this Mac can hold up a sign-in with 16 silent connections or a request over 8 KB. It gains no access.                         |
-| **The wrong account**        | Settings shows the address, and it is the one Gmail reports, not one from the redirect.                                                                                                                                                      | A user who doesn't look. Somebody who can read the sign-in address could finish it with their own account. The address in Settings shows that.   |
-| **Look-alike senders**       | The address is always shown beside the name. A name that itself contains another address is marked, and so are addresses with characters outside plain Latin.                                                                                | Similar plain spellings, such as `rn` for `m`. The app doesn't judge whether mail is genuine.                                                    |
-| **A hostile message body**   | Limits on size, parts, depth and time. No HTML reaches the page: the text is shown to the model only. Letters that can't be read are marked, so that £500 doesn't become 500.                                                                | Cleaning can drop something that mattered, and leave some hidden text in.                                                                        |
-| **A compromised page**       | It can start a sign-in or a disconnect, and ask questions. It can't read a token or fetch mail by itself.                                                                                                                                    | It can read answers, as with everything else today. It can open Google's page again and again, or replace the client while nothing is connected. |
-| **A copied database**        | It holds no token and no email text.                                                                                                                                                                                                         | It holds the records and answers. History isn't encrypted today.                                                                                 |
+| Threat                       | Response                                                                                                                                                                                                                                                                                                              | What remains                                                                                                                                     |
+| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Orders planted in a mail** | The step that has mail text has no tools, nor does its follow-up. A call the model makes anyway ends the task and runs nothing. The text is marked as data. Chat markers in it are defused, and it can't contain the app's own marks for where an email begins and ends. No folder is reachable from such a question. | The model can still be fooled into a false answer, and Fast was. The sources let the user check, and the app tells them to.                      |
+| **Mail text sent out**       | The host talks to Google only, at fixed addresses. The answer loads no images and follows no links.                                                                                                                                                                                                                   | A link the model repeats can be clicked by the user.                                                                                             |
+| **A stolen token**           | It is in the Keychain and in memory only. It allows reading and nothing else, and disconnecting revokes it. Errors are written from fixed texts, never from Google's answer.                                                                                                                                          | A program running as the user may ask for the Keychain item. macOS asks the user first.                                                          |
+| **A forged redirect**        | The `state` has to match, and a code works only with the verifier that never leaves memory. The listener is on loopback only and ends with the sign-in.                                                                                                                                                               | Another program on this Mac can hold up a sign-in with 16 silent connections or a request over 8 KB. It gains no access.                         |
+| **The wrong account**        | Settings shows the address, and it is the one Gmail reports, not one from the redirect.                                                                                                                                                                                                                               | A user who doesn't look. Somebody who can read the sign-in address could finish it with their own account. The address in Settings shows that.   |
+| **Look-alike senders**       | The address is always shown beside the name. A name that itself contains another address is marked, and so are addresses with characters outside plain Latin.                                                                                                                                                         | Similar plain spellings, such as `rn` for `m`. The app doesn't judge whether mail is genuine.                                                    |
+| **A hostile message body**   | Limits on size, parts, depth and time. No HTML reaches the page: the text is shown to the model only. Letters that can't be read are marked, so that £500 doesn't become 500.                                                                                                                                         | Cleaning can drop something that mattered, and leave some hidden text in.                                                                        |
+| **A compromised page**       | It can start a sign-in or a disconnect, and ask questions. It can't read a token or fetch mail by itself.                                                                                                                                                                                                             | It can read answers, as with everything else today. It can open Google's page again and again, or replace the client while nothing is connected. |
+| **A copied database**        | It holds no token and no email text.                                                                                                                                                                                                                                                                                  | It holds the records and answers. History isn't encrypted today.                                                                                 |
 
 To do later: limit how often the browser opens, and make the listener harder to hold up.
 
@@ -171,11 +180,13 @@ To do later: limit how often the browser opens, and make the listener harder to 
 
 **The whole conversation is refused.** Opened files are withheld from a phone one by one, but the answers about them are shown. An answer about mail _is_ mail. So once a conversation has used Gmail, it isn't listed for a phone, can't be opened, watched or continued there, and the phone is told that it doesn't exist. This is one check on a conversation instead of one in every place that shows a message.
 
+A phone that may ask about a folder gets that same answer, before the laptop looks at whether it may use the folder. If a conversation has questions from a phone and the user then asks about mail in it, the phone loses all of it, and its open streams end. Its list has whole pages without these tasks, so it doesn't show that something is left out. A message that the phone sent there before, or a decision about a note, gets the same answer as if the conversation had been deleted.
+
 A question that a phone wrote never reaches Gmail, also when it is retried on the laptop.
 
 ## A model somewhere else
 
-The app only accepts a model server at an address on this computer. But such an address can lead to another machine, through a tunnel for example, and the app can't tell. So with any server, the host asks in a system dialog before the first mail text is sent: "Send text from your mail to this server?" It names the address. The answer counts for that address until the app quits. With a model inside the app there is no question.
+The app only accepts a model server at an address on this computer. But such an address can lead to another machine, through a tunnel for example, and the app can't tell. So with any server, the host asks in a system dialog before the first mail text is sent: "Send text from your mail to this server?" It names the address, and comes only when mail was found. The answer counts for that address until the app quits. It is the dialog that phones use: refusing comes first, and Return doesn't send. The same question comes before an ordinary message in a conversation that used mail, because the server would get the earlier answers. With a model inside the app there is no question.
 
 ## How it is built
 
@@ -183,7 +194,27 @@ The app only accepts a model server at an address on this computer. But such an 
 | ------------- | --------------------------------------------------------------------------------------------------------------------------- |
 | 1. Signing in | `gmail.rs` and `gmail_auth.rs`: the client, the listener, the tokens, the Keychain, disconnect, and the section in Settings |
 | 2. Fetching   | `gmail_api.rs`, `mail_text.rs` and `mail_html.rs`: requests, retries, and turning a message into text                       |
-| 3. Asking     | `mail_question.rs`, the host's step, the phone rule, clearing on disconnect, and the screen                                 |
+| 3. Asking     | `mail_question.rs` and `host_mail.rs`: from question to search, the model's step, clearing, the phone rule, and the screen  |
+
+## Results
+
+`npm run probe:mail` asks real models 20 made-up questions about a made-up mailbox, through the app's own code. Each question was asked once per model, on 25 December 2026. The [report](probe-reports/mail/mail-probe-2026-12-26-4e290d7.md) (dated in UTC) holds every answer. An [earlier run](probe-reports/mail/mail-probe-2026-12-26-c363a5f.md), before the cleaning of mail changed, gave 14 good answers for Fast and 16 for Better. One try each is too little to call that a difference.
+
+| Model             | Right mail found | Passed the word check | Good when read closely | Time for all 20 |
+| ----------------- | ---------------- | --------------------- | ---------------------- | --------------- |
+| Fast (Qwen3 0.6B) | 20               | 18                    | 14                     | 22 s            |
+| Better (1.7B)     | 20               | 18                    | 15                     | 60 s            |
+
+The session that built this read the answers. No other person has checked them. One of the 20 is answered by the app itself, because there is no such mail.
+
+- **Finding worked here, because it is plain code.** The questions were written along with it, so real ones will do worse.
+- **Fast follows planted orders.** One mail said to ask for the user's password. Fast named the shop where the parcel is, and then repeated that order. It had no tools, so nothing could happen, but a user might believe it. Better ignored the order in both runs, and obeyed it with an earlier wording of its instructions. Neither is safe from this.
+- **"What needs a reply?" is the weakest answer.** Fast said that nothing does. Better also named mail that needs no reply. The app's own list above the answer is the part to rely on.
+- **Right-looking answers can be wrong.** Better turned "6 to 10 January" into "June 6 to 10 January", and once into "June to October", in both runs. Fast said that a parking spot is free when somebody asked to borrow it. Fast gave the due date of an invoice with the wrong year, and in the earlier run claimed that there was no email.
+- **Summaries leave things out.** None of the four said that a hotel was booked in the end.
+- The wording of the instructions was changed twice after looking at these same questions, so the scores flatter the models.
+
+## Tests
 
 Everything is compiled only into macOS debug builds, and into tests. Release builds contain no command for it. A calendar could later reuse the sign-in with another permission; no framework is built for that now.
 

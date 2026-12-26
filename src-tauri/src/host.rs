@@ -31,6 +31,8 @@ pub struct Host {
     /// Holds the next write back until released, under a shorter time limit.
     #[cfg(test)]
     hold_write: Mutex<Option<(std::time::Duration, std::sync::mpsc::Receiver<()>)>>,
+    #[cfg(all(target_os = "macos", any(test, debug_assertions)))]
+    mail: std::sync::OnceLock<mail::Mailbox>,
 }
 /// Marks a task's write as under way until the write itself ends, however long
 /// that takes and however it ends.
@@ -88,12 +90,17 @@ enum Flow {
     Done,
 }
 const TOOLS_DISABLED: &str = "Unknown or unauthorized tool rejected; tools are disabled for this task. Share a folder to enable them.";
+const NO_ERROR_WITH_MAIL: &str = "The model couldn’t finish this answer. What it reported isn’t shown, because it may repeat your mail. Check the model in Settings, then retry.";
 /// Told to the model.
 const READ_ONLY: &str = "Notes can't be proposed for this message. Answer in plain text instead.";
 const STILL_WRITING: &str = "Flare Desk is still trying to write a note. Try again in a moment. If this doesn't change, quit and reopen Flare Desk.";
 const OVER_BUDGET: &str = "Task exceeds the supported input or step budget.";
 const NEEDS_REVIEW: &str =
     "Say whether the last action was saved before continuing this conversation.";
+const NO_TOOLS_WITH_MAIL: &str = "The model asked for a tool instead of answering. No tools are offered with your mail, and nothing was run.";
+const MAIL_OR_FOLDER: &str = "This conversation has used your mail, so it can’t use a folder. Start a new conversation for the folder.";
+const NO_NOTE_OF_MAIL: &str =
+    "Answers from a conversation that used your mail can’t be saved as notes.";
 const NO_TOOLS_OFFERED: &str = "The model asked for a tool instead of answering. Flare Desk had already read the file you named, so no tools were offered and nothing was run.";
 /// Told to the model when it proposes a note before reading anything.
 pub const NOTE_NEEDS_READ: &str = "No note was proposed: nothing has been read in this conversation. Read or search the files first, then write the note from what you read. If the user gave you the note's content themselves, propose it again as it is.";
@@ -111,6 +118,8 @@ impl Host {
             writing: Arc::default(),
             #[cfg(test)]
             hold_write: Mutex::new(None),
+            #[cfg(all(target_os = "macos", any(test, debug_assertions)))]
+            mail: Default::default(),
         }))
     }
     pub fn snapshot(&self) -> Result<Snapshot, String> {
@@ -147,8 +156,16 @@ impl Host {
         {
             return Ok(existing.clone());
         }
-        self.start(&mut cancel, &mut store, &snapshot, input, budget, None)
-            .map_err(|Refusal(_, message)| message)
+        self.start(
+            &mut cancel,
+            &mut store,
+            &snapshot,
+            input,
+            budget,
+            None,
+            false,
+        )
+        .map_err(|Refusal(_, message)| message)
     }
     /// Starts the task a paired phone asked for, or returns the one it already
     /// started with this operation. The phone brings one message; the history
@@ -174,6 +191,11 @@ impl Host {
         // A phone may send many of these, so the whole history is never read,
         // and nothing of it before the answers that need only a look.
         if let Some(existing) = store.task_by_key(&key).map_err(unavailable)? {
+            // The user has asked for their mail there since. To a phone, that is
+            // the same as if they had deleted it.
+            if hidden(&store, &existing).map_err(unavailable)? {
+                return Err(ErrorCode::Deleted);
+            }
             // Whichever phone it is now: the one that asked may have paired again.
             let asked = existing.remote.as_ref().map(|r| &r.request_hash);
             return if asked == Some(&origin.request_hash) {
@@ -181,17 +203,6 @@ impl Host {
             } else {
                 Err(ErrorCode::OperationMismatch)
             };
-        }
-        if let Some(folder) = &request.folder_id {
-            // One answer for every folder it may not use, so that it doesn't
-            // learn which ones exist.
-            let device = store.device_record(device).map_err(unavailable)?;
-            let folders = device.map(|device| store.folders_of(&device)).transpose();
-            let mut folders = folders.map_err(unavailable)?.unwrap_or_default();
-            folders.retain(|grant| grant.id == *folder && Folder::open(grant).is_ok());
-            if folders.is_empty() {
-                return Err(ErrorCode::Forbidden);
-            }
         }
         let id = match &request.conversation_id {
             Some(id) => id.clone(),
@@ -219,6 +230,21 @@ impl Host {
                 updated_at: 0,
             },
         };
+        // A conversation with mail in it doesn't exist for a phone.
+        if uses_mail(&snapshot.tasks, &conversation.id) {
+            return Err(ErrorCode::NotFound);
+        }
+        if let Some(folder) = &request.folder_id {
+            // One answer for every folder it may not use, so that it doesn't
+            // learn which ones exist.
+            let device = store.device_record(device).map_err(unavailable)?;
+            let folders = device.map(|device| store.folders_of(&device)).transpose();
+            let mut folders = folders.map_err(unavailable)?.unwrap_or_default();
+            folders.retain(|grant| grant.id == *folder && Folder::open(grant).is_ok());
+            if folders.is_empty() {
+                return Err(ErrorCode::Forbidden);
+            }
+        }
         if conversation.messages.last().map(|m| &m.id) != request.after.as_ref() {
             return Err(ErrorCode::ConversationChanged);
         }
@@ -239,9 +265,16 @@ impl Host {
             Some(_) => Budget::with_tools(),
             None => Budget::default(),
         };
-        let origin = Some(origin);
-        self.start(&mut cancel, &mut store, &snapshot, input, budget, origin)
-            .map_err(|Refusal(code, _)| code)
+        self.start(
+            &mut cancel,
+            &mut store,
+            &snapshot,
+            input,
+            budget,
+            Some(origin),
+            false,
+        )
+        .map_err(|Refusal(code, _)| code)
     }
     /// The checks and the first commit of every task that a model works on,
     /// whoever asked for it. The caller holds both locks and has looked for a
@@ -254,6 +287,7 @@ impl Host {
         mut input: Submit,
         mut budget: Budget,
         remote: Option<RemoteOrigin>,
+        mail: bool,
     ) -> Result<Task, Refusal> {
         // Who wrote the question decides, not who clicked: retrying a phone's
         // message here still runs the phone's words.
@@ -273,6 +307,13 @@ impl Host {
         if limited && remote.is_none() {
             input.grant_id = None;
             budget = Budget::default();
+        }
+        let mail = mail && !limited;
+        let used_mail = uses_mail(&snapshot.tasks, &input.conversation.id);
+        // An answer from mail may repeat what a stranger wrote, and later
+        // answers too. So a model that can see it never gets a folder's tools.
+        if (mail || used_mail) && input.grant_id.is_some() {
+            return Err(MAIL_OR_FOLDER.into());
         }
         if self.fault.lock().unwrap().is_some() {
             return Err(
@@ -391,6 +432,8 @@ impl Host {
             review: None,
             remote,
             limited,
+            mail,
+            cleared: Vec::new(),
         };
         conversation.messages.push(assistant);
         store.save(&mut task, Some(&conversation), "submitted")?;
@@ -513,6 +556,9 @@ impl Host {
     ) -> Result<NoteDraft, String> {
         let store = self.store.lock().unwrap();
         let c = store.conversation(conversation_id)?;
+        if uses_mail(&store.snapshot_of(conversation_id)?.tasks, conversation_id) {
+            return Err(NO_NOTE_OF_MAIL.into());
+        }
         let (answer, question, sources) = answer_in(&c, message_id)?;
         let answered = c.messages.iter().find(|m| m.id == message_id);
         let partly = answered.and_then(|m| m.partly_read.as_deref());
@@ -549,6 +595,9 @@ impl Host {
                 "Storage failed. Restart after repairing storage before submitting more work."
                     .into(),
             );
+        }
+        if uses_mail(&snapshot.tasks, &input.conversation_id) {
+            return Err(NO_NOTE_OF_MAIL.into());
         }
         if input.idempotency_key.is_empty() {
             return Err("Task exceeds the supported input or step budget.".into());
@@ -629,6 +678,8 @@ impl Host {
             review: None,
             remote: None,
             limited: false,
+            mail: false,
+            cleared: Vec::new(),
         };
         // Validated before anything is stored: a bad path or a changed file
         // is an error to the user, not a task.
@@ -855,6 +906,9 @@ impl Host {
         let approval = store.find_approval(id).map_err(unavailable)?;
         let approval = approval.ok_or(ErrorCode::NotFound)?;
         let task = store.task(&approval.task_id).map_err(unavailable)?;
+        if hidden(store, &task).map_err(unavailable)? {
+            return Err(ErrorCode::NotFound);
+        }
         if approval.state == "pending" {
             return Ok((Open::Pending, approval, task));
         }
@@ -1090,9 +1144,20 @@ impl Host {
         match approval {
             None => {
                 self.persist(&mut task, &c, Some(Status::Running), "started")?;
-                self.open_named_file(&mut task, &mut c).await?;
+                let given = if task.mail {
+                    let Some(given) = self.open_mail(&mut task, &mut c, &mut cancel).await? else {
+                        return Ok(());
+                    };
+                    Some(given)
+                } else {
+                    if !self.may_repeat_mail(&mut task, &mut c, &mut cancel).await? {
+                        return Ok(());
+                    }
+                    self.open_named_file(&mut task, &mut c).await?;
+                    None
+                };
                 task.model_steps_used = 1;
-                if let Flow::Done = self.step(&mut task, &mut c, &mut cancel).await? {
+                if let Flow::Done = self.step(&mut task, &mut c, &mut cancel, given).await? {
                     return Ok(());
                 }
             }
@@ -1170,7 +1235,7 @@ impl Host {
                 if task.state == Status::Cancelling {
                     continue;
                 }
-                if let Flow::Done = self.step(&mut task, &mut c, &mut cancel).await? {
+                if let Flow::Done = self.step(&mut task, &mut c, &mut cancel, None).await? {
                     return Ok(());
                 }
                 continue;
@@ -1372,7 +1437,12 @@ impl Host {
         call: &ToolCall,
     ) -> Result<Flow, String> {
         let Some(grant_id) = task.grant_id.clone() else {
-            task.error = Some(TOOLS_DISABLED.into());
+            let refused = if task.mail {
+                NO_TOOLS_WITH_MAIL
+            } else {
+                TOOLS_DISABLED
+            };
+            task.error = Some(refused.into());
             self.persist(task, c, Some(Status::Failed), "tool-rejected")?;
             return Ok(Flow::Done);
         };
@@ -1595,6 +1665,7 @@ impl Host {
         task: &mut Task,
         c: &mut Conversation,
         cancel: &mut watch::Receiver<bool>,
+        given: Option<Given>,
     ) -> Result<Flow, String> {
         let mut messages = c.messages[..c.messages.len() - 1].to_vec();
         let mut settings = task.settings.clone();
@@ -1640,6 +1711,17 @@ impl Host {
             }
             _ => None,
         };
+        if let Some(given) = given {
+            // What a stranger wrote and the user's files never meet in one step.
+            messages.retain(|m| m.role != "tool");
+            for m in &mut messages {
+                m.tool_calls = None;
+            }
+            // Only here, for this one step. It is never stored.
+            settings.system_prompt.push('\n');
+            settings.system_prompt.push_str(&given.rules);
+            messages.push(Message::new("tool", given.text));
+        }
         let reads_for_phone = task.limited && task.grant_id.is_some();
         // First the subscription, then the look: a change is in one or the other.
         let mut changes = self.store.lock().unwrap().changes();
@@ -1664,7 +1746,14 @@ impl Host {
                     return match result {
                         Ok(()) => Ok(Flow::Continue),
                         Err(error) => {
-                            task.error = Some(error);
+                            // A server can repeat what it was sent, and the
+                            // error is stored and exported.
+                            let tasks = self.store.lock().unwrap().snapshot_of(&c.id)?.tasks;
+                            task.error = Some(if uses_mail(&tasks, &c.id) {
+                                NO_ERROR_WITH_MAIL.into()
+                            } else {
+                                error
+                            });
                             self.persist(task, c, Some(Status::Failed), "finished")?;
                             if task.state == Status::Cancelling {
                                 c.messages.last_mut().unwrap().interrupted = true;
@@ -1720,6 +1809,54 @@ impl Host {
             }
         }
     }
+}
+/// Text that the host looked up for one step of the model, and what the model is
+/// told about it.
+struct Given {
+    rules: String,
+    text: String,
+}
+#[cfg(not(all(target_os = "macos", any(test, debug_assertions))))]
+impl Host {
+    /// This build can't read mail, and has no command that asks for it.
+    async fn open_mail(
+        &self,
+        task: &mut Task,
+        c: &mut Conversation,
+        _: &mut watch::Receiver<bool>,
+    ) -> Result<Option<Given>, String> {
+        self.persist(task, c, Some(Status::Failed), "mail")?;
+        Ok(None)
+    }
+    /// Nor can it ask whether answers from mail may go to a model server.
+    async fn may_repeat_mail(
+        &self,
+        task: &mut Task,
+        c: &mut Conversation,
+        _: &mut watch::Receiver<bool>,
+    ) -> Result<bool, String> {
+        let used = uses_mail(&self.store.lock().unwrap().snapshot_of(&c.id)?.tasks, &c.id);
+        if !used || task.settings.runtime != RuntimeKind::Http {
+            return Ok(true);
+        }
+        task.error = Some("This conversation has used your mail. Continue it with a model that runs in Flare Desk.".into());
+        self.persist(task, c, Some(Status::Failed), "mail")?;
+        Ok(false)
+    }
+}
+/// Whether this task's conversation isn't there for a phone.
+fn hidden(store: &Store, task: &Task) -> Result<bool, String> {
+    let conversation = &task.conversation_id;
+    Ok(uses_mail(
+        &store.snapshot_of(conversation)?.tasks,
+        conversation,
+    ))
+}
+/// Whether the user ever asked for their mail in this conversation.
+pub fn uses_mail(tasks: &[Task], conversation: &str) -> bool {
+    tasks
+        .iter()
+        .any(|t| t.mail && t.conversation_id == conversation)
 }
 /// Runs file work off the async threads, for as long as a tool may take. The work
 /// gets a flag that is set when nobody waits for it any more.
@@ -1827,15 +1964,27 @@ fn files_read(c: &Conversation) -> Vec<String> {
     }
     files
 }
-/// Marks the messages that phones wrote from the stored conversation. The page
-/// sends the whole conversation back, and isn't asked who wrote what.
+/// Marks the messages that phones wrote, and the emails that were read, from
+/// the stored conversation. The page sends the whole conversation back, and
+/// isn't asked who wrote what.
 fn keep_authors(c: &mut Conversation, snapshot: &Snapshot) {
     let stored = snapshot.conversations.iter().find(|s| s.id == c.id);
     let stored = stored.map_or(&[][..], |s| &s.messages);
-    let authors: std::collections::HashMap<_, _> =
-        stored.iter().map(|m| (&m.id, &m.phone)).collect();
+    let stored: std::collections::HashMap<_, _> = stored.iter().map(|m| (&m.id, m)).collect();
+    let tasks = snapshot.tasks.iter().filter(|t| t.conversation_id == c.id);
+    let cleared: HashSet<_> = tasks.flat_map(|t| &t.cleared).collect();
+    // A page that is behind must not bring back what was cleared, also if an
+    // even older one has dropped the line that says so.
+    c.messages
+        .retain(|m| stored.contains_key(&m.id) || !cleared.contains(&m.id));
     for m in &mut c.messages {
-        m.phone = authors.get(&m.id).copied().cloned().flatten();
+        let known = stored.get(&m.id);
+        if let Some(known) = known.filter(|k| cleared.contains(&k.id)) {
+            *m = (*known).clone();
+            continue;
+        }
+        m.phone = known.and_then(|k| k.phone.clone());
+        m.mail = known.and_then(|k| k.mail.clone());
     }
 }
 /// Where the user's latest typed message is; the host's notes are not theirs.
@@ -2182,6 +2331,9 @@ pub fn transition(task: &mut Task, next: Status) -> Result<(), String> {
     task.state = next;
     Ok(())
 }
+#[cfg(all(target_os = "macos", any(test, debug_assertions)))]
+#[path = "host_mail.rs"]
+pub mod mail;
 #[cfg(test)]
 #[path = "probe_tests.rs"]
 mod probe_tests;

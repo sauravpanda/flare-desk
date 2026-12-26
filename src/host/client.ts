@@ -45,7 +45,7 @@ class NativeHost implements DeskHost {
   }
   async deleteConversation(conversationId: string) {
     localStorage.removeItem(storageKey);
-    await invoke<void>("desk_delete", { conversationId });
+    return invoke<boolean>("desk_delete", { conversationId });
   }
   grantFolder(path: string) {
     return invoke<Grant>("desk_grant_folder", { path });

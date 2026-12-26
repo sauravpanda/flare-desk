@@ -82,8 +82,8 @@ pub(crate) struct Fake {
     /// Answers for the next requests to a path, instead of the usual ones.
     instead: Mutex<HashMap<&'static str, (u16, Value)>>,
     seen: Mutex<Vec<(&'static str, HashMap<String, String>)>>,
-    /// Holds every token request until released.
-    hold: tokio::sync::Semaphore,
+    /// Holds every answer about a token until released.
+    pub(crate) hold: tokio::sync::Semaphore,
     page: Mutex<Option<Url>>,
     /// The mailbox, newest first, as the API gives it.
     pub(crate) mail: Mutex<Vec<Value>>,
@@ -106,7 +106,7 @@ impl Fake {
         seen.iter().filter(|(at, _)| *at == path).count()
     }
     /// Waits until there were this many requests to a path.
-    async fn asked(&self, path: &str, times: usize) {
+    pub(crate) async fn asked(&self, path: &str, times: usize) {
         for _ in 0..2000 {
             if self.count(path) >= times {
                 return;
@@ -152,6 +152,7 @@ async fn token(With(fake): Shared, body: String) -> axum::response::Response {
 }
 async fn revoke(With(fake): Shared, body: String) -> axum::response::Response {
     fake.seen.lock().unwrap().push(("revoke", form(&body)));
+    let _held = fake.hold.acquire().await;
     fake.answer("revoke", json!({}))
 }
 async fn profile(With(fake): Shared, headers: HeaderMap) -> axum::response::Response {
@@ -418,6 +419,9 @@ impl Desk {
         Arc::new(gmail)
     }
     /// The app after quitting and opening it again.
+    pub(crate) fn refuse(&self, calls: &'static str) {
+        *self.vault.refuse.lock().unwrap() = Some(calls);
+    }
     pub(crate) fn reopened(&self) -> Arc<Gmail> {
         Self::started(
             &self.base,

@@ -2006,7 +2006,13 @@ impl Server {
             Route::Submit => server.submit(&json(&body)?, &phone, needs, until),
             Route::Operation(id) => {
                 let task = server.operation(&id, &phone, needs)?;
-                Ok(Json(server.view(&task, &phone)?).into_response())
+                // It did arrive. If it isn't there for a phone any more, that looks
+                // like a conversation that was deleted.
+                let view = server.view(&task, &phone).map_err(|code| match code {
+                    ErrorCode::NotFound => ErrorCode::Deleted,
+                    code => code,
+                });
+                Ok(Json(view?).into_response())
             }
             Route::Key => Ok(Json(server.change_key(&json(&body)?, &phone)?).into_response()),
             Route::OfferKey => {
@@ -2205,7 +2211,8 @@ impl Server {
                 let title = self.title(conversation, phone)?;
                 titles.insert(conversation.clone(), title);
             }
-            // None if it was deleted a moment ago, and its tasks with it.
+            // None if it was deleted a moment ago, and its tasks with it, or if
+            // the user has just asked for their mail there.
             let Some(Some(title)) = titles.get(conversation) else {
                 continue;
             };
@@ -2236,8 +2243,9 @@ impl Server {
         let text = {
             let store = self.host.store.lock().unwrap();
             Self::still(&store, phone, &[Capability::View])?;
-            let sql = "SELECT data FROM conversations WHERE id=?1";
-            texts(&store, sql, [conversation]).map_err(unavailable)?
+            // One with mail in it isn't there for a phone.
+            let sql = format!("SELECT data FROM conversations WHERE id=?1 AND NOT {USES_MAIL}");
+            texts(&store, &sql, [conversation]).map_err(unavailable)?
         };
         let title = text.first().map(|text| parse::<Title>(text)).transpose()?;
         Ok(title.map(|t| t.title))
@@ -2248,13 +2256,14 @@ impl Server {
         let ([task, conversation, approvals, grants], names, device, cut) = {
             let store = self.host.store.lock().unwrap();
             let device = Self::asking(&store, phone, &[Capability::View])?;
-            let read = |sql| texts(&store, sql, [id]).map_err(unavailable);
+            let read = |sql: &str| texts(&store, sql, [id]).map_err(unavailable);
             let texts = [
                 read("SELECT data FROM tasks WHERE id=?1")?,
-                read(
+                read(&format!(
                     "SELECT data FROM conversations WHERE id=
-                     (SELECT json_extract(data,'$.conversationId') FROM tasks WHERE id=?1)",
-                )?,
+                     (SELECT json_extract(data,'$.conversationId') FROM tasks WHERE id=?1)
+                     AND NOT {USES_MAIL}"
+                ))?,
                 read("SELECT data FROM approvals WHERE task_id=?1 AND data<>'{}' ORDER BY rowid")?,
                 texts(&store, GRANTS, []).map_err(unavailable)?,
             ];
@@ -2402,6 +2411,9 @@ fn requested_by<'a>(task: &Task, names: &'a HashMap<String, String>) -> Option<&
     let remote = task.remote.as_ref()?;
     Some(names.get(&remote.device).map_or("A phone", |name| name))
 }
+/// Whether the user asked for their mail in a row of `conversations`.
+const USES_MAIL: &str = "EXISTS(SELECT 1 FROM tasks WHERE json_extract(tasks.data,'$.mail')
+     AND json_extract(tasks.data,'$.conversationId')=conversations.id)";
 /// The first column of every row, as text.
 fn texts(store: &Store, sql: &str, params: impl rusqlite::Params) -> Result<Vec<String>, String> {
     let mut rows = store.db.prepare(sql).map_err(err)?;
@@ -2411,22 +2423,27 @@ fn texts(store: &Store, sql: &str, params: impl rusqlite::Params) -> Result<Vec<
 fn parse<T: serde::de::DeserializeOwned>(text: &str) -> Result<T, ErrorCode> {
     serde_json::from_str(text).map_err(unavailable)
 }
+/// The tasks of conversations that are there for a phone. One that used mail must
+/// not show in how many there are either.
+const SHOWN: &str = "json_extract(data,'$.conversationId') NOT IN
+     (SELECT json_extract(data,'$.conversationId') FROM tasks WHERE json_extract(data,'$.mail'))";
 /// A page of tasks, newest first, and one more if there are older ones. None
-/// if `before` isn't a task.
+/// if `before` isn't a task that the phone may see.
 fn page(store: &Store, before: Option<&str>) -> Result<Option<Vec<String>>, String> {
     let from: i64 = match before {
         None => i64::MAX,
         Some(id) => {
-            let sql = "SELECT rowid FROM tasks WHERE id=?1";
-            let row = store.db.query_row(sql, [id], |r| r.get(0)).optional();
+            let sql = format!("SELECT rowid FROM tasks WHERE id=?1 AND {SHOWN}");
+            let row = store.db.query_row(&sql, [id], |r| r.get(0)).optional();
             match row.map_err(err)? {
                 Some(row) => row,
                 None => return Ok(None),
             }
         }
     };
-    let sql = "SELECT data FROM tasks WHERE rowid<?1 ORDER BY rowid DESC LIMIT ?2";
-    texts(store, sql, params![from, PAGE as i64 + 1]).map(Some)
+    let sql =
+        format!("SELECT data FROM tasks WHERE rowid<?1 AND {SHOWN} ORDER BY rowid DESC LIMIT ?2");
+    texts(store, &sql, params![from, PAGE as i64 + 1]).map(Some)
 }
 
 // ----------------------------------------------------------------- Requests

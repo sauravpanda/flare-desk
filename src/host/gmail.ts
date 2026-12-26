@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
-import { desktopTools } from "./client";
+import type { Submit, Task } from "./contract";
+import { desk, desktopTools } from "./client";
 
 /** What the host tells about the user's Gmail. It never holds a token. */
 export type GmailStatus = {
@@ -19,6 +20,10 @@ export type GmailStatus = {
 };
 
 /** Only macOS debug builds have these commands so far. */
+/** Said when text from mail was removed, but the storage couldn't be compacted. */
+export const LEFT_IN_STORAGE =
+  "Parts of the text may stay in the app’s storage until Flare Desk opens again.";
+
 export const gmail = desktopTools
   ? {
       status: () => invoke<GmailStatus>("gmail_status"),
@@ -30,10 +35,28 @@ export const gmail = desktopTools
       /** Returns once access that Google already gave has ended again. */
       cancel: () => invoke<void>("gmail_cancel"),
       /**
-       * Not revoked means that Google didn't confirm it, and not deleted that
-       * the key is still on this Mac.
+       * Not revoked means that Google didn't confirm it, not deleted that the
+       * key is still on this Mac, and not cleared that answers from mail are.
+       * Not compacted means that parts of them may be in the storage's file.
        */
-      disconnect: () =>
-        invoke<{ revoked: boolean; deleted: boolean }>("gmail_disconnect"),
+      disconnect: async () => {
+        const ended = await invoke<{
+          revoked: boolean;
+          deleted: boolean;
+          cleared: boolean;
+          compacted: boolean;
+        }>("gmail_disconnect");
+        await desk.refresh();
+        return ended;
+      },
+      /** The same as `desk.submit`, for a question about the user's mail. */
+      ask: async (input: Submit) => {
+        const task = await invoke<Task>("gmail_ask", { input });
+        await desk.refresh();
+        return task;
+      },
+      /** Opens an email that an answer used, in the browser. */
+      open: (conversationId: string, id: string) =>
+        invoke<void>("gmail_open", { conversationId, id }),
     }
   : null;

@@ -60,6 +60,9 @@ impl Runtime for Dictated {
                 if text == END {
                     break;
                 }
+                if let Some(error) = text.strip_prefix("fail ") {
+                    return Err(error.into());
+                }
                 let call: Vec<_> = text.splitn(3, ' ').collect();
                 let event = match call[..] {
                     ["call", name, path] => GenerationEvent::ToolRequest(ToolCall {
@@ -1342,6 +1345,36 @@ async fn a_phone_lists_reads_and_stops_a_task() {
     eventually("the worker ends", || !laptop.host.busy()).await;
     let page: RemoteTasks = laptop.ask(&phone, "GET", "/v1/tasks").await.read();
     assert!(!page.busy);
+}
+#[tokio::test]
+async fn a_conversation_that_used_mail_is_not_there_for_a_phone() {
+    let mut laptop = Laptop::on().await;
+    let phone = laptop.phone();
+    let other = laptop.submit("numbers").id;
+    laptop.say.take();
+    eventually("the first task ends", || !laptop.host.busy()).await;
+    let task = laptop.submit("mail").id;
+    eventually("the second task ends", || !laptop.host.busy()).await;
+    let paths = [
+        format!("/v1/tasks/{task}"),
+        format!("/v1/tasks/{task}/stream"),
+    ];
+    assert_eq!(laptop.ask(&phone, "GET", &paths[0]).await.status, 200);
+    // From the first question about mail on, everything in it is gone.
+    {
+        let mut store = laptop.store();
+        let mut task = store.task(&task).unwrap();
+        task.mail = true;
+        store.save(&mut task, None, "test").unwrap();
+    }
+    for path in &paths {
+        let reply = laptop.ask(&phone, "GET", path).await;
+        assert!(!reply.body.contains("mail"), "{}", reply.body);
+        assert!(path.ends_with("stream") || reply.status == 404);
+    }
+    let page: RemoteTasks = laptop.ask(&phone, "GET", "/v1/tasks").await.read();
+    let listed: Vec<_> = page.tasks.iter().map(|t| &t.id).collect();
+    assert_eq!(listed, [&other]);
 }
 #[tokio::test]
 async fn the_list_comes_in_pages_newest_first() {

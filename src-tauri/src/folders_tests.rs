@@ -633,3 +633,6 @@ async fn losing_the_folder_between_two_calls_ends_the_reading() {
         laptop.submit("Hello");
     }
 }
+#[cfg(target_os = "macos")]
+#[path = "folders_mail_tests.rs"]
+mod with_mail;

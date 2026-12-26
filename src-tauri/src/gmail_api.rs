@@ -60,6 +60,10 @@ impl Gmail {
     pub async fn read(self: &Arc<Self>, ids: &[String]) -> Result<Fetched, String> {
         self.fetch(&ids[..ids.len().min(MAX_READ)], true).await
     }
+    /// The same messages with headers and preview only.
+    pub async fn headers(self: &Arc<Self>, ids: &[String]) -> Result<Fetched, String> {
+        self.fetch(&ids[..ids.len().min(MAX_RESULTS)], false).await
+    }
     /// The headers of a conversation's messages, oldest first.
     pub async fn thread(self: &Arc<Self>, id: &str) -> Result<Vec<Mail>, String> {
         if !is_id(id) {

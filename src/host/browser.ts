@@ -387,5 +387,6 @@ export class BrowserHost implements DeskHost {
     // Remove the rollback copy before deletion so failure is visible, never resurrected.
     this.storage.removeItem(storageKey);
     this.commit(next);
+    return true;
   }
 }

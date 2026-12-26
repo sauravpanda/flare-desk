@@ -15,6 +15,7 @@ import {
   Code2,
   Flame,
   FolderOpen,
+  Mail,
   Leaf,
   MessageSquare,
   Monitor,
@@ -34,7 +35,7 @@ import {
 import { checkServer, NoModelError, normalizeEndpoint } from "./api";
 import { desk, desktopTools, historyFiles, nativeModels } from "./host/client";
 import { closedTwice } from "./host/closed";
-import { gmail } from "./host/gmail";
+import { gmail, LEFT_IN_STORAGE } from "./host/gmail";
 import NativeModelFields, { fileName, type ModelState } from "./NativeModel";
 import {
   isActive,
@@ -42,6 +43,7 @@ import {
   type Capabilities,
   type NoteDraft,
   type ReviewOutcome,
+  type Submit,
 } from "./host/contract";
 import { ApprovalCard } from "./ToolActivity";
 import { ReviewCard } from "./ReviewCard";
@@ -210,12 +212,33 @@ export default function App() {
   const ownTask = host.snapshot?.tasks
     .filter((t) => t.conversationId === activeId && !t.limited && !t.remote)
     .at(-1);
+  // Questions about mail: turned on here, or on for this conversation's last
+  // task. One that has used mail never gets a folder again.
+  const [mailAccount, setMailAccount] = useState<string | null>(null);
+  useEffect(() => {
+    // It may have changed in Settings. A build without Gmail has no command.
+    if (!showSettings)
+      gmail
+        ?.status()
+        .then((status) =>
+          setMailAccount(status.leftover ? null : status.account),
+        )
+        .catch(() => setMailAccount(null));
+  }, [showSettings]);
+  const [pickedMail, setPickedMail] = useState<boolean | null>(null);
+  useEffect(() => setPickedMail(null), [activeId]);
+  const usedMail = !!host.snapshot?.tasks.some(
+    (t) => t.conversationId === activeId && t.mail,
+  );
+  const askMail = !!mailAccount && (pickedMail ?? !!ownTask?.mail);
   const grants = (host.snapshot?.grants ?? []).filter((g) => !g.revokedAt);
   const [pickedGrant, setPickedGrant] = useState<string | null>(null);
   const grant =
-    grants.find((g) => g.id === pickedGrant) ??
-    grants.find((g) => g.id === ownTask?.grantId) ??
-    null;
+    askMail || usedMail
+      ? null
+      : (grants.find((g) => g.id === pickedGrant) ??
+        grants.find((g) => g.id === ownTask?.grantId) ??
+        null);
   const needsReview = new Set(
     host.snapshot?.tasks
       .filter((t) => t.needsReview)
@@ -460,7 +483,10 @@ export default function App() {
     };
     setError("");
     try {
-      await desk.submit({
+      const submit = askMail
+        ? gmail!.ask
+        : (input: Submit) => desk.submit(input);
+      await submit({
         idempotencyKey: crypto.randomUUID(),
         conversation: next,
         settings,
@@ -577,6 +603,12 @@ export default function App() {
                   onClick={() => {
                     void desk
                       .deleteConversation(c.id)
+                      .then((gone) => {
+                        if (gone === false)
+                          setError(
+                            `The conversation is deleted. ${LEFT_IN_STORAGE}`,
+                          );
+                      })
                       .catch((e) => setError(String(e)));
                     if (activeId === c.id) {
                       setActiveId(null);
@@ -875,9 +907,11 @@ export default function App() {
                       ? "Approve or deny the proposed note to continue…"
                       : reviewTask
                         ? "Say whether the note was saved to continue…"
-                        : grant
-                          ? `Ask about the files in ${grant.label}…`
-                          : "Let’s start with a thought…"
+                        : askMail
+                          ? "Ask about your mail: “What did Alex say about the invoice?”"
+                          : grant
+                            ? `Ask about the files in ${grant.label}…`
+                            : "Let’s start with a thought…"
                   }
                   disabled={waiting || !!reviewTask}
                   value={draft}
@@ -905,7 +939,22 @@ export default function App() {
                     <span>{settings.model}</span>
                     <ChevronDown size={12} />
                   </button>
+                  {mailAccount && (
+                    <button
+                      type="button"
+                      className="mail-toggle"
+                      aria-pressed={askMail}
+                      title={`Answer from the mail of ${mailAccount}`}
+                      disabled={busy || waiting}
+                      onClick={() => setPickedMail(!askMail)}
+                    >
+                      <Mail size={13} aria-hidden="true" />
+                      <span>Gmail</span>
+                    </button>
+                  )}
                   {desktopTools &&
+                    !askMail &&
+                    !usedMail &&
                     (grant ? (
                       <span className="folder-chip" title={grant.root}>
                         <FolderOpen size={13} aria-hidden="true" />
@@ -943,9 +992,11 @@ export default function App() {
                         : "Generating on your device"
                       : toolsNote
                         ? toolsNote
-                        : grant
-                          ? "Reads run in the folder; notes wait for approval"
-                          : "Shift + Enter for a new line"}
+                        : askMail
+                          ? "Flare Desk searches your mail and can’t change it"
+                          : grant
+                            ? "Reads run in the folder; notes wait for approval"
+                            : "Shift + Enter for a new line"}
                   </span>
                   {runningTask ? (
                     <button

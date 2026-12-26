@@ -1006,7 +1006,7 @@ pub fn estimate_tokens(text: &str) -> usize {
 }
 /// How many leading bytes of `text` fit in about `max_tokens`; never zero for
 /// a text that has any, so the next part always moves on.
-fn fitting(text: &str, max_tokens: usize) -> usize {
+pub(crate) fn fitting(text: &str, max_tokens: usize) -> usize {
     let mut total = 0;
     for (index, cost) in token_costs(text) {
         total += cost;

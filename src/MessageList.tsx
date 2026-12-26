@@ -17,6 +17,7 @@ import {
   Smartphone,
 } from "lucide-react";
 import Markdown, { type Components } from "react-markdown";
+import MailUsed from "./MailUsed";
 import { HostNote, ToolCalls, ToolResult } from "./ToolActivity";
 import type { Approval } from "./host/contract";
 import type { Message, ToolCall } from "./types";
@@ -49,6 +50,7 @@ export function sameMessage(a: Message, b: Message) {
     a.unreadFile === b.unreadFile &&
     a.partlyRead === b.partlyRead &&
     !!a.cutOff === !!b.cutOff &&
+    a.mail?.length === b.mail?.length &&
     sameCalls(a, b) &&
     a.context?.kind === b.context?.kind &&
     a.context?.title === b.context?.title &&
@@ -160,11 +162,13 @@ export const markdownComponents: Components = {
 const MessageItem = memo(
   function MessageItem({
     message: m,
+    conversationId,
     busy,
     sender,
     onSaveNote,
   }: {
     message: Message;
+    conversationId: string | null;
     busy: boolean;
     /** The phone that wrote it; absent when it was typed here. */
     sender?: string;
@@ -174,6 +178,14 @@ const MessageItem = memo(
     if (m.role === "tool") return <ToolResult message={m} />;
     // The host's own turns: its nudge to the model, or the user's request
     // to save an answer, which it records as a call the model never made.
+    if (m.name === "host" && m.mail && conversationId)
+      return (
+        <MailUsed
+          conversationId={conversationId}
+          note={m.content}
+          mail={m.mail}
+        />
+      );
     if (m.name === "host") return <HostNote message={m} />;
     // A message that only carried tool calls has nothing to say yet; its
     // activity rows stand in for the text.
@@ -233,6 +245,7 @@ const MessageItem = memo(
   // so a finished message is never re-rendered (or re-parsed) while one streams.
   (prev, next) =>
     sameMessage(prev.message, next.message) &&
+    prev.conversationId === next.conversationId &&
     prev.sender === next.sender &&
     prev.onSaveNote === next.onSaveNote &&
     (prev.busy === next.busy ||
@@ -328,6 +341,7 @@ export const MessageList = memo(function MessageList({
         <Fragment key={m.id}>
           <MessageItem
             message={m}
+            conversationId={conversationId}
             busy={busy}
             sender={
               m.phone === undefined

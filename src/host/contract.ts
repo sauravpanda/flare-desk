@@ -42,6 +42,10 @@ export type Task = {
   settings: Settings;
   /** The folder grant that enables tools for this task (desktop app only). */
   grantId?: string | null;
+  /** It was about the user's mail, so its conversation never gets a folder. */
+  mail?: boolean;
+  /** Messages whose text was taken away. The host doesn't take them back. */
+  cleared?: string[];
   modelStepsUsed?: number;
   toolCallsUsed?: number;
   /** A host-prepared action the user asked for ("Save as note"); no model step runs. */
@@ -177,7 +181,8 @@ export interface DeskHost {
   submit(input: Submit): Promise<Task>;
   cancel(taskId: string): Promise<void>;
   saveSettings(settings: Settings): Promise<void>;
-  deleteConversation(id: string): Promise<void>;
+  /** Not true if parts of its text may be in the storage until a restart. */
+  deleteConversation(id: string): Promise<boolean>;
   /** Shares a folder with the file tools on this device. */
   grantFolder(path: string): Promise<Grant>;
   revokeGrant(grantId: string): Promise<void>;
