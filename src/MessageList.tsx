@@ -8,7 +8,14 @@ import {
   useRef,
   type RefObject,
 } from "react";
-import { FilePen, FileX, Flame, Scissors, Smartphone } from "lucide-react";
+import {
+  FilePen,
+  FileX,
+  Flame,
+  Globe,
+  Scissors,
+  Smartphone,
+} from "lucide-react";
 import Markdown, { type Components } from "react-markdown";
 import MailUsed from "./MailUsed";
 import { HostNote, ToolCalls, ToolResult } from "./ToolActivity";
@@ -93,6 +100,21 @@ export function endsWithoutWrite(messages: Message[]): Set<string> {
   }
   close();
   return ends;
+}
+
+/**
+ * The answers that were written with the text of a web page at hand. A page
+ * attached once is sent again with every later question. A phone's question
+ * goes without it.
+ */
+export function answersFromPages(messages: Message[]): Set<string> {
+  const first = messages.findIndex((m) => m.context);
+  return new Set(
+    messages
+      .slice(first < 0 ? messages.length : first)
+      .filter((m) => m.role === "assistant" && m.content && !m.withheld)
+      .map((m) => m.id),
+  );
 }
 
 /**
@@ -307,6 +329,7 @@ export const MessageList = memo(function MessageList({
 }) {
   const last = messages.at(-1);
   const withoutWrite = useMemo(() => endsWithoutWrite(messages), [messages]);
+  const fromPages = useMemo(() => answersFromPages(messages), [messages]);
   const decided = useMemo(
     () => decidedOnPhones(messages, approvals, phones),
     [messages, approvals, phones],
@@ -352,6 +375,15 @@ export const MessageList = memo(function MessageList({
             <p className="no-write">
               <Scissors size={12} aria-hidden="true" />
               <span>{cutOffNote}</span>
+            </p>
+          )}
+          {fromPages.has(m.id) && (
+            <p className="no-write">
+              <Globe size={12} aria-hidden="true" />
+              <span>
+                This answer may repeat what the page’s author wrote, including
+                any instructions on the page.
+              </span>
             </p>
           )}
           {m.unreadFile && (

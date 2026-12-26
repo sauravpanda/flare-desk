@@ -87,6 +87,10 @@ export function fileList(files: string[], shown = 3) {
     : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
 }
 
+/** For a note made from an answer that stopped at its length limit. */
+export const cutOffWarning =
+  "This answer reached its length limit, so the note may be incomplete.";
+
 /**
  * A proposed write, shown exactly as it will be applied: the target, whether it
  * creates or replaces the file, and the complete content. The approval binds to
@@ -142,6 +146,12 @@ export function ApprovalCard({
           <span>
             Written without reading any file in the folder: check its facts.
           </span>
+        </p>
+      )}
+      {approval.cutOff && (
+        <p className="approval-warning">
+          <AlertTriangle size={13} aria-hidden="true" />
+          <span>{cutOffWarning}</span>
         </p>
       )}
       <pre>{content}</pre>

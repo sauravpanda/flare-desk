@@ -684,6 +684,68 @@ async fn a_disconnect_that_was_cut_short_is_finished_at_the_next_start() {
     assert!(!room.on_disk("wallaby"));
 }
 
+#[tokio::test]
+async fn a_new_answer_is_not_cleared_with_the_ones_before_it() {
+    let mut room = Room::new(vec![invoice()]).await;
+    room.says("wallaby");
+    let question = "What did Alex say about the invoice?";
+    let old = room.ask(None, question).await.conversation_id;
+    // Clearing failed when the account was disconnected.
+    let refuse = |sql: &str| {
+        let store = room.host.store.lock().unwrap();
+        store.db.execute_batch(sql).unwrap();
+    };
+    refuse(
+        "CREATE TRIGGER full BEFORE UPDATE ON conversations
+        BEGIN SELECT RAISE(ABORT, 'full'); END;",
+    );
+    assert!(!room.host.disconnect_mail().await.unwrap().cleared);
+    let error = room.host.submit_about_mail(room.input(None, question));
+    assert_eq!(error.unwrap_err(), STILL_THERE);
+    assert!(room.on_disk("wallaby"));
+    refuse("DROP TRIGGER full;");
+    // The next question clears them first. This one is refused by Gmail.
+    room.ask(None, question).await;
+    assert!(!room.on_disk("wallaby"));
+    assert_eq!(room.last(&old), crate::store::MAIL_FORGOTTEN);
+    // The mark is gone, so the next start clears nothing more.
+    room.desk = Desk::connected().await;
+    *room.desk.google.mail.lock().unwrap() = vec![invoice()];
+    room.restart();
+    let mailbox = Mailbox::new(room.desk.gmail.clone(), |_| Box::pin(async { true }));
+    room.host.connect_mail(mailbox);
+    room.says("kangaroo");
+    let new = room.ask(None, question).await.conversation_id;
+    room.restart();
+    assert_eq!(room.last(&new), "kangaroo");
+}
+
+#[tokio::test]
+async fn no_question_begins_while_the_account_is_disconnected() {
+    let room = Room::new(vec![invoice()]).await;
+    let held = room.desk.google.hold.acquire().await.unwrap();
+    let host = room.host.clone();
+    let leaving = tokio::spawn(async move { host.disconnect_mail().await });
+    room.desk.google.asked("revoke", 1).await;
+    let input = room.input(None, "What did Alex say about the invoice?");
+    let error = room.host.submit_about_mail(input).unwrap_err();
+    assert!(error.contains("being disconnected"), "{error}");
+    drop(held);
+    assert!(leaving.await.unwrap().unwrap().cleared);
+}
+
+#[tokio::test]
+async fn a_quote_that_was_left_out_is_recorded_with_the_email() {
+    let quote = format!("{BODY}\n\nOn 3 Mar 2025, Sam wrote:\n> Friday?");
+    let mail = letter("a1", "Alex <alex@example.com>", "Invoice", &quote);
+    for (mail, quoted) in [(mail, true), (invoice(), false)] {
+        let room = Room::new(vec![mail]).await;
+        let task = room.ask(None, "What did Alex say about the invoice?").await;
+        let source = room.note(&task.conversation_id).mail.unwrap().remove(0);
+        assert_eq!((source.quoted, source.cut), (quoted, false));
+    }
+}
+
 /// A server whose error repeats what it was sent.
 struct Echo;
 impl Runtime for Echo {

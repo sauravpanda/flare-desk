@@ -42,6 +42,7 @@ export default function MailUsed({
                   </small>
                 )}
                 {m.cut && <small>Only a part of it was read.</small>}
+                {m.quoted && <small>Quoted text was left out.</small>}
               </div>
               {gmail && (
                 <button

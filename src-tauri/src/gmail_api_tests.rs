@@ -1,6 +1,7 @@
 //! Fetching made-up mail from a made-up Google.
 use super::*;
 use crate::gmail::tests::{letter, Desk};
+use base64::Engine;
 use serde_json::json;
 
 fn ids(mail: &[Mail]) -> Vec<&str> {
@@ -182,4 +183,27 @@ async fn huge_broken_and_deleted_messages_do_not_stop_the_others() {
     // An answer that isn't what it should be.
     desk.google.say("list", 200, json!(["what"]));
     assert!(desk.gmail.search("\"text\"").await.unwrap().mail.is_empty());
+}
+
+#[tokio::test]
+async fn a_mail_that_takes_long_to_clean_holds_nothing_up() {
+    let formats: String = (0..450).map(|i| format!("<b a{i}>")).collect();
+    let html = format!("{formats}{}", "<p>x".repeat(1200));
+    let data = base64::engine::general_purpose::URL_SAFE.encode(html);
+    let part = json!({"mimeType": "text/html", "body": {"data": data}});
+    let mut slow = letter("a1", "Sam <sam@example.com>", "Plan", "x");
+    slow["payload"]["mimeType"] = json!("multipart/mixed");
+    slow["payload"]["parts"] = json!(vec![part; 90]);
+    let desk = desk(vec![slow]).await;
+    let gmail = desk.gmail.clone();
+    let reading = tokio::spawn(async move { gmail.read(&["a1".into()]).await });
+    // This only goes on while the cleaning doesn't hold the only thread.
+    let mut longest = Duration::ZERO;
+    while !reading.is_finished() {
+        let before = std::time::Instant::now();
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        longest = longest.max(before.elapsed());
+    }
+    assert!(reading.await.unwrap().unwrap().mail[0].cut);
+    assert!(longest < Duration::from_secs(1), "{longest:?}");
 }

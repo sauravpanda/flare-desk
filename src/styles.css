@@ -1238,6 +1238,12 @@ details code {
   font-size: 12px;
   line-height: 1.5;
 }
+.context-note {
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.5;
+  margin: 8px 0;
+}
 .context-preview {
   background: var(--surface-muted);
   border: 1px solid var(--border);

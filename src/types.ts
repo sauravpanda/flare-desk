@@ -53,6 +53,8 @@ export type MailSource = {
   date: number;
   /** The model didn't get all of its text. */
   cut?: boolean;
+  /** Something that looks like an earlier mail was left out. */
+  quoted?: boolean;
 };
 export type Conversation = {
   id: string;

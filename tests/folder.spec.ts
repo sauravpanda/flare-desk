@@ -26,6 +26,8 @@ class FakeHost {
   /** What the host recorded about a proposed note. */
   readFiles: string[] = [];
   unrequested = false;
+  /** The answer stopped at its length limit. */
+  cutOff = false;
   /** A file the user named, when the host saw the task read nothing. */
   unreadFile: string | undefined;
   /** A file the app opens itself, and only in part, before the model answers. */
@@ -130,6 +132,7 @@ class FakeHost {
           content: `${answer}\n\nSources:\n- plan.md\n`,
           sources: ["plan.md"],
           exists: this.existing !== null,
+          ...(this.cutOff ? { cutOff: true } : {}),
         };
       case "desk_save_note":
         return this.saveNote(args.input);
@@ -182,6 +185,7 @@ class FakeHost {
       state: "pending",
       createdAt: 1,
       decidedAt: null,
+      ...(this.cutOff ? { cutOff: true } : {}),
     });
     return task;
   }
@@ -868,6 +872,33 @@ test.describe("saving an answer as a note", () => {
     await expect(page.getByLabel("Task progress")).toContainText("completed");
     await expect(composer(page)).toBeEnabled();
     await expect(page.getByRole("button", { name: "Retry" })).toHaveCount(0);
+  });
+
+  test("a note from a cut-off answer says it may be incomplete, before and on the card", async ({
+    page,
+  }) => {
+    const warning = "so the note may be incomplete";
+    host.cutOff = true;
+    await answered(page);
+    await page.getByRole("button", { name: "Save as note" }).click();
+    const dialog = noteDialog(page);
+    await expect(dialog.getByRole("note")).toContainText(warning);
+    await expect(dialog.getByLabel("Note")).toHaveValue(
+      `${answer}\n\nSources:\n- plan.md\n`,
+    );
+    await dialog.getByRole("button", { name: "Review and save" }).click();
+    await expect(card(page)).toContainText(warning);
+    await expect(card(page).locator("pre")).not.toContainText(warning);
+    await card(page).getByRole("button", { name: "Deny" }).click();
+
+    // A finished answer has no such line in either place.
+    host.cutOff = false;
+    await page.getByRole("button", { name: "Save as note" }).click();
+    await expect(dialog).toBeVisible();
+    await expect(dialog).not.toContainText(warning);
+    await dialog.getByRole("button", { name: "Review and save" }).click();
+    await expect(card(page)).toBeVisible();
+    await expect(card(page)).not.toContainText(warning);
   });
 
   for (const { height, colorScheme } of windows) {

@@ -14,6 +14,7 @@ const emails = [
     address: "alex@example.com",
     subject: "Invoice 88 for the kitchen",
     date: Date.UTC(2026, 2, 3, 12),
+    quoted: true,
   },
   {
     id: "a2",
@@ -297,9 +298,12 @@ test("answers from mail and shows which emails were used", async ({ page }) => {
   await expect(first).toContainText("Alex Kim <alex@example.com>");
   await expect(first).toContainText("2026");
   await expect(first).not.toContainText("Check this sender");
+  await expect(first).toContainText("Quoted text was left out.");
+  await expect(first).not.toContainText("Only a part");
   await expect(second).toContainText("Check this sender");
   await expect(second).toContainText("alex@invoices.example");
   await expect(second).toContainText("Only a part of it was read.");
+  await expect(second).not.toContainText("Quoted text");
   const asked = host.calls.find((call) => call.command === "gmail_ask")!;
   expect(asked.args.input.grantId).toBeNull();
   expect(host.count("desk_submit")).toBe(0);
@@ -363,7 +367,7 @@ test("says what disconnecting removes, and what it couldn't", async ({
   await expect(gmail).toContainText("Copies in your backups are not removed");
   await gmail.getByRole("button", { name: "Disconnect", exact: true }).click();
   const said = gmail.getByRole("status");
-  await expect(said).toContainText("tries again when it next opens");
+  await expect(said).toContainText("tries again before your next question");
   // Removed, but maybe not from the file yet.
   Object.assign(host.status, { account: "alex@example.com" });
   Object.assign(host, { cleared: true, compacted: false });

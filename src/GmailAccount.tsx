@@ -118,7 +118,7 @@ export default function GmailAccount() {
         ? "Gmail is disconnected. Google ended the access."
         : `Gmail is disconnected here, but ${notConfirmed}`;
       const kept =
-        "Answers from your mail couldn’t be removed yet. Flare Desk tries again when it next opens. You can also delete those conversations yourself.";
+        "Answers from your mail couldn’t be removed yet. Flare Desk tries again before your next question about mail, and when it next opens. You can also delete those conversations yourself.";
       const left = cleared
         ? !compacted && `Answers from your mail are removed. ${LEFT_IN_STORAGE}`
         : kept;

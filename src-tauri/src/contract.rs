@@ -144,6 +144,9 @@ pub struct MailSource {
     /// The model didn't get all of its text.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cut: bool,
+    /// Something that looks like an earlier mail was left out.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quoted: bool,
 }
 impl Message {
     pub fn new(role: &str, content: String) -> Self {
@@ -400,6 +403,10 @@ pub struct NoteDraft {
     pub sources: Vec<String>,
     /// The default path already names a file in the folder.
     pub exists: bool,
+    /// The answer stopped at its length limit; the dialog says so. The note's
+    /// text never does.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cut_off: bool,
 }
 /// Permission to use the file tools inside one folder, on one device. A grant
 /// is revoked, never deleted, so the activity record stays explainable.
@@ -451,6 +458,9 @@ pub struct Approval {
     /// The user's latest message does not ask for a note (note_request.rs).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unrequested: bool,
+    /// "Save as note" for an answer that stopped at its length limit.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cut_off: bool,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

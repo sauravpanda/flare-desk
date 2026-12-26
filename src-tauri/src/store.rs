@@ -606,6 +606,11 @@ impl Store {
         self.changed();
         Ok(self.compact_if_due().is_ok())
     }
+    /// Whether clearing what came from mail was begun and never finished.
+    #[cfg_attr(any(not(target_os = "macos"), not(debug_assertions)), allow(dead_code))]
+    pub fn forget_mail_due(&self) -> Result<bool, String> {
+        self.due(FORGET_DUE)
+    }
     fn due(&self, what: &str) -> Result<bool, String> {
         let sql = "SELECT EXISTS(SELECT 1 FROM meta WHERE key=?1)";
         self.db.query_row(sql, [what], |r| r.get(0)).map_err(err)

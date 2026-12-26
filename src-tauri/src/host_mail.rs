@@ -46,6 +46,8 @@ pub struct Mailbox {
     may_send: Box<dyn Fn(String) -> Allowed + Send + Sync>,
     /// The addresses they allowed, until the app quits.
     allowed: Mutex<HashSet<String>>,
+    /// Held while the account is being disconnected.
+    leaving: tokio::sync::Mutex<()>,
 }
 impl Mailbox {
     pub fn new(
@@ -56,6 +58,7 @@ impl Mailbox {
             gmail,
             may_send: Box::new(may_send),
             allowed: Mutex::default(),
+            leaving: Default::default(),
         }
     }
     /// A server on this computer may pass what it gets on to another one. So
@@ -86,6 +89,7 @@ enum Found {
     Nothing(String),
 }
 const ASK_FOR_WHAT: &str = "Say what to look for in your mail: a sender, a word or a subject. For example: “What did Alex say about the invoice?”";
+const STILL_THERE: &str = "Answers from the mail you disconnected couldn’t be removed yet, so Flare Desk can’t use Gmail. Quit and open Flare Desk again.";
 const NO_MAIL_SENT: &str =
     "No text from your mail was sent to the model server, so there is no answer.";
 
@@ -97,11 +101,18 @@ impl Host {
     }
     /// Starts a task about the user's mail. Only the desktop window can ask.
     pub fn submit_about_mail(self: &Arc<Self>, input: Submit) -> Result<Task, String> {
-        if self.mail.get().is_none() {
-            return Err("Gmail isn’t available in this app.".into());
-        }
+        let mailbox = self
+            .mail
+            .get()
+            .ok_or("Gmail isn’t available in this app.")?;
+        let staying = mailbox.leaving.try_lock();
+        let _staying = staying.map_err(|_| "Gmail is being disconnected.")?;
         let mut cancel = self.cancel.lock().unwrap();
         let mut store = self.store.lock().unwrap();
+        // Otherwise a new answer would be cleared with the old ones later on.
+        if cancel.is_none() && store.forget_mail_due()? {
+            store.forget_mail().map_err(|_| STILL_THERE)?;
+        }
         let snapshot = store.snapshot()?;
         let mut tasks = snapshot.tasks.iter();
         if let Some(existing) = tasks.find(|t| t.idempotency_key == input.idempotency_key) {
@@ -249,6 +260,7 @@ impl Host {
             date: mail.date,
             // Everyone sees that a list holds only beginnings.
             cut: cut && !list,
+            quoted: mail.quoted,
         });
         let note = Message {
             name: Some(HOST_NOTE.into()),
@@ -460,6 +472,7 @@ impl Host {
     /// leaves the rest for the next start.
     pub async fn disconnect_mail(&self) -> Result<Ended, String> {
         let mailbox = self.mail.get().ok_or("Gmail isn’t available.")?;
+        let _leaving = mailbox.leaving.lock().await;
         // If even this fails, clearing now may still work.
         let _ = self.store.lock().unwrap().forget_mail_later();
         let ended = mailbox.gmail.disconnect().await;
