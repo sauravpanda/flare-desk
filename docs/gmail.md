@@ -178,9 +178,11 @@ To do later: limit how often the browser opens, and make the listener harder to 
 
 ## Paired phones
 
-**The whole conversation is refused.** Opened files are withheld from a phone one by one, but the answers about them are shown. An answer about mail _is_ mail. So once a conversation has used Gmail, it isn't listed for a phone, can't be opened, watched or continued there, and the phone is told that it doesn't exist. This is one check on a conversation instead of one in every place that shows a message.
+**The whole conversation is refused.** Opened files are withheld from a phone one by one, but the answers about them are shown. An answer about mail _is_ mail. So once a conversation has used Gmail, it isn't listed for a phone and can't be opened, watched or continued there. A message to it gets the same answer as one to a deleted conversation. This is one check on a conversation instead of one in every place that shows a message.
 
-A phone that may ask about a folder gets that same answer, before the laptop looks at whether it may use the folder. If a conversation has questions from a phone and the user then asks about mail in it, the phone loses all of it, and its open streams end. Its list has whole pages without these tasks, so it doesn't show that something is left out. A message that the phone sent there before, or a decision about a note, gets the same answer as if the conversation had been deleted.
+A phone that names a folder gets that same answer, before the laptop looks at whether it may use the folder. If a conversation has questions from a phone and the user then asks about mail in it, the phone loses all of it, and its open streams end. Its list has whole pages without these tasks, so it doesn't show that something is left out. A message that the phone sent there before, or a decision about a note, gets the same answer as if the conversation had been deleted.
+
+A phone can see that the laptop is busy while it works on a question about mail, but not with what.
 
 A question that a phone wrote never reaches Gmail, also when it is retried on the laptop.
 
