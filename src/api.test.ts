@@ -113,6 +113,8 @@ it("sends the system prompt and history, excluding internal metadata", async () 
   const [url, request] = fetcher.mock.calls[0];
   expect(url).toBe("http://127.0.0.1:8080/v1/chat/completions");
   expect(request.signal).toBe(signal);
+  // The server's default would steer answers away from words in the question.
+  expect(JSON.parse(request.body).repeat_penalty).toBe(1);
   expect(JSON.parse(request.body).messages).toEqual([
     { role: "system", content: defaults.systemPrompt },
     { role: "user", content: "Hello" },
