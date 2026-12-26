@@ -86,6 +86,9 @@ async fn a_folder_does_not_tell_a_phone_that_a_conversation_used_mail() {
     let folders = [Some(shared.id), Some(kitchen.id), Some(id()), None];
     for busy in [true, false] {
         let running = busy.then(|| laptop.submit("Something long").id);
+        if let Some(running) = &running {
+            eventually("it runs", || laptop.state(running) == Status::Running).await;
+        }
         let before = laptop.history();
         for folder_id in &folders {
             for after in [&last, &earlier] {
