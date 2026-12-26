@@ -1,0 +1,146 @@
+# Reading Gmail
+
+Status: a design. Nothing here is built yet, and debug builds on macOS come first. It covers read-only Gmail in the desktop app: connecting one account, asking about its mail, and disconnecting. Calendar and other apps come later.
+
+## Questions for the user
+
+1. **Is it acceptable to use Gmail's ordinary API after 1 February 2027?** Google's [terms for AI tools](https://workspace.google.com/terms/ai-tools), last changed on 21 December 2026, say that a tool which "is or is driven by" an AI agent or model must use Google's own MCP servers. The [quota page](https://developers.google.com/workspace/gmail/api/reference/quota) starts enforcing this on 1 February 2027. The only consequence it names for calling the API directly is the standard quota. In this design the app decides what to fetch and a model only reads the result, but the terms also mention tools that systematically fetch data for a model to query. The pages don't mention apps for one's own use. So it is unclear whether this app is covered. Recommended: go on with the API for personal use now, and settle it before any release. The fetching sits behind one small interface, so it can be replaced.
+2. **Which kind of Google project?** Recommended: **Personal**, described below. It is a choice that can't be changed later for that project.
+
+Every other choice is made below and can be changed in review.
+
+## Summary
+
+- The user makes their own Google Cloud project and OAuth client, and enters its ID and secret in Settings. Nothing of it is in the repository.
+- Signing in happens on Google's page in the user's normal browser. The only permission asked for is `gmail.readonly`.
+- The Mac talks straight to Google. There is no server of ours.
+- The user turns Gmail on for a question. The app turns the question into a search, picks a few messages and cleans them. The model only reads the text and has no tools.
+- No email body is ever written to disk. A conversation keeps the answer and, for each email used, its sender, subject, date and IDs.
+- Disconnecting revokes the access at Google and deletes the key, those records and the answers that came from mail.
+- Paired phones never see a conversation that used mail.
+
+## What Google's documentation says
+
+Read on 25 December 2026.
+
+**Signing in** ([installed apps](https://developers.google.com/identity/protocols/oauth2/native-app)). Desktop apps open the system browser and receive the answer on `http://127.0.0.1:<random port>`. Google refuses embedded web views and no longer supports custom URL schemes or copying a code by hand. PKCE with `S256` and a `state` value are recommended; this app requires both. The client secret of a desktop app is not treated as confidential. The user can refuse a permission and still finish, so the granted `scope` has to be checked.
+
+**Which project** ([audience](https://support.google.com/cloud/answer/15549945)).
+
+| Kind                     | Who can sign in                      | How long a sign-in lasts                         | Google's review                                       |
+| ------------------------ | ------------------------------------ | ------------------------------------------------ | ----------------------------------------------------- |
+| **Personal**             | Only the account that made it        | No seven-day limit                               | None, and no warning screen                           |
+| **External, Testing**    | Up to 100 listed test users          | **Seven days**, then the user must sign in again | None, but a warning screen                            |
+| **External, Production** | Anyone, or 100 people until reviewed | No seven-day limit                               | Needed for a public app that asks for this permission |
+
+Personal has to be chosen when the app is first set up, and can't be changed later. Google's page doesn't say outright that it allows Gmail's permissions, so the first real sign-in has to show that. Testing is the fallback.
+
+A sign-in can also end early ([refresh tokens](https://developers.google.com/identity/protocols/oauth2)): the user revokes it, changes their password, or doesn't use it for six months. A client unused for six months is deleted ([clients](https://support.google.com/cloud/answer/15549257)). The same page says that the client secret can be seen only once, when it is made.
+
+**A public release.** `gmail.readonly` is a [restricted scope](https://developers.google.com/workspace/gmail/api/auth/scopes). A public app needs Google's [review](https://developers.google.com/identity/protocols/oauth2/production-readiness/restricted-scope-verification): a verified brand and domain, a privacy policy, a video, and a reason why less access wouldn't do. A yearly security assessment is required if mail is stored on or sent through servers. This app has none, which suggests no assessment, but Google doesn't promise that. Use of the data must also follow the [limited use rules](https://developers.google.com/terms/api-services-user-data-policy).
+
+## Signing in
+
+1. The user enters the client ID and secret in Settings. The page passes them to the host and forgets them. The host stores them in the Keychain and never gives them back.
+2. **Connect Gmail** makes the host listen on `127.0.0.1` with a port that the system picks, make a random verifier and `state`, and open Google's page in the default browser.
+3. Google sends the browser back to the listener. The host accepts one `GET` for `/` with the right `Host` and `state`. Everything else gets an error page and changes nothing, so a wrong request can't end a sign-in either.
+4. The host trades the code and the verifier for tokens, checks that `gmail.readonly` and nothing more was granted, asks Gmail for the account's address, and stores the refresh token in the Keychain.
+5. The browser shows "You can close this window". It holds no detail of the account.
+
+One sign-in at a time. It ends after five minutes, or when the user cancels. Google's addresses are constants in the code, so nothing the user pastes can send a secret elsewhere. Requests to Google use HTTPS only and follow no redirect.
+
+The page can ask for a sign-in, a cancel and a disconnect, and read the state: the address, whether it works, and an error in plain words. It never sees a token, a code or the secret again.
+
+## What is kept where
+
+| What                                             | Where                                      | Until                                            |
+| ------------------------------------------------ | ------------------------------------------ | ------------------------------------------------ |
+| Client ID and secret                             | Keychain                                   | The user removes them                            |
+| Refresh token, with the account's address        | Keychain                                   | Disconnect                                       |
+| Access token                                     | Memory                                     | It expires, disconnect, or quitting              |
+| Verifier, `state`, code                          | Memory                                     | The sign-in ends                                 |
+| Text of an email                                 | Memory, for one question and its follow-up | The next other question, disconnect, or quitting |
+| Sender, subject, date and IDs of the emails used | The conversation, 5 per answer             | The conversation is deleted, or disconnect       |
+| The model's answer                               | The conversation                           | The same                                         |
+
+After a restart, a follow-up says that the emails have to be fetched again.
+
+**Disconnect** revokes the token at Google first. If Google can't be reached, everything here is still deleted, and the app says that the access has to be removed on Google's [connections page](https://myaccount.google.com/connections). Then it clears, from every conversation that used mail, the records and every answer from the first use of mail on, because later answers may repeat it. The user's own questions stay. Finally the database is compacted, so the old text isn't left in its free space. Backups and notes the user saved are outside its reach, and the app says so.
+
+**An expired sign-in** deletes no conversations: with a project in Testing that would happen every week. Settings offers to sign in again. Signing in with another account means disconnecting first.
+
+**Exports** leave out what a disconnect would clear, because an exported file is out of its reach. **Diagnostics** say only whether Gmail is connected, never the account.
+
+## Asking about mail
+
+The user turns on **Gmail** in the message box, next to the shared folder. It is on for that conversation, and never at the same time as a folder.
+
+**The app does the finding.** Plain code, not the model, reads the question:
+
+- _"What did Alex say about the invoice?"_ becomes a search by sender and words.
+- _"Summarise this thread"_ takes the thread of the last answer.
+- _"What needs a reply?"_ takes recent mail in the inbox where the last message isn't the user's own, and leaves out newsletters and automatic mail by their headers.
+
+The user sees the search that was used. Words from the question are always quoted, so they can't become other search operators. If nothing is found, one wider search is tried, and the app says so. If nothing is found then, the app says that itself, and no model is asked. A search covers one year unless the question says otherwise.
+
+**The app cleans the text.** It prefers the plain-text part, and otherwise turns HTML into text without loading anything. It leaves out hidden text, quoted replies, signatures, tracking pixels and long link addresses. Attachments are named, never opened.
+
+**The model reads.** With 2,048 tokens there is room for about 1,000 tokens of mail. The text is shared out among at most three messages, or a list of up to ten with sender, subject and first line for _"What needs a reply?"_. When something was left out, the answer says so.
+
+**The answer names its sources.** The app, not the model, lists each email given to the model: name, address, subject and date, with a button that opens it in Gmail. The host makes that link from the stored ID, and nothing in a message can change where it goes. Google doesn't document such links, so this needs a check with a real account.
+
+### Limits
+
+| Limit                                | Value                |
+| ------------------------------------ | -------------------- |
+| Results looked at in one search      | 10                   |
+| Messages read in full                | 3                    |
+| One response from Google             | 5 MB                 |
+| Parts in one message, and nesting    | 100, and 10 deep     |
+| Text kept from one message           | 20,000 characters    |
+| Time for everything before the model | 30 seconds           |
+| Tries when Google is busy            | 3, one second and up |
+
+Search costs 5 units of Google's quota, a message's headers 20 and a full message 60, so one question stays under 400 of the 6,000 units allowed per minute.
+
+## Threats
+
+| Threat                       | Response                                                                                                                                                                                                                                     | What remains                                                                                  |
+| ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| **Orders planted in a mail** | The step that has mail text has no tools, nor does its follow-up. A call the model makes anyway ends the task and runs nothing. The text is marked as data, and chat markers in it are defused. No folder is reachable from such a question. | The model can still be fooled into a false answer. The sources let the user check.            |
+| **Mail text sent out**       | The host talks to Google only, at fixed addresses. The answer loads no images and follows no links.                                                                                                                                          | A link the model repeats can be clicked by the user.                                          |
+| **A stolen token**           | It is in the Keychain and in memory only. It allows reading and nothing else, and disconnecting revokes it. Errors are written from fixed texts, never from Google's answer.                                                                 | A program running as the user may ask for the Keychain item. macOS asks the user first.       |
+| **A forged redirect**        | The `state` has to match, and a code works only with the verifier that never leaves memory. The listener is on loopback only and ends with the sign-in.                                                                                      | None known.                                                                                   |
+| **The wrong account**        | Settings shows the address, and it is the one Gmail reports, not one from the redirect.                                                                                                                                                      | A user who doesn't look.                                                                      |
+| **Look-alike senders**       | The address is always shown beside the name. A name that itself contains another address is marked, and so are addresses with characters outside plain Latin.                                                                                | Similar plain spellings, such as `rn` for `m`. The app doesn't judge whether mail is genuine. |
+| **A hostile message body**   | Limits on size, parts and depth. No HTML reaches the page: the text is shown to the model only. Broken encodings lose characters, not the task.                                                                                              | Cleaning can drop something that mattered.                                                    |
+| **A compromised page**       | It can start a sign-in or a disconnect, and ask questions. It can't read a token or fetch mail by itself.                                                                                                                                    | It can read answers, as with everything else today.                                           |
+| **A copied database**        | It holds no token and no email text.                                                                                                                                                                                                         | It holds the records and answers. History isn't encrypted today.                              |
+
+## Paired phones
+
+**The whole conversation is refused.** Opened files are withheld from a phone one by one, but the answers about them are shown. An answer about mail _is_ mail. So once a conversation has used Gmail, it isn't listed for a phone, can't be opened, watched or continued there, and the phone is told that it doesn't exist. This is one check on a conversation instead of one in every place that shows a message.
+
+A question that a phone wrote never reaches Gmail, also when it is retried on the laptop.
+
+## A model somewhere else
+
+The app only accepts a model server at an address on this computer. But such an address can lead to another machine, through a tunnel for example, and the app can't tell. So with any server, the host asks in a system dialog before the first mail text is sent: "Send text from your mail to this server?" It names the address. The answer counts for that address until the app quits. With a model inside the app there is no question.
+
+## How it is built
+
+| Part          | What it adds                                                                                                                |
+| ------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| 1. Signing in | `gmail.rs` and `gmail_auth.rs`: the client, the listener, the tokens, the Keychain, disconnect, and the section in Settings |
+| 2. Fetching   | `gmail_api.rs` and `mail_text.rs`: requests, retries, and turning a message into text                                       |
+| 3. Asking     | `mail_question.rs`, the host's step, the phone rule, clearing on disconnect, and the screen                                 |
+
+Everything is compiled only into macOS debug builds, and into tests. Release builds contain no command for it. A calendar could later reuse the sign-in with another permission; no framework is built for that now.
+
+All tests use a made-up Google on `127.0.0.1` with made-up mail. What only a real account can show, and what the user has to try:
+
+- That a Personal project allows this permission.
+- Google's own pages, and coming back from them.
+- The Keychain's question after a rebuild.
+- Links that open a message in Gmail.
+- How well real mail is cleaned.
