@@ -124,6 +124,8 @@ export type RemoteMessage = {
   unreadFile?: string;
   /** The model didn't get earlier files and pages, because a phone asked. */
   withheld?: boolean;
+  /** The reply stopped at its length limit. */
+  cutOff?: boolean;
   page?: { title: string; url: string };
 };
 export type RemoteApproval = {

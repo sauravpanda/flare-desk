@@ -121,6 +121,7 @@ export async function consumeStream(
   onTool: (request: unknown) => void = () => {
     throw new Error("Tool requests are not supported.");
   },
+  onCutOff: () => void = () => {},
 ): Promise<void> {
   const reader = body.getReader();
   const decoder = new TextDecoder();
@@ -144,6 +145,7 @@ export async function consumeStream(
     if (choice?.delta?.tool_calls) onTool(choice.delta.tool_calls);
     if (typeof choice?.delta?.content === "string")
       onText(choice.delta.content);
+    if (choice?.finish_reason === "length") onCutOff();
     if (choice?.finish_reason) finished = true;
   };
   try {
@@ -183,6 +185,7 @@ export async function chat(
   signal: AbortSignal,
   onText: (text: string) => void,
   onTool?: (request: unknown) => void,
+  onCutOff?: () => void,
 ) {
   const response = await request(
     `${normalizeEndpoint(settings.endpoint)}/v1/chat/completions`,
@@ -214,5 +217,5 @@ export async function chat(
   const type = response.headers.get("content-type");
   if (type && !type.startsWith("text/event-stream")) throw new Error(notFlare);
   if (!response.body) throw new Error("The server returned an empty response.");
-  await consumeStream(response.body, onText, onTool);
+  await consumeStream(response.body, onText, onTool, onCutOff);
 }

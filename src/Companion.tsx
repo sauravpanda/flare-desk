@@ -18,6 +18,7 @@ import {
   FileX,
   Flame,
   Laptop,
+  Scissors,
   Square,
   Wrench,
 } from "lucide-react";
@@ -37,7 +38,7 @@ import {
   type RemoteSummary,
   type RemoteTask,
 } from "./host/companion";
-import { markdownComponents, useFollowEnd } from "./MessageList";
+import { cutOffNote, markdownComponents, useFollowEnd } from "./MessageList";
 import { fileList } from "./ToolActivity";
 
 const REFRESH_MS = 10_000;
@@ -992,6 +993,12 @@ const RemoteMessageItem = memo(
           {m.interrupted && !working && (
             <small className="interrupted">Response interrupted</small>
           )}
+          {m.cutOff && (
+            <p className="no-write">
+              <Scissors size={12} aria-hidden="true" />
+              <span>{cutOffNote}</span>
+            </p>
+          )}
           {m.withheld && (
             <p className="no-write">
               <FileX size={12} aria-hidden="true" />
@@ -1022,7 +1029,8 @@ const RemoteMessageItem = memo(
     prev.message.interrupted === next.message.interrupted &&
     prev.message.failed === next.message.failed &&
     prev.message.unreadFile === next.message.unreadFile &&
-    prev.message.withheld === next.message.withheld,
+    prev.message.withheld === next.message.withheld &&
+    prev.message.cutOff === next.message.cutOff,
 );
 
 /** What the laptop's own card says about a note, for the user to weigh. */
@@ -1402,7 +1410,12 @@ function TaskScreen({
         <ScreenTitle>{summary?.title ?? "Task"}</ScreenTitle>
         <p role="status">
           On {name}
-          {summary && ` · ${stateNames[summary.state]}`}
+          {summary &&
+            ` · ${
+              summary.state === "completed" && task?.messages.at(-1)?.cutOff
+                ? "Stopped at the length limit"
+                : stateNames[summary.state]
+            }`}
         </p>
       </div>
       <div className="main-content" ref={scroller}>

@@ -329,6 +329,17 @@ test("lists, watches and stops a task with the keyboard", async ({ page }) => {
   await expect(withheld).toHaveCount(0);
   await phone.change((s) => (s.laptop.task.messages.at(-1).withheld = true));
   await expect(withheld).toBeVisible();
+  await phone.change((s) => {
+    s.laptop.tasks[0].state = "completed";
+    s.laptop.task.state = "completed";
+    s.laptop.task.messages.at(-1).cutOff = true;
+  });
+  await expect(page.getByRole("status")).toHaveText(
+    "On studio · Stopped at the length limit",
+  );
+  await expect(
+    talk.getByText("this reply reached its length limit"),
+  ).toBeVisible();
   await expect(button(page, "Stop on studio")).toHaveCount(0);
   await button(page, "Tasks on studio").click();
   // Back where the user was.

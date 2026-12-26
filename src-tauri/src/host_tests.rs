@@ -675,6 +675,8 @@ async fn native_runtime_runs_through_the_same_host() {
     assert_eq!(done.state, Status::Completed, "{:?}", done.error);
     let reply = &host.snapshot().unwrap().conversations[0].messages[1];
     assert!(!reply.content.is_empty() && !reply.interrupted);
+    // The fixture never ends a reply by itself.
+    assert!(reply.cut_off);
 
     // Engine failures end the task failed with a readable reason.
     request.idempotency_key = id();

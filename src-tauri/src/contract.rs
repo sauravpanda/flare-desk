@@ -118,6 +118,10 @@ pub struct Message {
     /// long and only its first part was read. Recorded by the host.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub partly_read: Option<String>,
+    /// Assistant only: the reply reached its length limit, so it may stop in
+    /// the middle. Reported by the runtime, never guessed from the text.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cut_off: bool,
 }
 impl Message {
     pub fn new(role: &str, content: String) -> Self {
@@ -134,6 +138,7 @@ impl Message {
             withheld: false,
             phone: None,
             partly_read: None,
+            cut_off: false,
             tool_call_id: None,
             name: None,
             is_error: false,
@@ -513,4 +518,6 @@ pub enum GenerationEvent {
     /// A complete call. Runtimes assemble streamed fragments before sending
     /// one; a call they could not parse arrives with an empty name.
     ToolRequest(ToolCall),
+    /// The reply ended at its length limit. Sent last, after any text.
+    CutOff,
 }

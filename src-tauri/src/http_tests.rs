@@ -168,6 +168,25 @@ async fn text_is_saved_while_the_server_is_still_generating() {
 }
 
 #[tokio::test]
+async fn a_reply_the_server_cut_off_is_marked_and_a_finished_one_is_not() {
+    for reason in ["length", "stop"] {
+        let endpoint = serve(move |_, mut stream| async move {
+            start(&mut stream).await;
+            chunk(&mut stream, delta("He looked at the sea, and").as_bytes()).await;
+            chunk(&mut stream, END.replace("stop", reason).as_bytes()).await;
+        })
+        .await;
+        let desk = Desk::new();
+        let task = desk.ask(&endpoint, "Tell me a story").await;
+        assert_eq!(desk.settled(&task).await.state, Status::Completed);
+        let conversation = &desk.host.snapshot().unwrap().conversations[0];
+        let reply = conversation.messages.last().unwrap();
+        assert_eq!(reply.content, "He looked at the sea, and");
+        assert_eq!(reply.cut_off, reason == "length");
+    }
+}
+
+#[tokio::test]
 async fn stopping_closes_the_request_without_claiming_the_server_stopped() {
     // One stop while text arrives, one while the server still reads the prompt
     // and has not answered at all.
