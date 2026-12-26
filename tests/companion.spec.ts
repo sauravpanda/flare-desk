@@ -311,7 +311,7 @@ test("lists, watches and stops a task with the keyboard", async ({ page }) => {
   const talk = page.getByRole("region", { name: "Conversation on studio" });
   await expect(talk).toContainText("Monday: rest");
   await expect(talk).toContainText("ON STUDIO");
-  await expect(talk).toContainText("read_file ran on studio: a.md");
+  await expect(talk).toContainText("Read a.md on studio");
   await phone.change((s) => {
     s.laptop.task.messages.at(-1).text += "\n\nTuesday: work";
   });
@@ -638,6 +638,104 @@ test("no folder's name outlives the pairing", async ({ page }) => {
   await expect(button(page, "Send to studio")).toBeDisabled();
 });
 
+test("says in plain words what a tool did", async ({ page }) => {
+  const phone = new Phone(page);
+  const tool = (name: string, more = {}) =>
+    message(`${name}${JSON.stringify(more)}`, "tool", "", {
+      tool: name,
+      ...more,
+    });
+  phone.conversations.t1.messages = [
+    tool("read_file", { sources: ["a.md"] }),
+    tool("read_file", { failed: true }),
+    tool("search_files", { sources: ["a.md", "b.md"] }),
+    tool("search_files"),
+    tool("list_files"),
+    tool("write_note"),
+    tool("write_note", { failed: true }),
+    tool("water_plants"),
+    tool("water_plants", { failed: true }),
+  ];
+  phone.status.laptop = view();
+  await phone.openLaptop();
+  await page.getByRole("button", { name: /^Plan the week/ }).click();
+  const steps = page
+    .getByRole("region", { name: "Conversation on studio" })
+    .locator(".host-note");
+  await expect(steps).toHaveText([
+    "Read a.md on studio",
+    "Couldn’t read a file on studio",
+    "Searched the files on studio: a.md, b.md",
+    "Searched the files on studio",
+    "Listed the files on studio",
+    "Saved a note on studio",
+    "No note was saved on studio",
+    "Used the tool water_plants on studio",
+    "The tool water_plants failed on studio",
+  ]);
+});
+
+// What iOS uses for body text: the usual size, the largest one without the
+// accessibility sizes, and the smallest and the largest of those.
+for (const size of [17, 23, 28, 53])
+  test(`everything fits when body text is ${size}px`, async ({ page }) => {
+    const phone = new Phone(page);
+    await page.setViewportSize({ width: 375, height: 667 });
+    const fits = async () => {
+      const problems = () =>
+        page.evaluate(() => {
+          const found: string[] = [];
+          const top = document.querySelector("dialog[open]") ?? document.body;
+          for (const e of top.querySelectorAll<HTMLElement>("*")) {
+            const box = e.getBoundingClientRect();
+            const style = getComputedStyle(e);
+            if (box.width < 2 || style.visibility === "hidden") continue;
+            if (e.matches(".spark") || e.closest(".sidebar, .visually-hidden"))
+              if (!e.closest(".history-open .sidebar")) continue;
+            const name = `${e.tagName} "${e.textContent?.slice(0, 20)}"`;
+            if (box.left < -1 || box.right > innerWidth + 1)
+              found.push(`${name} is off the screen`);
+            if (!e.matches("button, label, p, h1, h2, strong, small")) continue;
+            if (e.scrollWidth > e.clientWidth + 1 && style.display !== "inline")
+              found.push(`${name} is cut off`);
+          }
+          for (const e of top.querySelectorAll(
+            "input:not([type=radio], [type=checkbox]), textarea, select",
+          ))
+            if (parseFloat(getComputedStyle(e).fontSize) < 16)
+              found.push(`${e.outerHTML} makes iOS zoom`);
+          return found;
+        });
+      // Polled, since the drawer slides in.
+      await expect.poll(problems).toEqual([]);
+    };
+    await phone.open();
+    await page.addStyleTag({ content: `:root { font-size: ${size}px; }` });
+    const intro = page.locator(".welcome > p");
+    await expect(intro).toHaveCSS("font-size", `${14 + size - 17}px`);
+    await fits();
+    await button(page, "Toggle conversation history").click();
+    await fits();
+    await page.keyboard.press("Escape");
+    await button(page, "Settings").last().click();
+    await fits();
+    await button(page, "Save settings").click({ trial: true });
+    await page.keyboard.press("Escape");
+    await page.getByRole("radio", { name: "On my laptop" }).check();
+    await fits();
+    await button(page, "Pair with this code").scrollIntoViewIfNeeded();
+    await expect(button(page, "Pair with this code")).toBeInViewport();
+    await phone.change((s) => {
+      s.laptop = view({ folders: [{ id: "g1", label: "Garden" }] });
+    });
+    await page.getByRole("combobox", { name: "Folder" }).selectOption("g1");
+    await fits();
+    await page.getByRole("button", { name: /^Plan the week/ }).click();
+    await expect(page.getByText("Monday")).toBeInViewport();
+    await fits();
+    await button(page, "Stop on studio").click({ trial: true });
+  });
+
 test("a folder with a long name fits at twice the text size", async ({
   page,
 }) => {
@@ -740,7 +838,7 @@ test("shows nothing that the laptop took back", async ({ page }) => {
   await expect(talk).toContainText("This answer was stopped.");
   await expect(talk.getByText("Response interrupted")).toHaveCount(1);
   await expect(talk.getByRole("article")).toHaveCount(2);
-  await expect(talk).toContainText("read_file ran on studio");
+  await expect(talk).toContainText("Read a file on studio");
   await expect(page.locator("body")).not.toContainText("Monday");
 });
 

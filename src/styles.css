@@ -158,6 +158,25 @@
   font-synthesis: none;
   font-weight: 400;
   font-size: 14px;
+  /* How much larger than usual the user wants text to be. On an iPhone, 1rem is
+     the size iOS uses for body text: 17px unless the user changed it (see
+     below). Elsewhere it is 14px, so this is 0. Like iOS, this adds the same to
+     every size, so that headings don't outgrow the screen. Every font size in
+     the app adds one of the first two. */
+  --larger: max(0px, 1rem - 17px);
+  --larger-heading: min(var(--larger), 20px);
+  /* For what is always on screen, which would leave no room for the rest. */
+  --larger-bar: min(var(--larger), 6px);
+}
+/* Only iOS knows this property. Wider windows (an iPad, or an iPhone on its
+   side) have the desktop's layout, which isn't made for larger text. */
+@supports (-webkit-touch-callout: none) {
+  @media (max-width: 600px) {
+    :root {
+      font: -apple-system-body;
+      font-family: -apple-system, sans-serif;
+    }
+  }
 }
 * {
   box-sizing: border-box;
@@ -168,6 +187,7 @@ body {
 }
 body {
   margin: 0;
+  font-size: calc(14px + var(--larger));
 }
 button,
 input,
@@ -231,7 +251,7 @@ button:hover:not(:disabled) {
   color: var(--text-strong);
   text-decoration: none;
   font-weight: 650;
-  font-size: 24px;
+  font-size: calc(24px + var(--larger-heading));
   letter-spacing: -1.2px;
   padding: 0 10px 35px;
   gap: 5px;
@@ -245,7 +265,7 @@ button:hover:not(:disabled) {
   font-weight: 350;
 }
 .alpha {
-  font-size: 8px;
+  font-size: calc(8px + var(--larger));
   letter-spacing: 1px;
   border: 1px solid var(--border-strong);
   border-radius: 4px;
@@ -261,7 +281,7 @@ button:hover:not(:disabled) {
   border: 1px solid var(--border);
   border-radius: 7px;
   padding: 11px 10px;
-  font-size: 12px;
+  font-size: calc(12px + var(--larger));
   font-weight: 550;
   box-shadow: var(--shadow-1);
 }
@@ -281,14 +301,14 @@ button:hover:not(:disabled) {
   width: 100%;
   border: 0;
   background: transparent;
-  font-size: 11px;
+  font-size: calc(11px + var(--larger));
   color: var(--text-secondary);
 }
 .search input::placeholder {
   color: var(--text-muted);
 }
 .section-label {
-  font-size: 9px;
+  font-size: calc(9px + var(--larger));
   letter-spacing: 1.4px;
   color: var(--text-muted);
   margin: 0 10px 15px;
@@ -296,7 +316,7 @@ button:hover:not(:disabled) {
   justify-content: space-between;
 }
 .section-label span {
-  font-size: 9px;
+  font-size: calc(9px + var(--larger));
 }
 .conversations {
   flex: 1;
@@ -310,13 +330,13 @@ button:hover:not(:disabled) {
   stroke-width: 1.2;
 }
 .empty-history p {
-  font-size: 13px;
+  font-size: calc(13px + var(--larger));
   line-height: 1.7;
   color: var(--text-muted);
   margin: 13px 0 8px;
 }
 .empty-history span {
-  font-size: 10px;
+  font-size: calc(10px + var(--larger));
   color: var(--text-muted);
 }
 .conversation {
@@ -336,7 +356,7 @@ button:hover:not(:disabled) {
   min-width: 0;
   border: 0;
   background: transparent;
-  font-size: 12px;
+  font-size: calc(12px + var(--larger));
   text-align: left;
 }
 .conversation span {
@@ -358,7 +378,7 @@ button:hover:not(:disabled) {
   opacity: 0.6;
 }
 .no-results {
-  font-size: 12px;
+  font-size: calc(12px + var(--larger));
   padding: 10px;
   color: var(--text-muted);
 }
@@ -374,11 +394,11 @@ button:hover:not(:disabled) {
   padding: 13px 11px;
   border-radius: 7px;
   color: var(--accent);
-  font-size: 10px;
+  font-size: calc(10px + var(--larger));
 }
 .local-note small {
   display: block;
-  font-size: 9px;
+  font-size: calc(9px + var(--larger));
   color: var(--text-muted);
   margin-top: 5px;
 }
@@ -390,13 +410,13 @@ button:hover:not(:disabled) {
   gap: 10px;
   padding: 19px 10px 2px;
   width: 100%;
-  font-size: 12px;
+  font-size: calc(12px + var(--larger));
   color: var(--text-muted);
 }
 .settings-button span {
   margin-left: auto;
   color: var(--text-muted);
-  font-size: 10px;
+  font-size: calc(10px + var(--larger));
 }
 main {
   flex: 1;
@@ -417,7 +437,7 @@ main > header {
   justify-content: space-between;
   padding: 0 36px;
   border-bottom: 1px solid var(--border-subtle);
-  font-size: 11px;
+  font-size: calc(11px + var(--larger));
 }
 .workspace-name {
   color: var(--text-muted);
@@ -431,7 +451,7 @@ main > header {
   color: var(--text-secondary);
 }
 .local-badge {
-  font-size: 8px;
+  font-size: calc(8px + var(--larger));
   letter-spacing: 1.3px;
   color: var(--accent);
   display: flex;
@@ -490,7 +510,7 @@ main > header {
   height: 3px;
 }
 .eyebrow {
-  font-size: 9px;
+  font-size: calc(9px + var(--larger));
   letter-spacing: 2px;
   font-weight: 550;
   color: var(--accent);
@@ -498,13 +518,13 @@ main > header {
 .welcome h1 {
   font-family: Georgia, "Times New Roman", serif;
   font-weight: 400;
-  font-size: clamp(32px, 3.9vw, 48px);
+  font-size: calc(clamp(32px, 3.9vw, 48px) + var(--larger-heading));
   letter-spacing: -1.6px;
   margin: 17px 0 15px;
   color: var(--text-strong);
 }
 .welcome > p {
-  font-size: 13px;
+  font-size: calc(13px + var(--larger));
   line-height: 1.85;
   color: var(--text-muted);
   margin: 0;
@@ -539,14 +559,14 @@ main > header {
 }
 .suggestions strong {
   display: block;
-  font-size: 11px;
+  font-size: calc(11px + var(--larger));
   font-weight: 500;
   color: var(--text-secondary);
   margin-top: 20px;
   line-height: 1.5;
 }
 .suggestions button > span {
-  font-size: 10px;
+  font-size: calc(10px + var(--larger));
   color: var(--text-muted);
   display: block;
   margin-top: 6px;
@@ -559,13 +579,13 @@ main > header {
   margin-top: 22px;
 }
 .setup-choices h2 {
-  font-size: 15px;
+  font-size: calc(15px + var(--larger));
   font-weight: 550;
   color: var(--text-strong);
   margin: 0 0 6px;
 }
 .setup-choices > p {
-  font-size: 12px;
+  font-size: calc(12px + var(--larger));
   color: var(--text-muted);
   margin: 0;
 }
@@ -578,18 +598,18 @@ main > header {
   padding: 16px;
 }
 .setup-choices .suggestions strong {
-  font-size: 13px;
+  font-size: calc(13px + var(--larger));
   margin-top: 10px;
 }
 .setup-choices .suggestions button > span {
-  font-size: 12px;
+  font-size: calc(12px + var(--larger));
 }
 .setup-skip {
   margin-top: 14px;
   padding: 6px 12px;
   background: none;
   border: 0;
-  font-size: 12px;
+  font-size: calc(12px + var(--larger));
   color: var(--text-muted);
   text-decoration: underline;
 }
@@ -617,7 +637,7 @@ main > header {
   border: 0;
   background: transparent;
   line-height: 1.65;
-  font-size: 13px;
+  font-size: calc(13px + var(--larger));
   color: var(--text);
   max-height: 180px;
 }
@@ -638,7 +658,7 @@ main > header {
   border: 1px solid var(--border-subtle);
   border-radius: 5px;
   padding: 6px 8px;
-  font-size: 10px;
+  font-size: calc(10px + var(--larger));
   color: var(--accent);
   max-width: 220px;
 }
@@ -649,7 +669,7 @@ main > header {
 }
 .composer-hint {
   margin-left: auto;
-  font-size: 9px;
+  font-size: calc(9px + var(--larger));
   color: var(--text-muted);
 }
 .send {
@@ -666,7 +686,7 @@ main > header {
   opacity: 0.5;
 }
 footer {
-  font-size: 9px;
+  font-size: calc(9px + var(--larger));
   color: var(--text-muted);
   display: flex;
   justify-content: space-between;
@@ -683,7 +703,7 @@ footer button {
   align-items: center;
   gap: 3px;
   padding: 0 0 0 3px;
-  font-size: 9px;
+  font-size: calc(9px + var(--larger));
   border: 0;
   background: transparent;
   color: var(--accent);
@@ -721,7 +741,7 @@ footer button {
   height: 31px;
   flex-shrink: 0;
   color: var(--accent);
-  font-size: 11px;
+  font-size: calc(11px + var(--larger));
 }
 .user .message-avatar {
   background: var(--surface-neutral);
@@ -732,7 +752,7 @@ footer button {
   flex: 1;
 }
 .message-name {
-  font-size: 12px;
+  font-size: calc(12px + var(--larger));
   font-weight: 600;
   height: 31px;
   display: flex;
@@ -741,13 +761,13 @@ footer button {
   color: var(--text-secondary);
 }
 .message-name span {
-  font-size: 7px;
+  font-size: calc(7px + var(--larger));
   color: var(--text-muted);
   letter-spacing: 1px;
   font-weight: 400;
 }
 .markdown {
-  font-size: 14px;
+  font-size: calc(14px + var(--larger));
   line-height: 1.8;
   overflow-wrap: anywhere;
   color: var(--text);
@@ -762,10 +782,10 @@ footer button {
   padding: 15px;
   border-radius: 8px;
   overflow: auto;
-  font-size: 12px;
+  font-size: calc(12px + var(--larger));
 }
 .markdown code {
-  font-size: 12px;
+  font-size: calc(12px + var(--larger));
   background: var(--code-surface);
   color: var(--code-text);
   padding: 2px 4px;
@@ -784,14 +804,14 @@ footer button {
   margin: 22px 0 8px;
 }
 .markdown h1 {
-  font-size: 20px;
+  font-size: calc(20px + var(--larger));
 }
 .markdown h2 {
-  font-size: 17px;
+  font-size: calc(17px + var(--larger));
 }
 .markdown h3,
 .markdown h4 {
-  font-size: 15px;
+  font-size: calc(15px + var(--larger));
 }
 .markdown strong {
   color: var(--text-strong);
@@ -818,7 +838,7 @@ footer button {
   overflow-x: auto;
   border-collapse: collapse;
   margin: 10px 0 16px;
-  font-size: 13px;
+  font-size: calc(13px + var(--larger));
   line-height: 1.5;
 }
 .markdown th,
@@ -833,7 +853,7 @@ footer button {
   font-weight: 600;
 }
 .interrupted {
-  font-size: 10px;
+  font-size: calc(10px + var(--larger));
   color: var(--warning-text);
 }
 .error-banner,
@@ -845,7 +865,7 @@ footer button {
   border: 1px solid var(--warning-border);
   background: var(--warning-surface);
   color: var(--warning-text);
-  font-size: 12px;
+  font-size: calc(12px + var(--larger));
   padding: 12px;
   border-radius: 8px;
   margin-bottom: 12px;
@@ -881,7 +901,7 @@ dialog::backdrop {
 }
 .dialog-heading h2 {
   font-family: Georgia, serif;
-  font-size: 29px;
+  font-size: calc(29px + var(--larger-heading));
   font-weight: 400;
   letter-spacing: -0.6px;
   margin: 10px 0;
@@ -894,14 +914,14 @@ dialog::backdrop {
   color: var(--text-muted);
 }
 .dialog-intro {
-  font-size: 12px;
+  font-size: calc(12px + var(--larger));
   line-height: 1.8;
   color: var(--text-muted);
   margin: 8px 0 22px;
 }
 dialog label {
   display: block;
-  font-size: 11px;
+  font-size: calc(11px + var(--larger));
   margin: 17px 0 10px;
   color: var(--text-secondary);
 }
@@ -912,7 +932,7 @@ dialog textarea {
   background: var(--surface-raised);
   border-radius: 6px;
   padding: 10px;
-  font-size: 12px;
+  font-size: calc(12px + var(--larger));
   margin-top: 8px;
   color: var(--text-secondary);
   resize: vertical;
@@ -924,7 +944,7 @@ dialog textarea:focus {
   display: flex;
   gap: 12px;
   align-items: center;
-  font-size: 10px;
+  font-size: calc(10px + var(--larger));
   line-height: 1.5;
 }
 .connection-test button {
@@ -932,7 +952,7 @@ dialog textarea:focus {
   border-radius: 5px;
   background: var(--surface-muted);
   white-space: nowrap;
-  font-size: 10px;
+  font-size: calc(10px + var(--larger));
   padding: 7px;
 }
 .connection-test span {
@@ -951,7 +971,7 @@ dialog textarea:focus {
 }
 .appearance-choice legend {
   padding: 0;
-  font-size: 11px;
+  font-size: calc(11px + var(--larger));
   color: var(--text-secondary);
   margin-bottom: 8px;
 }
@@ -975,7 +995,7 @@ dialog textarea:focus {
   gap: 6px;
   min-height: 32px;
   border-radius: 6px;
-  font-size: 12px;
+  font-size: calc(12px + var(--larger));
   color: var(--text-secondary);
   cursor: pointer;
   transition:
@@ -1012,7 +1032,7 @@ dialog textarea:focus {
 }
 .runtime-choice legend {
   padding: 0;
-  font-size: 11px;
+  font-size: calc(11px + var(--larger));
   color: var(--text-secondary);
   margin-bottom: 8px;
 }
@@ -1052,7 +1072,7 @@ dialog .runtime-choice input {
   display: grid;
   gap: 8px;
   margin: 14px 0;
-  font-size: 11px;
+  font-size: calc(11px + var(--larger));
   color: var(--text-secondary);
 }
 .file-field button {
@@ -1063,7 +1083,7 @@ dialog .runtime-choice input {
   border-radius: 6px;
   background: var(--surface-raised);
   padding: 10px;
-  font-size: 12px;
+  font-size: calc(12px + var(--larger));
   color: var(--text-secondary);
   text-align: left;
   overflow-wrap: anywhere;
@@ -1072,13 +1092,13 @@ dialog .runtime-choice input {
   opacity: 0.6;
 }
 .native-limits {
-  font-size: 10px;
+  font-size: calc(10px + var(--larger));
   line-height: 1.6;
   color: var(--text-muted);
   margin: 12px 0 0;
 }
 details {
-  font-size: 11px;
+  font-size: calc(11px + var(--larger));
   line-height: 1.7;
   margin: 20px 0;
   color: var(--text-muted);
@@ -1094,7 +1114,7 @@ details code {
   padding: 10px;
   border-radius: 6px;
   overflow-wrap: anywhere;
-  font-size: 10px;
+  font-size: calc(10px + var(--larger));
 }
 .dialog-footer {
   border-top: 1px solid var(--border-subtle);
@@ -1107,7 +1127,7 @@ details code {
   display: flex;
   gap: 5px;
   align-items: center;
-  font-size: 10px;
+  font-size: calc(10px + var(--larger));
   color: var(--text-muted);
 }
 .primary {
@@ -1119,7 +1139,7 @@ details code {
   display: flex;
   align-items: center;
   gap: 7px;
-  font-size: 11px;
+  font-size: calc(11px + var(--larger));
 }
 @media (min-height: 900px) {
   .welcome {
@@ -1139,10 +1159,10 @@ details code {
     padding: 16px 12px;
   }
   .suggestions strong {
-    font-size: 10px;
+    font-size: calc(10px + var(--larger));
   }
   .suggestions button > span {
-    font-size: 9px;
+    font-size: calc(9px + var(--larger));
   }
   .composer-hint {
     display: none;
@@ -1152,10 +1172,10 @@ details code {
     margin-left: auto;
   }
   .brand {
-    font-size: 22px;
+    font-size: calc(22px + var(--larger));
   }
   .alpha {
-    font-size: 7px;
+    font-size: calc(7px + var(--larger));
   }
 }
 /* Narrow windows. The conversation list stays: only a layout with a button that
@@ -1172,7 +1192,7 @@ details code {
     padding: 50px 20px 20px;
   }
   .welcome h1 {
-    font-size: 35px;
+    font-size: calc(35px + var(--larger-heading));
   }
   .suggestions {
     grid-template-columns: 1fr;
@@ -1188,7 +1208,7 @@ details code {
   }
   .suggestions strong {
     margin: 0;
-    font-size: 11px;
+    font-size: calc(11px + var(--larger));
   }
   .suggestions button > span {
     grid-column: 2;
@@ -1228,19 +1248,19 @@ details code {
   border: 1px solid var(--border);
   border-radius: 5px;
   padding: 7px;
-  font-size: 11px;
+  font-size: calc(11px + var(--larger));
 }
 .context-actions > span {
-  font-size: 10px;
+  font-size: calc(10px + var(--larger));
 }
 .context-error {
   color: var(--warning-text);
-  font-size: 12px;
+  font-size: calc(12px + var(--larger));
   line-height: 1.5;
 }
 .context-note {
   color: var(--text);
-  font-size: 12px;
+  font-size: calc(12px + var(--larger));
   line-height: 1.5;
   margin: 8px 0;
 }
@@ -1250,7 +1270,7 @@ details code {
   border-radius: 8px;
   margin-top: 8px;
   padding: 10px;
-  font-size: 11px;
+  font-size: calc(11px + var(--larger));
 }
 .context-preview > div {
   display: flex;
@@ -1305,7 +1325,7 @@ details code {
 }
 .extension-shell .sidebar .new-chat,
 .extension-shell .sidebar .settings-button {
-  font-size: 12px;
+  font-size: calc(12px + var(--larger));
   gap: 8px;
 }
 .extension-shell .sidebar .new-chat {
@@ -1344,7 +1364,7 @@ details code {
 }
 .extension-nav strong {
   flex: 1;
-  font-size: 14px;
+  font-size: calc(14px + var(--larger));
   font-weight: 550;
 }
 .extension-nav button {
@@ -1358,7 +1378,7 @@ details code {
   padding: 35px 18px 20px;
 }
 .extension-shell .welcome h1 {
-  font-size: 29px;
+  font-size: calc(29px + var(--larger-heading));
 }
 .extension-shell .welcome-symbol {
   width: 50px;
@@ -1367,7 +1387,7 @@ details code {
   margin-bottom: 20px;
 }
 .extension-shell .welcome > p {
-  font-size: 12px;
+  font-size: calc(12px + var(--larger));
 }
 .extension-shell .suggestions {
   grid-template-columns: 1fr;
@@ -1382,7 +1402,7 @@ details code {
 }
 .extension-shell .suggestions strong {
   margin: 0;
-  font-size: 11px;
+  font-size: calc(11px + var(--larger));
 }
 .extension-shell .suggestions button > span,
 .extension-shell .suggestion-arrow {
@@ -1408,7 +1428,7 @@ details code {
 .task-status {
   padding: 4px 12px 10px;
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: calc(12px + var(--larger));
   line-height: 1.5;
 }
 .task-status button {
@@ -1482,7 +1502,7 @@ details code {
   color: var(--text-muted);
 }
 .phone-shell .brand {
-  font-size: 22px;
+  font-size: calc(22px + var(--larger));
   gap: 5px;
   min-height: 44px;
   margin: -2px 40px 18px 0;
@@ -1501,7 +1521,7 @@ details code {
 }
 .phone-shell .alpha {
   display: block;
-  font-size: 8px;
+  font-size: calc(8px + var(--larger));
 }
 .phone-shell .conversations {
   display: block;
@@ -1510,7 +1530,7 @@ details code {
 .phone-shell .new-chat,
 .phone-shell .settings-button {
   min-height: 44px;
-  font-size: 14px;
+  font-size: calc(14px + var(--larger));
   gap: 10px;
   padding: 0 12px;
 }
@@ -1528,12 +1548,12 @@ details code {
   border-radius: 7px;
 }
 .phone-shell .search input {
-  font-size: 16px;
+  font-size: calc(16px + var(--larger));
   min-height: 44px;
 }
 .phone-shell .conversation > button:first-child {
   min-height: 44px;
-  font-size: 14px;
+  font-size: calc(14px + var(--larger));
 }
 .phone-shell .delete-chat {
   opacity: 0.6;
@@ -1544,7 +1564,7 @@ details code {
   place-items: center;
 }
 .phone-shell .local-note {
-  font-size: 11px;
+  font-size: calc(11px + var(--larger));
 }
 .phone-shell main > header {
   height: auto;
@@ -1560,7 +1580,7 @@ details code {
   gap: 2px;
 }
 .phone-shell .extension-nav strong {
-  font-size: 16px;
+  font-size: calc(16px + var(--larger));
   padding-left: 4px;
 }
 .phone-shell .extension-nav button {
@@ -1579,19 +1599,19 @@ details code {
     calc(var(--safe-left) + 20px);
 }
 .phone-shell .welcome h1 {
-  font-size: 32px;
+  font-size: calc(32px + var(--larger-heading));
 }
 .phone-shell .welcome > p {
-  font-size: 14px;
+  font-size: calc(14px + var(--larger));
 }
 .phone-shell .suggestions button {
   min-height: 56px;
 }
 .phone-shell .suggestions strong {
-  font-size: 13px;
+  font-size: calc(13px + var(--larger));
 }
 .phone-shell .suggestions button > span {
-  font-size: 12px;
+  font-size: calc(12px + var(--larger));
 }
 .phone-shell .messages {
   padding: 20px calc(var(--safe-right) + 16px) 20px
@@ -1609,7 +1629,7 @@ details code {
   padding: 12px 12px 8px;
 }
 .phone-shell .composer textarea {
-  font-size: 16px;
+  font-size: calc(16px + var(--larger-heading));
   max-height: 30dvh;
 }
 .phone-shell .composer-toolbar {
@@ -1617,7 +1637,7 @@ details code {
 }
 .phone-shell .model-select {
   min-height: 44px;
-  font-size: 12px;
+  font-size: calc(12px + var(--larger));
   padding: 0 10px;
   max-width: none;
   min-width: 0;
@@ -1630,11 +1650,11 @@ details code {
 }
 .phone-shell footer {
   margin-top: 4px;
-  font-size: 11px;
+  font-size: calc(11px + var(--larger));
 }
 .phone-shell footer button {
   min-height: 44px;
-  font-size: 11px;
+  font-size: calc(11px + var(--larger));
   padding: 0 4px;
 }
 .phone-shell .error-banner button,
@@ -1656,7 +1676,7 @@ details code {
   overscroll-behavior: contain;
 }
 .phone-shell .dialog-heading h2 {
-  font-size: 26px;
+  font-size: calc(26px + var(--larger-heading));
 }
 .phone-shell .icon-button {
   width: 44px;
@@ -1669,11 +1689,11 @@ details code {
 .phone-shell .dialog-intro,
 .phone-shell dialog label,
 .phone-shell details {
-  font-size: 14px;
+  font-size: calc(14px + var(--larger));
 }
 .phone-shell dialog input,
 .phone-shell dialog textarea {
-  font-size: 16px;
+  font-size: calc(16px + var(--larger));
   min-height: 44px;
 }
 .phone-shell dialog .segmented label {
@@ -1681,29 +1701,29 @@ details code {
 }
 .phone-shell .connection-test {
   flex-wrap: wrap;
-  font-size: 12px;
+  font-size: calc(12px + var(--larger));
 }
 .phone-shell .connection-test button {
   min-height: 44px;
   padding: 0 14px;
-  font-size: 13px;
+  font-size: calc(13px + var(--larger));
 }
 .phone-shell details summary {
   padding: 12px 0;
 }
 .phone-shell details code {
-  font-size: 12px;
+  font-size: calc(12px + var(--larger));
 }
 .phone-shell .runtime-choice {
   grid-template-columns: 1fr;
 }
 .phone-shell .runtime-choice legend,
 .phone-shell .file-field {
-  font-size: 14px;
+  font-size: calc(14px + var(--larger));
 }
 .phone-shell dialog .runtime-choice label {
   min-height: 44px;
-  font-size: 14px;
+  font-size: calc(14px + var(--larger));
 }
 .phone-shell dialog .runtime-choice input {
   min-height: 0;
@@ -1712,10 +1732,10 @@ details code {
 }
 .phone-shell .file-field button {
   min-height: 44px;
-  font-size: 15px;
+  font-size: calc(15px + var(--larger));
 }
 .phone-shell .native-limits {
-  font-size: 12px;
+  font-size: calc(12px + var(--larger));
 }
 .phone-shell .dialog-footer {
   position: sticky;
@@ -1726,12 +1746,12 @@ details code {
   flex-wrap: wrap;
 }
 .phone-shell .dialog-footer > span {
-  font-size: 12px;
+  font-size: calc(12px + var(--larger));
 }
 .phone-shell .primary {
   min-height: 44px;
   padding: 0 16px;
-  font-size: 14px;
+  font-size: calc(14px + var(--larger));
 }
 @media (prefers-reduced-motion: reduce) {
   dialog .segmented label,
@@ -1754,7 +1774,7 @@ details code {
   border-radius: 5px;
   background: var(--surface-muted);
   color: var(--accent);
-  font-size: 10px;
+  font-size: calc(10px + var(--larger));
   line-height: 1;
 }
 .folder-share:hover:not(:disabled) {
@@ -1783,13 +1803,13 @@ details code {
 /* Settings: every folder still shared with the file tools. */
 .shared-folders h3 {
   margin: 18px 0 8px;
-  font-size: 11px;
+  font-size: calc(11px + var(--larger));
   font-weight: 400;
   color: var(--text-secondary);
 }
 .shared-folders > p {
   margin: 0;
-  font-size: 12px;
+  font-size: calc(12px + var(--larger));
   color: var(--text-muted);
 }
 .shared-folders ul {
@@ -1815,19 +1835,19 @@ details code {
   overflow-wrap: anywhere;
 }
 .shared-folders strong {
-  font-size: 13px;
+  font-size: calc(13px + var(--larger));
   font-weight: 600;
   color: var(--text);
 }
 .shared-folders small {
-  font-size: 11px;
+  font-size: calc(11px + var(--larger));
   color: var(--text-muted);
 }
 .shared-folders button {
   border: 0;
   background: transparent;
   color: var(--accent);
-  font-size: 11px;
+  font-size: calc(11px + var(--larger));
   text-decoration: underline;
 }
 .shared-folders button:disabled {
@@ -1836,18 +1856,18 @@ details code {
 .shared-folders .error-text {
   grid-column: 1 / -1;
   margin: 0;
-  font-size: 11px;
+  font-size: calc(11px + var(--larger));
   color: var(--danger-text);
 }
 .your-data h3 {
   margin: 18px 0 8px;
-  font-size: 11px;
+  font-size: calc(11px + var(--larger));
   font-weight: 400;
   color: var(--text-secondary);
 }
 .your-data p {
   margin: 0;
-  font-size: 12px;
+  font-size: calc(12px + var(--larger));
   color: var(--text-muted);
 }
 .your-data p[role="status"] {
@@ -1874,7 +1894,7 @@ details code {
   border-radius: 8px;
   background: var(--surface-raised);
   color: var(--text);
-  font-size: 11px;
+  font-size: calc(11px + var(--larger));
 }
 .diagnostics button,
 .your-data-actions button {
@@ -1886,7 +1906,7 @@ details code {
   border-radius: 8px;
   background: var(--surface-raised);
   color: var(--text);
-  font-size: 12px;
+  font-size: calc(12px + var(--larger));
 }
 .your-data-actions button:disabled {
   opacity: 0.5;
@@ -1897,7 +1917,7 @@ details code {
   padding: 0;
   display: grid;
   gap: 4px;
-  font-size: 12px;
+  font-size: calc(12px + var(--larger));
   color: var(--text-muted);
 }
 .tool-calls li {
@@ -1914,13 +1934,13 @@ details code {
   border-radius: 6px;
   background: var(--warning-surface);
   color: var(--warning-text);
-  font-size: 12px;
+  font-size: calc(12px + var(--larger));
 }
 .approval-source {
   margin: 0 0 8px;
   padding: 0 14px;
   color: var(--text-secondary);
-  font-size: 12px;
+  font-size: calc(12px + var(--larger));
   overflow-wrap: anywhere;
 }
 .message-actions {
@@ -1937,7 +1957,7 @@ details code {
   border-radius: 999px;
   background: transparent;
   color: var(--text-secondary);
-  font-size: 12px;
+  font-size: calc(12px + var(--larger));
   cursor: pointer;
 }
 .message-actions button:hover {
@@ -1951,7 +1971,7 @@ details code {
   border-radius: 8px;
   background: var(--warning-surface);
   color: var(--danger-text);
-  font-size: 13px;
+  font-size: calc(13px + var(--larger));
 }
 /* An icon and a title, with no close button to push to the far side. */
 .save-note .dialog-heading {
@@ -1981,14 +2001,14 @@ details code {
   background: transparent;
   color: var(--text-secondary);
   padding: 9px 12px;
-  font-size: 11px;
+  font-size: calc(11px + var(--larger));
 }
 .phone-shell .secondary {
   min-height: 44px;
 }
 dialog.save-note textarea {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 12px;
+  font-size: calc(12px + var(--larger));
   line-height: 1.5;
   resize: vertical;
 }
@@ -2001,7 +2021,7 @@ dialog.save-note textarea {
   padding: 6px 12px;
   border-left: 2px solid var(--border-subtle);
   color: var(--text-secondary);
-  font-size: 12px;
+  font-size: calc(12px + var(--larger));
 }
 .tool-result {
   margin: 0 0 14px 44px;
@@ -2009,7 +2029,7 @@ dialog.save-note textarea {
   border-radius: 8px;
   background: var(--surface-muted);
   color: var(--text-secondary);
-  font-size: 12px;
+  font-size: calc(12px + var(--larger));
 }
 .tool-result.is-error {
   border-color: var(--warning-border);
@@ -2048,7 +2068,7 @@ dialog.save-note textarea {
   max-height: 260px;
   overflow: auto;
   font:
-    11px/1.5 ui-monospace,
+    calc(11px + var(--larger)) / 1.5 ui-monospace,
     SFMono-Regular,
     Menlo,
     monospace;
@@ -2076,7 +2096,7 @@ dialog.save-note textarea {
   display: block;
   margin-top: 2px;
   color: var(--text-muted);
-  font-size: 11px;
+  font-size: calc(11px + var(--larger));
 }
 .approval-card pre {
   margin: 0;
@@ -2088,7 +2108,7 @@ dialog.save-note textarea {
   background: var(--code-surface);
   color: var(--code-text);
   font:
-    12px/1.6 ui-monospace,
+    calc(12px + var(--larger)) / 1.6 ui-monospace,
     SFMono-Regular,
     Menlo,
     monospace;
@@ -2106,7 +2126,7 @@ dialog.save-note textarea {
   gap: 6px;
   padding: 8px 12px;
   border-radius: 7px;
-  font-size: 12px;
+  font-size: calc(12px + var(--larger));
   font-weight: 600;
 }
 .approval-actions .approve {
@@ -2140,7 +2160,7 @@ dialog.save-note textarea {
   display: block;
   margin-top: 2px;
   color: var(--text-secondary);
-  font-size: 12px;
+  font-size: calc(12px + var(--larger));
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
@@ -2154,7 +2174,7 @@ dialog.save-note textarea {
   border-radius: 6px;
   background: var(--warning-surface);
   color: var(--warning-text);
-  font-size: 12px;
+  font-size: calc(12px + var(--larger));
 }
 .review-check p {
   margin: 0;
@@ -2169,11 +2189,11 @@ dialog.save-note textarea {
   border-radius: 6px;
   background: transparent;
   color: inherit;
-  font-size: 11px;
+  font-size: calc(11px + var(--larger));
 }
 .review-text {
   margin-bottom: 8px;
-  font-size: 12px;
+  font-size: calc(12px + var(--larger));
   color: var(--text-secondary);
 }
 .review-text summary {
@@ -2186,7 +2206,7 @@ dialog.save-note textarea {
 .review-hint {
   margin: 0 14px;
   color: var(--text-secondary);
-  font-size: 12px;
+  font-size: calc(12px + var(--larger));
 }
 .approval-actions .review-later {
   margin-left: auto;
@@ -2213,7 +2233,7 @@ dialog.save-note textarea {
   margin-top: 8px;
 }
 .phone-dev-status {
-  font-size: 11px;
+  font-size: calc(11px + var(--larger));
   color: var(--text-muted);
   margin: 0;
 }
@@ -2238,7 +2258,7 @@ dialog.save-note textarea {
 .phone-dev-log {
   max-height: 220px;
   overflow: auto;
-  font-size: 10px;
+  font-size: calc(10px + var(--larger));
   line-height: 1.5;
   padding: 8px;
   border-radius: 8px;
@@ -2248,14 +2268,14 @@ dialog.save-note textarea {
 }
 .phones h3 {
   margin: 18px 0 8px;
-  font-size: 11px;
+  font-size: calc(11px + var(--larger));
   font-weight: 400;
   color: var(--text-secondary);
 }
 .phones p,
 .phones summary {
   margin: 0 0 8px;
-  font-size: 12px;
+  font-size: calc(12px + var(--larger));
   color: var(--text-muted);
   overflow-wrap: anywhere;
 }
@@ -2276,7 +2296,7 @@ dialog.save-note textarea {
 .phones-steps {
   padding-left: 18px;
   list-style: decimal;
-  font-size: 12px;
+  font-size: calc(12px + var(--larger));
   color: var(--text-muted);
 }
 .phones ul > li {
@@ -2295,12 +2315,12 @@ dialog.save-note textarea {
   overflow-wrap: anywhere;
 }
 .phones strong {
-  font-size: 13px;
+  font-size: calc(13px + var(--larger));
   font-weight: 600;
   color: var(--text);
 }
 .phones small {
-  font-size: 11px;
+  font-size: calc(11px + var(--larger));
   color: var(--text-muted);
 }
 .phones button {
@@ -2312,7 +2332,7 @@ dialog.save-note textarea {
   border-radius: 8px;
   background: var(--surface-raised);
   color: var(--text);
-  font-size: 12px;
+  font-size: calc(12px + var(--larger));
 }
 .phones button:disabled {
   opacity: 0.5;
@@ -2336,7 +2356,7 @@ dialog.save-note textarea {
 }
 .phones-command span,
 .phones-pairing span {
-  font-size: 11px;
+  font-size: calc(11px + var(--larger));
   color: var(--text-muted);
 }
 .phones-row {
@@ -2370,13 +2390,13 @@ dialog.save-note textarea {
 
 .gmail-account h3 {
   margin: 18px 0 8px;
-  font-size: 11px;
+  font-size: calc(11px + var(--larger));
   font-weight: 400;
   color: var(--text-secondary);
 }
 .gmail-account p {
   margin: 0 0 8px;
-  font-size: 12px;
+  font-size: calc(12px + var(--larger));
   color: var(--text-muted);
   overflow-wrap: anywhere;
 }
@@ -2404,12 +2424,12 @@ dialog.save-note textarea {
   overflow-wrap: anywhere;
 }
 .gmail-connected strong {
-  font-size: 13px;
+  font-size: calc(13px + var(--larger));
   font-weight: 600;
   color: var(--text);
 }
 .gmail-connected small {
-  font-size: 11px;
+  font-size: calc(11px + var(--larger));
   color: var(--text-muted);
 }
 .gmail-account button {
@@ -2418,7 +2438,7 @@ dialog.save-note textarea {
   border-radius: 8px;
   background: var(--surface-raised);
   color: var(--text);
-  font-size: 12px;
+  font-size: calc(12px + var(--larger));
 }
 .gmail-account button:disabled {
   opacity: 0.5;
@@ -2455,7 +2475,7 @@ dialog.save-note textarea {
 .place-switch .segmented label {
   min-height: 44px;
   padding: 0 8px;
-  font-size: 14px;
+  font-size: calc(14px + var(--larger));
 }
 .place-switch span {
   overflow: hidden;
@@ -2487,12 +2507,12 @@ dialog.save-note textarea {
   align-items: center;
   gap: 8px;
   margin: 0;
-  font-size: 20px;
+  font-size: calc(20px + var(--larger));
   color: var(--text-strong);
   overflow-wrap: anywhere;
 }
 .companion-top h1 {
-  font-size: 17px;
+  font-size: calc(17px + var(--larger));
 }
 .companion-body h1:focus,
 .companion-top h1:focus {
@@ -2500,21 +2520,21 @@ dialog.save-note textarea {
 }
 .companion-body h2 {
   margin: 0 0 10px;
-  font-size: 15px;
+  font-size: calc(15px + var(--larger));
   color: var(--text-strong);
 }
 .companion-body p,
 .companion-bar p,
 .companion-top p {
   margin: 0;
-  font-size: 14px;
+  font-size: calc(14px + var(--larger));
   line-height: 1.5;
   color: var(--text-secondary);
   overflow-wrap: anywhere;
 }
 .companion-body small,
 .companion-bar small {
-  font-size: 12px;
+  font-size: calc(12px + var(--larger));
   color: var(--text-muted);
 }
 .companion-body .companion-error,
@@ -2551,7 +2571,7 @@ dialog.save-note textarea {
   border: 1px solid var(--border);
   border-radius: 8px;
   background: var(--code-surface);
-  font-size: 13px;
+  font-size: calc(13px + var(--larger));
   line-height: 1.5;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -2569,7 +2589,7 @@ dialog.save-note textarea {
   border: 0;
   background: none;
   color: var(--link);
-  font-size: 14px;
+  font-size: calc(14px + var(--larger));
 }
 .companion-body .primary,
 .companion-body .secondary,
@@ -2581,7 +2601,7 @@ dialog.save-note textarea {
   gap: 8px;
   min-height: 44px;
   padding: 0 16px;
-  font-size: 14px;
+  font-size: calc(14px + var(--larger));
 }
 .companion-body .secondary,
 .companion-bar .secondary,
@@ -2610,7 +2630,7 @@ dialog.save-note textarea {
 .companion-pair label {
   display: grid;
   gap: 6px;
-  font-size: 14px;
+  font-size: calc(14px + var(--larger));
   color: var(--text-secondary);
 }
 /* Below 16px, iOS zooms the page into a focused field. */
@@ -2623,10 +2643,10 @@ dialog.save-note textarea {
   border-radius: 8px;
   background: var(--surface-raised);
   color: var(--text);
-  font-size: 16px;
+  font-size: calc(16px + var(--larger));
 }
 .companion-digits span:first-child {
-  font-size: 40px;
+  font-size: calc(40px + var(--larger-heading));
   font-weight: 600;
   line-height: 1.2;
   letter-spacing: 3px;
@@ -2654,7 +2674,7 @@ dialog.save-note textarea {
   max-height: 96px;
   margin: 0;
   overflow: auto;
-  font-size: 14px;
+  font-size: calc(14px + var(--larger));
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   color: var(--text);
@@ -2684,7 +2704,7 @@ dialog.save-note textarea {
   flex-wrap: wrap;
   align-items: center;
   gap: 4px 10px;
-  font-size: 14px;
+  font-size: calc(14px + var(--larger));
   color: var(--text-secondary);
 }
 .companion-folder > span {
@@ -2710,7 +2730,7 @@ dialog.save-note textarea {
   background: var(--surface-raised);
   color: var(--text);
   /* As above: iOS zooms in below 16px. */
-  font-size: 16px;
+  font-size: calc(16px + var(--larger));
 }
 .companion-folder small {
   flex-basis: 100%;
@@ -2749,7 +2769,7 @@ dialog.save-note textarea {
 }
 .companion-tasks strong {
   overflow: hidden;
-  font-size: 14px;
+  font-size: calc(14px + var(--larger));
   font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2786,11 +2806,99 @@ html.scanning #root {
 }
 .scan-dialog p {
   margin: 0;
-  font-size: 15px;
+  font-size: calc(15px + var(--larger));
   color: var(--text);
 }
 .scan-dialog .secondary {
   min-height: 44px;
   padding: 0 24px;
-  font-size: 15px;
+  font-size: calc(15px + var(--larger));
+}
+
+/* Larger text, on phones only: see --larger at the top. */
+.phone-shell,
+.onboarding-phone {
+  container: phone / inline-size;
+}
+.phone-shell main > header,
+.phone-shell .composer-toolbar,
+.phone-shell footer,
+.phone-shell .dialog-footer,
+.phone-shell .eyebrow,
+.phone-shell .search,
+.phone-shell .section-label,
+.phone-shell .local-note,
+.phone-shell .place-switch,
+.companion-top,
+.companion-bar,
+.onboarding-phone .onboarding-top,
+.model-badge,
+.model-label,
+.model-tags {
+  --larger: var(--larger-bar);
+}
+.phone-shell .sidebar,
+.phone-shell .scan-dialog,
+.onboarding-phone .onboarding-actions {
+  --larger: var(--larger-heading);
+}
+.companion-bar textarea {
+  font-size: calc(16px + var(--larger-heading));
+}
+.phone-shell svg,
+.onboarding-phone svg,
+.onboarding-phone .onboarding-body > * {
+  flex-shrink: 0;
+}
+.onboarding-phone {
+  grid-template-columns: minmax(0, 1fr);
+}
+/* iOS's accessibility sizes: a line holds only a few words. In a container
+   query, rem follows the size that the user chose. */
+@container phone (width < 16rem) {
+  main,
+  dialog,
+  .sidebar,
+  .onboarding-panel {
+    overflow-wrap: anywhere;
+  }
+  /* Decoration, which the text needs the room of. */
+  .message-avatar,
+  .sidebar .alpha {
+    display: none !important;
+  }
+  .message-name {
+    height: auto;
+    flex-wrap: wrap;
+  }
+  .conversation span,
+  .companion-tasks strong {
+    white-space: normal;
+  }
+  .sidebar :is(.new-chat, .settings-button) {
+    padding: 8px 12px;
+    text-align: left;
+  }
+  .appearance-choice .segmented,
+  .note-review dl > div {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  /* Low enough that the button beside it stays above the keyboard. */
+  .companion-bar textarea {
+    max-height: calc((100dvh - var(--keyboard-inset, 0px)) * 0.24);
+  }
+  .companion-body .companion-folder > span {
+    flex-basis: 100%;
+  }
+  .host-note {
+    margin-left: 0;
+    margin-right: 0;
+  }
+  .connection-test button {
+    white-space: normal;
+  }
+  :is(main, dialog, .onboarding-panel) :is(p, small, details),
+  .markdown {
+    line-height: 1.35;
+  }
 }

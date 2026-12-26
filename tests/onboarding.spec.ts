@@ -237,6 +237,37 @@ async function mockApp(page: Page, options: MockOptions = {}) {
 test.describe("first-run onboarding on a phone", () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
 
+  test("setup fits iOS's largest text", async ({ page }) => {
+    await page.setViewportSize({ width: 375, height: 667 });
+    await mockApp(page);
+    await page.goto("/");
+    await page.addStyleTag({ content: ":root { font-size: 53px; }" });
+    const body = page.locator(".onboarding-body");
+    const fits = async () => {
+      await expect(page.locator(".onboarding-intro")).toHaveCSS(
+        "font-size",
+        "52px",
+      );
+      expect(
+        await page
+          .locator(".onboarding *:not(.spark)")
+          .evaluateAll(
+            (all) =>
+              all.filter((e) => e.getBoundingClientRect().right > innerWidth)
+                .length,
+          ),
+      ).toBe(0);
+      // Room to read above the buttons.
+      expect((await body.boundingBox())!.height).toBeGreaterThan(300);
+    };
+    await fits();
+    await page.getByRole("button", { name: "Get started" }).click();
+    await fits();
+    await page.getByRole("button", { name: /^Download/ }).click();
+    await expect(page.getByRole("button", { name: "Pause" })).toBeInViewport();
+    await fits();
+  });
+
   test("welcome, choose, download with pause and resume, then say hi", async ({
     page,
   }) => {
