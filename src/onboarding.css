@@ -81,7 +81,7 @@
   border: 0;
   background: transparent;
   color: var(--ob-muted);
-  font-size: 14px;
+  font-size: calc(14px + var(--larger));
 }
 .onboarding-screen {
   flex: 1;
@@ -112,7 +112,7 @@
 .onboarding h1 {
   font-family: Georgia, "Times New Roman", serif;
   font-weight: 400;
-  font-size: 36px;
+  font-size: calc(36px + var(--larger-heading));
   line-height: 1.12;
   letter-spacing: -1.1px;
   color: var(--ob-ink);
@@ -123,7 +123,7 @@
   outline: none;
 }
 .onboarding-intro {
-  font-size: 16px;
+  font-size: calc(16px + var(--larger));
   line-height: 1.6;
   color: var(--ob-muted);
   margin: 0;
@@ -197,7 +197,7 @@
 .onboarding-facts span {
   display: grid;
   gap: 2px;
-  font-size: 15px;
+  font-size: calc(15px + var(--larger));
   line-height: 1.45;
   color: var(--ob-muted);
 }
@@ -223,7 +223,7 @@
   align-items: center;
   justify-content: center;
   gap: 8px;
-  font-size: 16px;
+  font-size: calc(16px + var(--larger));
   font-weight: 600;
 }
 .onboarding-primary {
@@ -241,7 +241,7 @@
   border: 0;
   background: transparent;
   color: var(--ob-muted);
-  font-size: 15px;
+  font-size: calc(15px + var(--larger));
 }
 .onboarding button:focus-visible,
 .model-card:has(input:focus-visible) {
@@ -288,7 +288,7 @@
   flex-wrap: wrap;
 }
 .model-card-head strong {
-  font-size: 17px;
+  font-size: calc(17px + var(--larger));
   font-weight: 600;
   color: var(--ob-ink);
 }
@@ -305,7 +305,7 @@
   border-radius: 999px;
   background: var(--ob-accent);
   color: var(--ob-accent-ink);
-  font-size: 12px;
+  font-size: calc(12px + var(--larger));
   font-weight: 600;
 }
 .model-label {
@@ -313,24 +313,24 @@
   border-radius: 999px;
   border: 1px solid var(--ob-accent);
   color: var(--ob-accent-deep);
-  font-size: 12px;
+  font-size: calc(12px + var(--larger));
   font-weight: 600;
 }
 .model-size {
   margin-left: auto;
-  font-size: 14px;
+  font-size: calc(14px + var(--larger));
   font-variant-numeric: tabular-nums;
   color: var(--ob-muted);
 }
 .model-summary {
   margin: 0;
-  font-size: 15px;
+  font-size: calc(15px + var(--larger));
   line-height: 1.45;
   color: var(--ob-text);
 }
 .model-tradeoff {
   margin: 0;
-  font-size: 14px;
+  font-size: calc(14px + var(--larger));
   line-height: 1.4;
   color: var(--ob-muted);
 }
@@ -343,14 +343,14 @@
   padding: 3px 9px;
   border-radius: 999px;
   border: 1px solid var(--ob-line);
-  font-size: 12px;
+  font-size: calc(12px + var(--larger));
   color: var(--ob-muted);
 }
 .model-state {
   display: flex;
   align-items: center;
   gap: 5px;
-  font-size: 13px;
+  font-size: calc(13px + var(--larger));
   color: var(--ob-accent-deep);
 }
 .onboarding-hints {
@@ -362,7 +362,7 @@
   display: flex;
   gap: 10px;
   margin: 0;
-  font-size: 14px;
+  font-size: calc(14px + var(--larger));
   line-height: 1.45;
   color: var(--ob-muted);
 }
@@ -382,7 +382,7 @@
 }
 .onboarding-error {
   margin: 10px 0 0;
-  font-size: 15px;
+  font-size: calc(15px + var(--larger));
   line-height: 1.5;
   color: var(--ob-danger);
 }
@@ -421,7 +421,7 @@
 }
 .download-percent {
   font-family: Georgia, "Times New Roman", serif;
-  font-size: 52px;
+  font-size: calc(52px + var(--larger-heading));
   line-height: 1;
   letter-spacing: -2px;
   color: var(--ob-ink);
@@ -429,13 +429,13 @@
   margin-bottom: 10px;
 }
 .download-percent small {
-  font-size: 24px;
+  font-size: calc(24px + var(--larger-heading));
   letter-spacing: 0;
   margin-left: 2px;
   color: var(--ob-muted);
 }
 .onboarding-download h1 {
-  font-size: 24px;
+  font-size: calc(24px + var(--larger-heading));
   letter-spacing: -0.4px;
   margin-bottom: 6px;
 }
@@ -443,7 +443,7 @@
   display: grid;
   gap: 2px;
   margin: 0 0 14px;
-  font-size: 15px;
+  font-size: calc(15px + var(--larger));
   font-variant-numeric: tabular-nums;
   color: var(--ob-text);
 }
@@ -459,15 +459,15 @@
   border-radius: 16px 16px 16px 4px;
   background: var(--ob-tint);
   color: var(--ob-ink);
-  font-size: 15px;
+  font-size: calc(15px + var(--larger));
 }
 
 @media (min-width: 601px) {
   .onboarding h1 {
-    font-size: 40px;
+    font-size: calc(40px + var(--larger-heading));
   }
   .onboarding-download h1 {
-    font-size: 26px;
+    font-size: calc(26px + var(--larger-heading));
   }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -489,7 +489,7 @@
 /* Settings: the model list */
 .model-manager h3 {
   margin: 18px 0 8px;
-  font-size: 11px;
+  font-size: calc(11px + var(--larger));
   font-weight: 400;
   color: var(--text-secondary);
 }
@@ -518,23 +518,23 @@
   gap: 4px 8px;
 }
 .model-row-head strong {
-  font-size: 13px;
+  font-size: calc(13px + var(--larger));
   font-weight: 600;
   color: var(--text);
 }
 .model-row .model-badge {
-  font-size: 10px;
+  font-size: calc(10px + var(--larger));
 }
 .model-row .model-size {
-  font-size: 11px;
+  font-size: calc(11px + var(--larger));
 }
 .model-row .model-summary {
-  font-size: 11px;
+  font-size: calc(11px + var(--larger));
   color: var(--text-muted);
 }
 .model-row .model-label {
   padding: 0 6px;
-  font-size: 10px;
+  font-size: calc(10px + var(--larger));
 }
 .model-row .model-tradeoff {
   font-size: inherit;
@@ -545,7 +545,7 @@
   align-items: flex-start;
   gap: 5px;
   margin: 0;
-  font-size: 11px;
+  font-size: calc(11px + var(--larger));
   line-height: 1.45;
   color: var(--text-secondary);
 }
@@ -559,7 +559,7 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-  font-size: 11px;
+  font-size: calc(11px + var(--larger));
 }
 .model-confirm span {
   flex-basis: 100%;
@@ -575,7 +575,7 @@
   border: 1px solid var(--border);
   border-radius: 5px;
   background: var(--surface-muted);
-  font-size: 11px;
+  font-size: calc(11px + var(--larger));
   padding: 6px 9px;
   color: var(--text);
 }
@@ -610,33 +610,33 @@
   transition: width 0.4s ease-out;
 }
 .model-progress small {
-  font-size: 10px;
+  font-size: calc(10px + var(--larger));
   color: var(--text-muted);
   font-variant-numeric: tabular-nums;
 }
 .model-manager > .error-text {
-  font-size: 11px;
+  font-size: calc(11px + var(--larger));
   color: var(--danger-text);
 }
 .phone-shell .model-manager h3,
 .phone-shell .model-row-head strong {
-  font-size: 15px;
+  font-size: calc(15px + var(--larger));
 }
 .phone-shell .model-row .model-summary,
 .phone-shell .model-caution,
 .phone-shell .model-confirm span,
 .phone-shell .model-progress small {
-  font-size: 13px;
+  font-size: calc(13px + var(--larger));
 }
 .phone-shell .model-row .model-size {
-  font-size: 13px;
+  font-size: calc(13px + var(--larger));
 }
 .phone-shell .model-actions button,
 .phone-shell .model-confirm button,
 .phone-shell .guide-link {
   min-height: 44px;
   padding: 0 12px;
-  font-size: 14px;
+  font-size: calc(14px + var(--larger));
 }
 .phone-shell .guide-link {
   padding: 0;

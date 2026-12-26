@@ -1141,6 +1141,26 @@ function Composer({
 
 // ----------------------------------------------------------------- One task
 
+/** What a tool did, and what to say if it failed. */
+const toolSteps = new Map([
+  ["list_files", ["Listed the files", "Couldn’t list the files"]],
+  ["search_files", ["Searched the files", "Couldn’t search the files"]],
+  ["read_file", ["Read a file", "Couldn’t read a file"]],
+  ["write_note", ["Saved a note", "No note was saved"]],
+]);
+
+function describeTool({ tool, failed, sources }: RemoteMessage, name: string) {
+  const files = sources?.join(", ");
+  if (tool === "read_file" && files && !failed)
+    return `Read ${files} on ${name}`;
+  // A newer laptop may have tools that this app doesn't know.
+  const [done, not] = toolSteps.get(tool ?? "") ?? [
+    tool ? `Used the tool ${tool}` : "Used a tool",
+    tool ? `The tool ${tool} failed` : "A tool failed",
+  ];
+  return `${failed ? not : done} on ${name}${files ? `: ${files}` : ""}`;
+}
+
 const RemoteMessageItem = memo(
   function RemoteMessageItem({
     message: m,
@@ -1161,10 +1181,7 @@ const RemoteMessageItem = memo(
             <Wrench size={12} aria-hidden="true" />
           )}
           <span>
-            {m.role === "host-note"
-              ? m.text
-              : `${m.tool ?? "A tool"} ${m.failed ? "failed" : "ran"} on ${laptop}`}
-            {!!m.sources?.length && `: ${m.sources.join(", ")}`}
+            {m.role === "host-note" ? m.text : describeTool(m, laptop)}
           </span>
         </p>
       );
