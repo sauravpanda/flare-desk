@@ -182,6 +182,8 @@ export type LaptopView = {
   updatedAt: number | null;
   /** A request that got no answer. Only the user can send it again. */
   unanswered: UnansweredRequest | null;
+  /** The laptop hasn't confirmed this phone's new key yet. */
+  renewing: boolean;
   canStop: boolean;
 };
 export type PairingStage =
@@ -297,6 +299,8 @@ class Laptop {
     invoke<Sent>("companion_send_again", { operation });
   dismiss = (operation: string) =>
     invoke<void>("companion_dismiss", { operation });
+  /** Gives this phone a new key for the laptop. */
+  renew = () => invoke<void>("companion_renew");
   forget = () => invoke<void>("companion_forget");
 }
 
