@@ -82,3 +82,35 @@ jobs:
           manifest=app/build/intermediates/merged_manifests/universalRelease/processUniversalReleaseManifest/AndroidManifest.xml
           grep -q MainActivity "$manifest"
           if grep -i accessibility "$manifest"; then exit 1; fi
+  # Compiles the iOS-only Rust and the plugins' Swift, which no other job sees.
+  # `cargo check` would compile both, but it doesn't link, so it misses a call to
+  # a system or Swift function that isn't there. Nothing here is signed or run.
+  # Slow, so a branch with a pull request builds once and not for its push too.
+  ios:
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+    runs-on: macos-latest
+    timeout-minutes: 45
+    env:
+      # Release builds differ here in the code they contain (debug_assertions and
+      # the plugins they load). Optimizing it would only take longer.
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: 0
+    steps:
+      - uses: actions/checkout@v4
+      # The oldest version the app supports, as in the Android job.
+      - uses: dtolnay/rust-toolchain@1.94.0
+        with:
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim
+      # Keeps the compiled dependencies. Only main saves them, for every branch
+      # to use, so that branches don't fill the repository's cache.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # The app embeds the page, which the other jobs check. Any page will do.
+      - run: mkdir dist && touch dist/index.html
+      - name: Device, debug
+        run: cargo build --lib --locked --target aarch64-apple-ios --manifest-path src-tauri/Cargo.toml
+      - name: Device, release
+        run: cargo build --lib --locked --release --target aarch64-apple-ios --manifest-path src-tauri/Cargo.toml
+      - name: Simulator, debug
+        run: cargo build --lib --locked --target aarch64-apple-ios-sim --manifest-path src-tauri/Cargo.toml

@@ -49,6 +49,7 @@ const view = (more = {}): any => ({
   notShown: null,
   updatedAt: 1_700_000_000_000,
   unanswered: null,
+  renewing: false,
   canStop: false,
   ...more,
 });
@@ -101,7 +102,7 @@ class Phone {
       if (this.refuse[command]) throw this.refuse[command];
       return this.status;
     }
-    if (!/^(companion_|plugin:barcode)/.test(command)) return;
+    if (!/^(companion_|lock_test_|plugin:barcode)/.test(command)) return;
     this.calls.push({ command, args });
     if (this.refuse[command]) throw this.refuse[command];
     if (command === "companion_watch") {
@@ -478,6 +479,7 @@ test("a message without an answer is sent again only by the user", async ({
   ).toBeVisible();
   await expect(page.getByText("Write a plan")).toBeVisible();
   await expect(button(page, "Stop checking")).toBeVisible();
+  await expect(page.getByText(/may still get it and answer it/)).toBeVisible();
   await expect(button(page, "Send again")).toHaveCount(0);
 
   // It arrived, and is gone there: nothing to send again.
@@ -486,7 +488,15 @@ test("a message without an answer is sent again only by the user", async ({
   await expect(button(page, "Send again")).toHaveCount(0);
 
   await phone.change((s) => (s.laptop.unanswered.delivery = "not-sent"));
+  await expect(page.getByText(/may still get it/)).toHaveCount(0);
   expect(phone.commands("companion_send_again")).toHaveLength(0);
+  // Not sending it puts it back, but never over something newer.
+  await button(page, "Don’t send").click();
+  await expect.poll(() => phone.commands("companion_dismiss").length).toBe(1);
+  await expect(box).toHaveValue("Another");
+  await box.fill("");
+  await button(page, "Don’t send").click();
+  await expect(box).toHaveValue("Write a plan");
   phone.answers.companion_send_again = { task: "t1", changed: false };
   await button(page, "Send again").click();
   await expect(
@@ -606,6 +616,75 @@ test("losing the laptop closes the open task, and forgetting it says what is lef
   });
   await expect(page.getByText(/still lists this phone/)).toBeVisible();
   await expect(button(page, "Pair with this code")).toBeVisible();
+  // Only a debug app on an iPhone answers that call.
+  await expect(page.getByRole("button", { name: /^Debug/ })).toHaveCount(0);
+});
+
+test("the phone's key is renewed, and a lost answer asks nothing of the user", async ({
+  page,
+}) => {
+  const phone = new Phone(page);
+  phone.status.laptop = view();
+  await phone.openLaptop();
+  const renew = button(page, "Renew this phone’s key");
+  phone.refuse.companion_renew = "unavailable";
+  await renew.click();
+  await expect(page.getByRole("alert")).toContainText("Something went wrong");
+  phone.refuse.companion_renew = "unanswered";
+  await renew.click();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await phone.change((s) => (s.laptop.renewing = true));
+  const waiting = page.getByText(
+    /studio hasn’t confirmed this phone’s new key/,
+  );
+  await expect(waiting).toBeVisible();
+  await expect(renew).toBeDisabled();
+  await expect(button(page, "Pair with this code")).toHaveCount(0);
+
+  phone.refuse = {};
+  await phone.change((s) => (s.laptop.renewing = false));
+  await expect(waiting).toHaveCount(0);
+  await renew.click();
+  await expect(page.getByText("This phone has a new key.")).toBeVisible();
+  expect(phone.commands("companion_renew")).toHaveLength(3);
+  await phone.change((s) => (s.laptop.connection = "unreachable"));
+  await expect(renew).toBeDisabled();
+});
+
+test("a debug app shows what became of the key while the phone was locked", async ({
+  page,
+}) => {
+  const phone = new Phone(page);
+  phone.answers.lock_test_report = {
+    verdict: "ready",
+    whileLocked: 0,
+    error: null,
+  };
+  await phone.openLaptop();
+  const report = (
+    verdict: string,
+    whileLocked: number,
+    error: string | null = null,
+  ) => (phone.answers.lock_test_report = { verdict, whileLocked, error });
+  const start = button(page, "Debug: test the key while locked");
+  report("running", 0);
+  await start.click();
+  await expect(page.getByText(/Lock the phone now/)).toBeVisible();
+  await expect(start).toBeDisabled();
+  report("refused", 12);
+  await expect(page.getByText(/As it should be: .*12 tries/)).toBeVisible();
+  for (const [verdict, text] of [
+    ["signed", /Wrong: the key could be used .*1 try /],
+    ["failed", /Wrong: The key is missing/],
+    ["not-locked", /Not tested/],
+  ] as const) {
+    report("running", 0);
+    await start.click();
+    await expect(start).toBeDisabled();
+    report(verdict, 1, verdict === "failed" ? "The key is missing." : null);
+    await expect(page.getByText(text)).toBeVisible();
+  }
+  expect(phone.commands("lock_test_start")).toHaveLength(4);
 });
 
 test("work on the phone stays apart, and the background lets go", async ({

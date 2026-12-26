@@ -72,6 +72,10 @@ enum Reply {
     Hello(Wrong),
     /// A reply to the pairing proof that is wrong in one way.
     Answer(WrongAnswer),
+    /// Says that the phone was removed, signed in this way.
+    Revoked(WrongAnswer),
+    /// Changes the phone's key, but the answer is signed in this way.
+    Changed(WrongAnswer),
     /// Sent as it is, and then the connection closes.
     Raw(Vec<u8>),
     /// Reads the request and closes without a word.
@@ -97,7 +101,10 @@ enum Wrong {
 }
 #[derive(Clone, Copy, Debug)]
 enum WrongAnswer {
+    Right,
     Key,
+    /// Properly signed, but it names another key.
+    Other,
     /// Changed after it was signed.
     Nonce,
     /// The signature is empty, or not there at all.
@@ -282,7 +289,8 @@ impl Laptop {
         );
         assert_eq!(header("origin"), None);
         assert_eq!(header("transfer-encoding"), None);
-        let takes_body = target.contains("pairings") || target == "/v1/tasks";
+        let takes_body =
+            target.contains("pairings") || ["/v1/tasks", "/v1/device/keys"].contains(&target);
         if target != "/v1/hello" && !(method == "POST" && takes_body) {
             // The gateway refuses any other request that has a body.
             assert_eq!(header("content-length"), None);
@@ -317,6 +325,11 @@ impl Laptop {
             }
             Some(Reply::Hello(wrong)) => ok(&self.hello(&seen.body, wrong)),
             Some(Reply::Answer(wrong)) => self.answered(&seen, wrong),
+            Some(Reply::Revoked(wrong)) => self.revoked(&header("authorization").unwrap(), wrong),
+            Some(Reply::Changed(wrong)) => {
+                self.usual(&seen, header("authorization"));
+                self.changed(&seen, &header("authorization").unwrap(), wrong)
+            }
             Some(reply) => reply,
             None => self.usual(&seen, header("authorization")),
         };
@@ -346,15 +359,27 @@ impl Laptop {
             target,
             body: &seen.body,
         };
-        authorization
+        // Signed with another key than the phone's, as after a change of it.
+        if authorization
             .verify(&request, &unhex(key).unwrap())
-            .unwrap();
+            .is_err()
+        {
+            return refuse(401, ErrorCode::Unauthorized);
+        }
         let time = now().wrapping_add(self.clock.load(Ordering::SeqCst));
         if authorization.ts.abs_diff(time) > 60_000 {
             return refuse(401, ErrorCode::ClockSkew);
         }
-        if let Some(problem) = state.problem {
-            return refuse(403, problem);
+        match state.problem {
+            // As the gateway does, without reading what a removed phone sends.
+            Some(ErrorCode::Revoked) if !seen.body.is_empty() => {
+                return refuse(401, ErrorCode::Unauthorized);
+            }
+            Some(ErrorCode::Revoked) => {
+                return self.revoked(&authorization.header(), WrongAnswer::Right);
+            }
+            Some(problem) => return refuse(403, problem),
+            None => {}
         }
         match (method, &parts[..]) {
             ("GET", ["pairings", _]) => {
@@ -398,6 +423,14 @@ impl Laptop {
                     busy: true,
                 })
             }
+            ("POST", ["device", "keys"]) => {
+                let change: KeyChange = serde_json::from_slice(&seen.body).unwrap();
+                change.verify(&self.host_id, &authorization.device).unwrap();
+                state
+                    .phones
+                    .insert(authorization.device.clone(), change.public_key);
+                self.changed(seen, &authorization.header(), WrongAnswer::Right)
+            }
             ("DELETE", ["device"]) => {
                 state.phones.remove(&authorization.device);
                 Reply::Json(200, "{}".into())
@@ -421,6 +454,57 @@ impl Laptop {
             _ => panic!("{method} {target}"),
         }
     }
+    /// The signature for an answer to this request, wrong if the test wants so.
+    fn signed(
+        &self,
+        authorization: &str,
+        wrong: WrongAnswer,
+        text: impl Fn(&str) -> String,
+    ) -> String {
+        let authorization = Authorization::parse(authorization).unwrap();
+        let nonce = match wrong {
+            WrongAnswer::Nonce => "ab".repeat(16),
+            _ => hex(&authorization.nonce),
+        };
+        let nonce = format!("{}\n{}\n{nonce}", self.host_id, authorization.device);
+        let other = InMemory::default();
+        other.create(&Self::key()).unwrap();
+        let keys = match wrong {
+            WrongAnswer::Key => &other,
+            _ => &self.keys,
+        };
+        let signature = keys.sign(&Self::key(), text(&nonce).as_bytes(), Consent::NotNeeded);
+        match wrong {
+            WrongAnswer::Empty => String::new(),
+            _ => hex(&signature.unwrap()),
+        }
+    }
+    /// Written out as in the document, like the greeting.
+    fn revoked(&self, authorization: &str, wrong: WrongAnswer) -> Reply {
+        if matches!(wrong, WrongAnswer::Missing) {
+            return refuse(403, ErrorCode::Revoked);
+        }
+        let text = |fields: &str| format!("flare-desk-revoked-v1\n{fields}");
+        let signature = self.signed(authorization, wrong, text);
+        let answer = serde_json::json!({
+            "code": "revoked", "message": "PRIVATE words", "signature": signature,
+        });
+        Reply::Json(403, answer.to_string())
+    }
+    fn changed(&self, seen: &Seen, authorization: &str, wrong: WrongAnswer) -> Reply {
+        let change: KeyChange = serde_json::from_slice(&seen.body).unwrap();
+        let key = match wrong {
+            WrongAnswer::Other => self.public_key(),
+            _ => change.public_key,
+        };
+        let text = |fields: &str| format!("flare-desk-key-changed-v1\n{fields}\n{key}");
+        let signature = self.signed(authorization, wrong, text);
+        let mut answer = serde_json::json!({ "publicKey": key, "signature": signature });
+        if matches!(wrong, WrongAnswer::Missing) {
+            answer.as_object_mut().unwrap().remove("signature");
+        }
+        ok(&answer)
+    }
     fn answered(&self, seen: &Seen, wrong: WrongAnswer) -> Reply {
         let request: PairingRequest = serde_json::from_slice(&seen.body).unwrap();
         let pairing = seen.target.rsplit('/').next().unwrap();
@@ -434,7 +518,7 @@ impl Laptop {
         let answer = PairingAnswer::sign(&request, &self.host_id, pairing, [7; 16], sign);
         let mut answer = serde_json::to_value(answer.unwrap()).unwrap();
         match wrong {
-            WrongAnswer::Key => {}
+            WrongAnswer::Key | WrongAnswer::Right | WrongAnswer::Other => {}
             WrongAnswer::Nonce => answer["nonce"] = "08".repeat(16).into(),
             WrongAnswer::Empty => answer["signature"] = "".into(),
             WrongAnswer::Missing => {
@@ -468,7 +552,12 @@ async fn send(stream: &mut TlsStream<TcpStream>, reply: Reply) {
             stream.write_all((head + &body).as_bytes()).await
         }
         Reply::Raw(bytes) => stream.write_all(&bytes).await,
-        Reply::Cut | Reply::DoneThenCut | Reply::Hello(_) | Reply::Answer(_) => Ok(()),
+        Reply::Cut
+        | Reply::DoneThenCut
+        | Reply::Hello(_)
+        | Reply::Answer(_)
+        | Reply::Revoked(_)
+        | Reply::Changed(_) => Ok(()),
         Reply::Silence => {
             tokio::time::sleep(Duration::from_secs(600)).await;
             Ok(())
@@ -629,7 +718,10 @@ impl Phone {
             next_key_name: None,
             unanswered: None,
         };
-        let key = phone.keys.create(&device_key(&record).unwrap()).unwrap();
+        let key = phone
+            .keys
+            .create(&key_named(&record.key_name).unwrap())
+            .unwrap();
         laptop.lock().phones.insert("phone-1".into(), hex(&key));
         phone
             .host
@@ -1036,8 +1128,13 @@ async fn waiting_adds_little_time_to_a_signed_request() {
         let at = Instant::now() - Duration::from_secs(waited);
         let greeting = Greeting { time: 1000, at };
         let call = Call::get("/v1/tasks");
-        let header = companion.link.client.sign(greeting, &call).await.unwrap();
-        let ts = Authorization::parse(&header).unwrap().ts;
+        let header = companion
+            .link
+            .client
+            .sign(greeting, &call, &companion.link.client.key())
+            .await
+            .unwrap();
+        let ts = header.ts;
         assert!(added.contains(&(ts - 1000)), "{ts}");
     }
     let (limits, gateway) = (Limits::default(), Duration::from_secs(60));
@@ -2080,7 +2177,13 @@ async fn forgetting_says_whether_the_laptop_was_told() {
     let no = || refuse(429, ErrorCode::TooManyRequests);
     for (line, replies, told) in [
         (leave, vec![], Told::Yes),
-        (leave, vec![refuse(401, ErrorCode::Revoked)], Told::Yes),
+        (leave, vec![Reply::Revoked(WrongAnswer::Right)], Told::Yes),
+        (leave, vec![refuse(403, ErrorCode::Revoked)], Told::Unknown),
+        (
+            leave,
+            vec![refuse(401, ErrorCode::Unauthorized)],
+            Told::Unknown,
+        ),
         (leave, vec![no()], Told::No),
         (hello, unreachable().into(), Told::No),
         (hello, vec![Reply::Silence], Told::No),
@@ -2118,6 +2221,216 @@ async fn forgetting_is_finished_even_if_nobody_waits() {
     assert!(!phone.has_key("key-1"));
 }
 #[tokio::test]
+async fn a_removal_the_laptop_did_not_sign_deletes_nothing() {
+    use WrongAnswer::*;
+    let laptop = Laptop::new().await;
+    let phone = Phone::paired(&laptop);
+    let companion = phone.open(&laptop.host_id).await;
+    companion.refresh().await.unwrap();
+    for wrong in [Key, Nonce, Empty, Missing] {
+        laptop.order("GET /v1/tasks", [Reply::Revoked(wrong)]);
+        assert_eq!(companion.refresh().await, Err(Problem::Unanswered));
+        let view = companion.view().borrow().clone();
+        let shown = (view.connection, view.tasks.len());
+        assert_eq!(shown, (Connection::Unreachable, 1), "{wrong:?}");
+        assert!(phone.records().len() == 1 && phone.has_key("key-1"));
+        // It says nothing about a message either.
+        laptop.order(SEND, [Reply::Revoked(wrong)]);
+        laptop.order("GET /v1/operations", [refuse(403, ErrorCode::Forbidden)]);
+        let sent = companion.send(said_by_phone(), None).await;
+        assert_eq!(sent, Err(Problem::Unanswered));
+        assert_eq!(delivery(&companion), Some(Delivery::Checking));
+        companion.link.record(None).await.unwrap();
+    }
+    laptop.order("GET /v1/tasks", [Reply::Revoked(Right)]);
+    let removed = Err(Problem::Refused(ErrorCode::Revoked));
+    assert_eq!(companion.refresh().await, removed);
+    assert!(phone.records().is_empty() && !phone.has_key("key-1"));
+}
+
+// ------------------------------------------------------------------ A new key
+
+const KEYS: &str = "POST /v1/device/keys";
+/// The keys in the record: the one from before, and the next one.
+fn names(phone: &Phone) -> (String, Option<String>) {
+    let record = phone.records().remove(0);
+    (record.key_name, record.next_key_name)
+}
+#[tokio::test]
+async fn a_new_key_is_saved_before_it_is_offered_and_replaces_the_old_one() {
+    let laptop = Laptop::new().await;
+    let phone = Phone::paired(&laptop);
+    let companion = phone.open(&laptop.host_id).await;
+    let before = laptop.lock().phones["phone-1"].clone();
+    let saved = Arc::new(Mutex::new(None));
+    let (host, found) = (phone.host.clone(), saved.clone());
+    laptop.lock().peek = Some(Box::new(move |seen| {
+        if seen.line() == KEYS {
+            let record = host.store.lock().unwrap().laptops().unwrap().remove(0);
+            *found.lock().unwrap() = record.next_key_name;
+        }
+    }));
+    companion.renew().await.unwrap();
+    let (key, next) = names(&phone);
+    assert_eq!(
+        (saved.lock().unwrap().clone(), next),
+        (Some(key.clone()), None)
+    );
+    assert!(phone.has_key(&key) && !phone.has_key("key-1"));
+    assert_ne!(laptop.lock().phones["phone-1"], before);
+    assert!(!companion.view().borrow().renewing);
+    // Everything goes on with it, also after a restart.
+    companion.refresh().await.unwrap();
+    companion.cancel(TASK).await.unwrap();
+    phone.open(&laptop.host_id).await.refresh().await.unwrap();
+    assert_eq!((laptop.seen(KEYS), phone.keys()), (1, (2, 1)));
+
+    // A laptop that isn't there leads to no key.
+    laptop.order("POST /v1/hello", unreachable());
+    assert_eq!(companion.renew().await, Err(Problem::Unreachable));
+    assert_eq!((phone.keys(), names(&phone)), ((2, 1), (key, None)));
+}
+#[tokio::test]
+async fn a_lost_answer_about_the_key_leaves_the_phone_working() {
+    // Whether the laptop took the key, and whether the app is restarted.
+    for (reply, taken) in [(Reply::Cut, false), (Reply::DoneThenCut, true)] {
+        for restart in [false, true] {
+            let laptop = Laptop::new().await;
+            let phone = Phone::paired(&laptop);
+            let mut companion = phone.open(&laptop.host_id).await;
+            let before = laptop.lock().phones["phone-1"].clone();
+            laptop.order(KEYS, [reply.clone()]);
+            assert_eq!(companion.renew().await, Err(Problem::Unanswered));
+            assert_eq!(laptop.lock().phones["phone-1"] != before, taken);
+            assert!(companion.view().borrow().renewing);
+            let (key, next) = names(&phone);
+            let next = next.unwrap();
+            assert!(key == "key-1" && phone.has_key(&key) && phone.has_key(&next));
+            if restart {
+                companion = phone.open(&laptop.host_id).await;
+                assert!(companion.view().borrow().renewing);
+            }
+            // A message comes first. It arrives once, and settles the key.
+            companion.send(said_by_phone(), None).await.unwrap();
+            assert_eq!(
+                (laptop.seen(SEND), names(&phone)),
+                (1, (next.clone(), None))
+            );
+            assert!(!phone.has_key("key-1") && phone.has_key(&next));
+            let view = companion.view().borrow().clone();
+            assert_eq!(
+                (view.renewing, view.connection),
+                (false, Connection::Connected)
+            );
+            assert_eq!(phone.keys(), (2, 1), "never a third key");
+            // With the old key, and once more with the new one if it was taken.
+            assert_eq!(laptop.seen(KEYS), if taken { 3 } else { 2 });
+        }
+    }
+}
+#[tokio::test]
+async fn while_the_key_is_unanswered_reading_works_and_nobody_has_to_pair_again() {
+    let laptop = Laptop::new().await;
+    let phone = Phone::paired(&laptop);
+    let companion = phone.open(&laptop.host_id).await;
+    // The laptop has the new key, but none of its answers arrives.
+    laptop.order(KEYS, (0..100).map(|_| Reply::DoneThenCut));
+    assert_eq!(companion.renew().await, Err(Problem::Unanswered));
+    for _ in 0..2 {
+        companion.refresh().await.unwrap();
+        assert_eq!(companion.view().borrow().connection, Connection::Connected);
+    }
+    companion.watch(TASK).unwrap();
+    until(&companion, "watched", |v| v.live).await;
+    let again = companion.renew().await;
+    assert_eq!((again, phone.keys()), (Err(Problem::Unanswered), (2, 2)));
+    // Nothing is sent that could count as unanswered itself.
+    let sent = companion.send(said_by_phone(), None).await;
+    assert_eq!((sent, laptop.seen(SEND)), (Err(Problem::Unreachable), 0));
+    assert_eq!(phone.unanswered(), None);
+}
+#[tokio::test]
+async fn an_answer_about_the_key_counts_only_with_the_right_signature() {
+    use WrongAnswer::*;
+    for wrong in [Key, Nonce, Empty, Missing, Other] {
+        let laptop = Laptop::new().await;
+        let phone = Phone::paired(&laptop);
+        let companion = phone.open(&laptop.host_id).await;
+        laptop.order(KEYS, [Reply::Changed(wrong)]);
+        assert_eq!(
+            companion.renew().await,
+            Err(Problem::Unanswered),
+            "{wrong:?}"
+        );
+        assert_eq!((phone.keys(), names(&phone).0), ((2, 2), "key-1".into()));
+        companion.refresh().await.unwrap();
+        assert_eq!((phone.keys(), names(&phone).1), ((2, 1), None));
+    }
+}
+#[tokio::test]
+async fn a_refused_key_is_offered_again_and_no_other_one() {
+    let laptop = Laptop::new().await;
+    let phone = Phone::paired(&laptop);
+    let companion = phone.open(&laptop.host_id).await;
+    laptop.order(KEYS, [(); 2].map(|()| refuse(503, ErrorCode::Unavailable)));
+    let unavailable = Err(Problem::Refused(ErrorCode::Unavailable));
+    assert_eq!(companion.renew().await, unavailable);
+    let kept = names(&phone);
+    // The rest works with the old one meanwhile.
+    companion.refresh().await.unwrap();
+    assert_eq!((names(&phone), phone.keys()), (kept.clone(), (2, 2)));
+    companion.renew().await.unwrap();
+    assert_eq!((Some(names(&phone).0), phone.keys()), (kept.1, (2, 1)));
+}
+#[tokio::test]
+async fn a_removed_phone_learns_it_when_it_asks_for_a_new_key() {
+    let laptop = Laptop::new().await;
+    // Removed, or not known at all, which proves nothing.
+    for removed in [true, false] {
+        let phone = Phone::paired(&laptop);
+        let companion = phone.open(&laptop.host_id).await;
+        laptop.lock().problem = removed.then_some(ErrorCode::Revoked);
+        if !removed {
+            laptop.lock().phones.clear();
+        }
+        let (code, connection, left) = match removed {
+            true => (ErrorCode::Revoked, Connection::Removed, 0),
+            false => (ErrorCode::Unauthorized, Connection::PairAgain, 2),
+        };
+        assert_eq!(companion.renew().await, Err(Problem::Refused(code)));
+        assert_eq!(companion.view().borrow().connection, connection);
+        assert_eq!(
+            (phone.keys(), phone.records().is_empty()),
+            ((2, left), removed)
+        );
+    }
+}
+#[tokio::test]
+async fn leaving_during_an_unanswered_change_tries_both_keys_and_deletes_both() {
+    for reply in [Reply::Cut, Reply::DoneThenCut] {
+        for again in [false, true] {
+            let laptop = Laptop::new().await;
+            let phone = Phone::paired(&laptop);
+            let companion = phone.open(&laptop.host_id).await;
+            laptop.order(KEYS, [reply.clone()]);
+            companion.renew().await.unwrap_err();
+            if again {
+                drop(companion);
+                let mut pairing = phone.begin(&laptop.code()).await.unwrap();
+                laptop.lock().pairing = Some(PairingState::Allowed);
+                let paired = pairing.wait().await;
+                assert_eq!(paired, Ok(allowed(&laptop.host_id, false)));
+                assert_eq!(phone.keys(), (3, 1));
+                assert!(phone.has_key(&names(&phone).0));
+            } else {
+                assert_eq!(companion.forget().await, Ok(Told::Yes));
+                assert_eq!((phone.keys(), phone.records().len()), ((2, 0), 0));
+            }
+            assert!(!laptop.lock().phones.contains_key("phone-1"));
+        }
+    }
+}
+#[tokio::test]
 async fn an_old_pairing_cannot_touch_a_newer_one() {
     let laptop = Laptop::new().await;
     let phone = Phone::paired(&laptop);
@@ -2127,6 +2440,7 @@ async fn an_old_pairing_cannot_touch_a_newer_one() {
     pairing.wait().await.unwrap();
     let record = phone.records();
     assert_eq!(old.cancel(TASK).await, Err(Problem::NotPaired));
+    assert_eq!(old.renew().await, Err(Problem::NotPaired));
     let _ = old.forget().await;
     assert_eq!(phone.records(), record);
     assert!(phone.has_key(&record[0].key_name));
@@ -2363,6 +2677,46 @@ async fn a_message_starts_and_continues_a_task_through_the_real_gateway() {
     assert_eq!(phone.unanswered(), None);
     assert_eq!(laptop.host.snapshot().unwrap().tasks.len(), 2);
     laptop.access.turn_off().await.unwrap();
+}
+#[tokio::test]
+async fn a_phone_changes_its_key_and_is_removed_through_the_real_gateway() {
+    let real = Real::new().await;
+    let (phone, companion) = real.pair().await;
+    let (first, _) = names(&phone);
+    companion.renew().await.unwrap();
+    let (second, next) = names(&phone);
+    assert!(second != first && next.is_none() && !phone.has_key(&first));
+    companion.refresh().await.unwrap();
+
+    // The laptop took a key, and the phone never heard of it.
+    let old = phone.records().remove(0);
+    companion.renew().await.unwrap();
+    let new = names(&phone).0;
+    phone
+        .keys
+        .create(&key_named(&old.key_name).unwrap())
+        .unwrap();
+    let lost = Laptop_ {
+        next_key_name: Some(new.clone()),
+        ..old
+    };
+    phone.host.store.lock().unwrap().save_laptop(&lost).unwrap();
+    let companion = phone.open(&lost.id).await;
+    companion.refresh().await.unwrap();
+    assert_eq!(names(&phone), (new.clone(), None));
+    assert!(!companion.view().borrow().renewing && phone.has_key(&new));
+
+    // Its removal is signed.
+    let device = phone.records()[0].device_id.clone();
+    real.host
+        .store
+        .lock()
+        .unwrap()
+        .revoke_device(&device, now())
+        .unwrap();
+    let removed = Err(Problem::Refused(ErrorCode::Revoked));
+    assert_eq!(companion.refresh().await, removed);
+    assert!(phone.records().is_empty() && !phone.has_key(&new));
 }
 #[tokio::test]
 async fn two_phones_of_one_login_work_at_once_through_the_real_gateway() {

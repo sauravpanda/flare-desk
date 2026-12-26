@@ -136,6 +136,7 @@ If the laptop no longer knows the pairing when the phone asks for the result, it
   - The body of `POST /v1/device/keys` is `{publicKey, proof}`. The current key signs the request, and the new key signs `proof` over the host ID, the device ID and itself.
   - The answer is `{publicKey, signature}`. The laptop signs it over the host ID, the device ID, the request's nonce and the new key, and the phone keeps its old key until it has checked that. The laptop signs before it swaps, so one that can't sign changes nothing.
   - Before it asks, the phone saves the new key's name next to the old one's. After a lost reply it sends the same new key again, signed with the old key, and if that is `unauthorized`, with the new one. For as long as the new key is current, the laptop answers that repeat with a signature and changes nothing. The phone never offers another key in the meantime, so a request that arrives late can only lead to a key it has.
+  - Until that answer, the phone asks about the key again with each refresh and before each message or stop. That needs no word from the user, because the laptop answers a repeat the same way and changes nothing. Reading tries the other key after `unauthorized`, and only when neither works does the phone say that it has to pair again. Forgetting the laptop, or pairing again, tries to leave with both keys and deletes both.
   - A request counts only while the key that signed it is the phone's. Its key is compared again under the store lock with every read and change. So what the old key asked for does nothing after the swap, and streams it opened close.
 - **Laptop key.** "Reset phone access" makes a new host key under a new name, revokes every phone and turns phone access off, all in one transaction, and then deletes the old key. If that is cut short, the next start deletes the laptop's other keys, but only after it has found the recorded one. Each phone has to pair again. It can't check a `revoked` answer that the new key signed, so it deletes nothing by itself and its user removes the laptop there. The reset is also the way out when the key is missing. This is for a laptop that may have been copied, and for one whose data was restored from a backup: the restored database again lists phones that were removed since the backup. The guide for users should say so.
 - **Address.** The user can edit the address on the phone when the laptop or tailnet is renamed. The phone accepts it only if the machine there proves it holds the pinned host key, so changing the address needs no new pairing.
@@ -243,7 +244,7 @@ There is no endpoint for settings, models, files, folders to share, deletion, ex
 `src-tauri/src/remote.rs` defines separate types. A `Snapshot`, `Task` or `Settings` is never serialized to the phone, so a field added to them later can't leak by default.
 
 - **Task:** ID, conversation ID, state, sequence, error, cancellation, `needsReview`, model name, folder label, and the name of the phone that asked for it. No name means the laptop.
-- **Messages:** user and assistant text in full. A tool result has its name, whether it failed and its `sources`, but **not its content**, so files the model read stay on the laptop. An answer that read nothing carries the name of the file the user asked about (`unreadFile`), and one whose model wasn't given earlier contents says so (`withheld`). A page attachment has its title and address only. A message doesn't say yet which device it was written on, so the phone calls every user message "You", also one from another phone. Only the task has that, as `requestedBy`.
+- **Messages:** user and assistant text in full. A tool result has its name, whether it failed and its `sources`, but **not its content**, so files the model read stay on the laptop. An answer that read nothing carries the name of the file the user asked about (`unreadFile`), and one whose model wasn't given earlier contents says so (`withheld`). What the app itself did or wrote is a `host-note`, not a reply: its note to the model, "Save as note", and a file it read because the user named it, with the file's path in the folder but not its content. A page attachment has its title and address only. A message doesn't say yet which device it was written on, so the phone calls every user message "You", also one from another phone. Only the task has that, as `requestedBy`.
 - **Approval:** everything the laptop's card shows, including the full note, plus whether this phone may decide it and, if not, why.
 - **Left out:** absolute paths, grant roots, the endpoint, model paths and the system prompt.
 
@@ -297,9 +298,9 @@ A new conversation's ID is made from the operation's key. So if the user deletes
 
 The phone saves an unanswered operation before sending it. If the app dies, on reopening it asks `GET /v1/operations/{id}` and shows either the task or "Not sent. Send again?" It never resends on its own, so an old request can't start by surprise.
 
-Only the answer to that question settles a message: the task, `404` once the request can't arrive any more, or `410`, after which the phone doesn't offer to send it again. A refusal of the message itself settles it only the first time it is sent. After a lost answer, a refusal says nothing about the earlier copy, and a refused question leaves everything open.
+Only the answer to that question settles a message: the task, `404` once the request can't arrive any more, or `410`, after which the phone doesn't offer to send it again. If the user chooses not to send it, its text goes back into the message box, unless something newer is there. A refusal of the message itself settles it only the first time it is sent. After a lost answer, a refusal says nothing about the earlier copy, and a refused question leaves everything open.
 
-A cancel is kept the same way, and the phone asks for the task to learn what became of it. One request can be unanswered at a time; another waits until it is settled. Only a clear refusal, or the task's own state, settles one. If the task is too long for the phone, its entry in the list is enough. A lost or unreadable answer, a server error and `replayed` do not: the last means that a copy of the request may have been carried out. While a request that got no answer could still arrive, for 75 seconds by the laptop's clock, the phone says that it is checking. Only then does it ask once more and say "Not sent". The one exception to resending is step 4 of pairing, which the laptop answers the same way each time.
+A cancel is kept the same way, and the phone asks for the task to learn what became of it. One request can be unanswered at a time; another waits until it is settled. So while the phone checks on a message, it can't ask to stop a task. **Stop checking** ends that early, and says that the message may still arrive. Only a clear refusal, or the task's own state, settles one. If the task is too long for the phone, its entry in the list is enough. A lost or unreadable answer, a server error and `replayed` do not: the last means that a copy of the request may have been carried out. While a request that got no answer could still arrive, for 75 seconds by the laptop's clock, the phone says that it is checking. Only then does it ask once more and say "Not sent". The one exception to resending is step 4 of pairing, which the laptop answers the same way each time.
 
 Losing the connection never cancels a laptop task.
 
@@ -648,13 +649,13 @@ Each is one PR. Tasks 1 to 7 are the thin slice: pair, list tasks, watch one, ca
 
 - [ ] Checked on a real iPhone:
   - A key is made, is still there after the app was closed, and signs a request that the laptop accepts.
-  - While the phone is locked, its use is refused, not reported as missing.
+  - While the phone is locked, its use is refused, not reported as missing. `lock_test.rs`, which only debug builds for iOS have, tries that and shows the result.
   - `list` names the key, and deleting it works.
   - After a restore to another phone it is gone. What happens to it when the app is deleted is written down here.
-- [ ] A lost reply during rotation leaves the phone working. The laptop's side is done; the phone's follows in `companion.rs`.
+- [x] A lost reply during rotation leaves the phone working.
 - [x] A request checked with the old key does nothing once the key is replaced: the key that verified it is passed to `still`, which compares it under the store lock.
-- [ ] The laptop signs its `revoked` answer over the request's nonce, and the phone deletes nothing without that signature. The laptop's side is done.
-- [ ] A key left by an app that was killed in the middle of pairing is found and deleted. `delete_unused_keys` in `devices.rs` does it; the phone has to call it at start.
+- [x] The laptop signs its `revoked` answer over the request's nonce, and the phone deletes nothing without that signature.
+- [x] A key left by an app that was killed in the middle of pairing is found and deleted. `delete_unused_keys` in `devices.rs` does it when the phone's app starts, before it can pair.
 - [x] "Reset phone access" gives the laptop a new key and removes every phone, also when the old key is missing.
 - [x] Release builds for devices can't use the software key: naming it there doesn't compile.
 

@@ -25,6 +25,10 @@ mod keys;
 #[cfg(any(test, all(mobile, debug_assertions)))]
 #[cfg_attr(test, allow(dead_code))]
 mod laptop;
+// Tries a phone's key while the phone is locked. No release build has it.
+#[cfg(any(test, all(target_os = "ios", debug_assertions)))]
+#[cfg_attr(test, allow(dead_code))]
+mod lock_test;
 mod models;
 mod note_request;
 // Phone tools: the registry and executor the host will use once phone control
@@ -473,6 +477,8 @@ pub fn run() {
             if let Ok(host) = &initialized {
                 laptop::commands::start(app, host.clone());
             }
+            #[cfg(all(target_os = "ios", debug_assertions))]
+            lock_test::commands::start(app);
             app.manage(ManagedHost(initialized));
             #[cfg(target_os = "ios")]
             edge_to_edge(app);
@@ -561,11 +567,17 @@ pub fn run() {
             #[cfg(all(mobile, debug_assertions))]
             laptop::commands::companion_dismiss,
             #[cfg(all(mobile, debug_assertions))]
+            laptop::commands::companion_renew,
+            #[cfg(all(mobile, debug_assertions))]
             laptop::commands::companion_forget,
             #[cfg(all(mobile, debug_assertions))]
             laptop::commands::companion_background,
             #[cfg(all(mobile, debug_assertions))]
             laptop::commands::companion_foreground,
+            #[cfg(all(target_os = "ios", debug_assertions))]
+            lock_test::commands::lock_test_start,
+            #[cfg(all(target_os = "ios", debug_assertions))]
+            lock_test::commands::lock_test_report,
         ])
         .run(tauri::generate_context!())
         .expect("failed to run Flare Desk");

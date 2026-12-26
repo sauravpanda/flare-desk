@@ -110,7 +110,9 @@ pub enum RemoteRole {
     Assistant,
     /// A tool ran. Its result stays on the laptop.
     Tool,
-    /// A user-role message the host wrote, not the user.
+    /// Something the host wrote or did, not the user and not the model: its note
+    /// to the model, a note the user saved from an answer, or a file it opened
+    /// because the user named it.
     HostNote,
     #[serde(other)]
     Unknown,
@@ -393,6 +395,8 @@ pub fn view(
 fn message(m: &Message) -> RemoteMessage {
     let role = match m.role.as_str() {
         "user" if m.is_host_note() => RemoteRole::HostNote,
+        // "Save as note", or a file it opened: the host's doing, no reply.
+        "assistant" if m.name.as_deref() == Some(HOST_NOTE) => RemoteRole::HostNote,
         "user" => RemoteRole::User,
         "assistant" => RemoteRole::Assistant,
         "tool" => RemoteRole::Tool,

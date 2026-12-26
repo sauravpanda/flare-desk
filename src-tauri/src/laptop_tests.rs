@@ -330,3 +330,25 @@ async fn waits_for_approval(real: &Real) -> String {
         .unwrap();
     task
 }
+#[tokio::test]
+async fn keys_that_no_record_names_are_deleted_at_start() {
+    let laptop = Laptop::new().await;
+    let phone = Phone::paired(&laptop);
+    let mut record = phone.records().remove(0);
+    record.next_key_name = Some("key-2".into());
+    phone
+        .host
+        .store
+        .lock()
+        .unwrap()
+        .save_laptop(&record)
+        .unwrap();
+    // An app killed while pairing leaves a key behind.
+    for name in ["key-2", "left"] {
+        phone.keys.create(&key_named(name).unwrap()).unwrap();
+    }
+    let (laptops, _) = app(&phone);
+    let kept = ["key-1", "key-2", "left"].map(|name| phone.has_key(name));
+    assert_eq!(kept, [true, true, false]);
+    shows(&laptops, "connected", connected).await;
+}

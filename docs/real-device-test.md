@@ -175,6 +175,8 @@ Give the laptop a task that takes a while, such as "Write a long story about a l
 6. **Close the app.** Swipe it away in the app switcher and open it again. **Expect** "Connecting to studio…", then "Connected to studio", and no pairing form. This is the proof that the key was stored in the Secure Enclave.
 7. **VoiceOver, if you use it or can turn it on.** **⚠ Changes something:** turn it on, and off afterwards. Send a message, open its task and stop it, by ear alone. **Write down** anything it doesn't say.
 8. **Large text.** **⚠ Changes something:** set the iPhone's text size to the largest. **Expect** that everything can still be read and reached. Set it back.
+9. **Renew the key.** In the phone's task list, press **Renew this phone’s key**. **Expect** "This phone has a new key.", and that the list, a message and a stop still work. Close the app as in step 6 and open it again. **Expect** "Connected to studio", and no pairing form.
+10. **The key while the phone is locked.** The phone needs a passcode. In a debug build, press **Debug: test the key while locked** at the bottom of the laptop's page. Lock the phone with the side button at once, wait 30 seconds, and unlock it. **Expect** "As it should be: iOS refused the key while the phone was locked, and it works again now", with the number of tries. Some seconds after locking, iOS still allows the key; those don't count. If the phone never counted as locked, it says "Not tested" after about two minutes: wait a little longer the next time. **Write down** the whole text. "Wrong" is a bug: report it. The test uses a key of its own and sends nothing.
 
 ## E. Break the connection
 
@@ -194,6 +196,12 @@ After each of these, check on the laptop that the task went on or finished there
    - **It was sent and didn't arrive.** The same check, then "studio didn’t get your message. Send it again?", once 75 seconds have passed since sending and the phone is connected. Send it again.
 
    **Write down** which one, and count the tasks with this message on the laptop: **never two**, also after sending it again. If you only saw the first, try once or twice more. Turn airplane mode off, and check that Wi-Fi and Tailscale are on.
+
+6. **Not sending after all.** If the phone asks "Send it again?" in step 5, press **Don’t send** once. **Expect** the text back in the box it was written in. Don't press **Stop checking** in step 5: the message may still arrive after that, as the phone says.
+
+7. **Airplane mode while renewing the key.** **⚠ Changes something:** press **Renew this phone’s key** and turn on airplane mode at once, then turn it off after a few seconds.
+   **Expect** one of these: nothing was changed, and the phone can't reach the laptop; or "studio hasn’t confirmed this phone’s new key yet. …", which goes away by itself once the phone is connected in the task list; or "This phone has a new key.", if it was too fast. In each case the phone works afterwards and **never asks to pair again**.
+   **Write down** which one. Check that Wi-Fi and Tailscale are on.
 
 ## F. End a pairing
 
@@ -283,11 +291,15 @@ Copy this, fill it in, and check it for names, addresses and logins before it go
 | D6 Still paired after closing       |                                       |
 | D7 VoiceOver                        |                                       |
 | D8 Largest text                     |                                       |
+| D9 New key                          |                                       |
+| D10 Key refused while locked        |                                       |
 | E1 Locked for five minutes          |                                       |
 | E2 Wi-Fi and cellular, seconds      |                                       |
 | E3 Tailscale off and on             |                                       |
 | E4 Laptop asleep, seconds           |                                       |
 | E5 Airplane mode, never two tasks   |                                       |
+| E6 Not sent, text back              |                                       |
+| E7 New key, connection lost         |                                       |
 | E Tasks went on without the phone   |                                       |
 | F1 Forgotten while offline          |                                       |
 | F2 Removed while offline            |                                       |
@@ -300,9 +312,6 @@ Copy this, fill it in, and check it for names, addresses and logins before it go
 
 These need code that isn't finished, or a second iPhone. They stay open on the [task list](device-pairing.md#tasks).
 
-- **Renewing the key** (the phone's part of task 9), and again with the answer lost.
-- **F2 once more,** when the phone checks the laptop's signature before it deletes anything.
-- **Leftover keys** (the phone's part of task 9): whether iOS keeps the key when the app is deleted, and that the next start removes it.
-- **The key is refused while the phone is locked.** The app stops asking as soon as it leaves the screen, so nobody can see this by hand. It needs a small test in debug builds that signs shortly after locking and shows the result later.
+- **Leftover keys.** If iOS keeps the key when the app is deleted, the next start removes it. No screen shows this, so it needs a small test in debug builds that lists the keys.
 - **The key doesn't survive a restore to another phone.** This needs a second iPhone that can be erased.
 - **Setting up approving, and approving with Face ID** (the phone's part of task 10), and **folders** (task 11).

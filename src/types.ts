@@ -35,6 +35,8 @@ export type Message = {
   withheld?: boolean;
   /** User only: the ID of the paired phone that wrote this; empty after an import. */
   phone?: string;
+  /** Assistant only: a file the app opened for this answer but read only the first part of. */
+  partlyRead?: string;
 };
 export type Conversation = {
   id: string;

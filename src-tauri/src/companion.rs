@@ -12,12 +12,12 @@ use crate::{
     contract::{id, now},
     devices::{valid_key, valid_name, Laptop, Operation},
     host::Host,
-    keys::{Consent, KeyError, KeyId, KeyRole, KeyStore},
+    keys::{Consent, KeyError, KeyId, KeyRole, KeyStore, PublicKey},
     remote::{
-        hex, is_id, unhex, Actions, Authorization, ErrorCode, Hello, HelloRequest, PairingAnswer,
-        PairingCode, PairingRequest, PairingState, PairingStatus, RemoteChanged, RemoteError,
-        RemoteState, RemoteSubmit, RemoteSummary, RemoteTask, RemoteTasks, RemoteUpdate, Request,
-        UpdateNeeded, PROTOCOL,
+        hex, is_id, unhex, Actions, Authorization, ErrorCode, Hello, HelloRequest, KeyChange,
+        KeyChanged, PairingAnswer, PairingCode, PairingRequest, PairingState, PairingStatus,
+        RemoteChanged, RemoteError, RemoteRevoked, RemoteState, RemoteSubmit, RemoteSummary,
+        RemoteTask, RemoteTasks, RemoteUpdate, Request, UpdateNeeded, PROTOCOL,
     },
     store::Store,
 };
@@ -167,10 +167,23 @@ struct Client {
     host_id: String,
     host_key: Vec<u8>,
     device: String,
-    key: KeyId,
+    key: Mutex<DeviceKeys>,
     /// One greeting at a time: all the phones of one Tailscale login share the
     /// laptop's six places for greetings.
     greeting: tokio::sync::Mutex<()>,
+}
+/// This phone's keys for a laptop.
+struct DeviceKeys {
+    /// Signs requests.
+    used: KeyId,
+    /// The other one, while a change of the key is unanswered. The laptop takes
+    /// one of the two, and only its signed answer says which.
+    other: Option<KeyId>,
+}
+/// An answer, and the nonce of the request it is for.
+struct Answered {
+    response: Response,
+    nonce: Option<[u8; 16]>,
 }
 /// Proof that the pinned laptop was there a moment ago. Good for one request.
 struct Greeting {
@@ -313,19 +326,53 @@ impl Client {
         call: Call<'_>,
         signed: bool,
     ) -> Result<Response, Problem> {
-        let response = self.exchange(greeting, call, signed).await?;
-        if response.status() == StatusCode::OK {
-            return Ok(response);
+        let key = signed.then(|| self.key());
+        self.send_with(greeting, call, key.as_ref()).await
+    }
+    async fn send_with(
+        &self,
+        greeting: Greeting,
+        call: Call<'_>,
+        key: Option<&KeyId>,
+    ) -> Result<Response, Problem> {
+        let answered = self.exchange(greeting, call, key).await?;
+        if answered.response.status() == StatusCode::OK {
+            return Ok(answered.response);
         }
-        let (code, _) = self.refusal(response, MAX_SMALL).await?;
+        let (code, _) = self.refusal(answered, MAX_SMALL).await?;
         Err(Problem::Refused(code))
+    }
+    /// The key that signs requests now.
+    fn key(&self) -> KeyId {
+        self.key.lock().unwrap().used.clone()
+    }
+    /// Another key to try after the laptop refused this one: the one in use, if
+    /// that changed meanwhile, or the other one of an unanswered change.
+    fn key_besides(&self, tried: &KeyId) -> Option<KeyId> {
+        let keys = self.key.lock().unwrap();
+        if keys.used != *tried {
+            return Some(keys.used.clone());
+        }
+        keys.other.clone()
+    }
+    fn all_keys(&self) -> Vec<KeyId> {
+        self.key.lock().unwrap().all()
+    }
+    /// The laptop took this key.
+    fn prefer(&self, key: &KeyId) {
+        let mut keys = self.key.lock().unwrap();
+        if keys.other.as_ref() == Some(key) {
+            let used = std::mem::replace(&mut keys.used, key.clone());
+            keys.other = Some(used);
+        }
     }
     /// The laptop's reason for not doing something, and all that it said.
     async fn refusal(
         &self,
-        response: Response,
+        answered: Answered,
         limit: usize,
     ) -> Result<(ErrorCode, Vec<u8>), Problem> {
+        let Answered { response, nonce } = answered;
         // A redirect ends here as well: it isn't an answer.
         if !response.status().is_client_error() && !response.status().is_server_error() {
             return Err(Problem::Unanswered);
@@ -335,6 +382,15 @@ impl Client {
             .map_err(|_| Problem::Unanswered)?
             .map_err(|_| Problem::Unanswered)?;
         let error: RemoteError = serde_json::from_slice(&body).map_err(|_| Problem::Unanswered)?;
+        // This one ends the pairing, so it needs the laptop's signature.
+        // Without it, it is nobody's answer.
+        if error.code == ErrorCode::Revoked {
+            let revoked: RemoteRevoked = json(body.clone())?;
+            let nonce = nonce.ok_or(Problem::Unanswered)?;
+            revoked
+                .verify(&self.host_id, &self.device, &nonce, &self.host_key)
+                .map_err(|_| Problem::Unanswered)?;
+        }
         Ok((error.code, body))
     }
     /// Sends a message, once. Only a changed conversation comes with an error
@@ -345,12 +401,12 @@ impl Client {
             target: SUBMIT,
             body: body.as_bytes().to_vec(),
         };
-        let response = self.exchange(greeting, call, true).await?;
-        if response.status() == StatusCode::OK {
-            let body = timeout(self.limits.answer, read(response, MAX_TASK)).await;
+        let answered = self.exchange(greeting, call, Some(&self.key())).await?;
+        if answered.response.status() == StatusCode::OK {
+            let body = timeout(self.limits.answer, read(answered.response, MAX_TASK)).await;
             return json(body.map_err(|_| Problem::Unanswered)??).map(Submitted::Started);
         }
-        let (code, body) = self.refusal(response, MAX_TASK).await?;
+        let (code, body) = self.refusal(answered, MAX_TASK).await?;
         if code == ErrorCode::ConversationChanged {
             if let Ok(changed) = json::<RemoteChanged>(body) {
                 return Ok(Submitted::Changed(changed.task));
@@ -362,13 +418,15 @@ impl Client {
         &self,
         greeting: Greeting,
         call: Call<'_>,
-        signed: bool,
-    ) -> Result<Response, Problem> {
+        key: Option<&KeyId>,
+    ) -> Result<Answered, Problem> {
         let url = format!("{}{}", self.base, call.target);
         let mut request = self.http.request(call.method.clone(), url);
-        if signed {
-            let header = self.sign(greeting, &call).await?;
-            request = request.header(header::AUTHORIZATION, header);
+        let mut nonce = None;
+        if let Some(key) = key {
+            let authorization = self.sign(greeting, &call, key).await?;
+            request = request.header(header::AUTHORIZATION, authorization.header());
+            nonce = Some(authorization.nonce);
         }
         if !call.body.is_empty() {
             request = request
@@ -377,8 +435,10 @@ impl Client {
         }
         // The time to read a body is limited where it is read.
         let sent = timeout(self.limits.answer, request.send()).await;
-        sent.map_err(|_| Problem::Unanswered)?
-            .map_err(|_| Problem::Unanswered)
+        let response = sent
+            .map_err(|_| Problem::Unanswered)?
+            .map_err(|_| Problem::Unanswered)?;
+        Ok(Answered { response, nonce })
     }
     /// A short wait of random length, so that two phones don't keep meeting.
     async fn pause(&self) -> Result<(), Problem> {
@@ -386,8 +446,13 @@ impl Client {
         tokio::time::sleep(self.limits.first_pause.mul_f64(0.25 + part / 2.0)).await;
         Ok(())
     }
-    async fn sign(&self, greeting: Greeting, call: &Call<'_>) -> Result<String, Problem> {
-        let (keys, key) = (self.keys.clone(), self.key.clone());
+    async fn sign(
+        &self,
+        greeting: Greeting,
+        call: &Call<'_>,
+        key: &KeyId,
+    ) -> Result<Authorization, Problem> {
+        let (keys, key) = (self.keys.clone(), key.clone());
         let (host, device) = (self.host_id.clone(), self.device.clone());
         let (method, target) = (call.method.to_string(), call.target.to_string());
         let (body, nonce) = (call.body.clone(), random()?);
@@ -406,7 +471,6 @@ impl Client {
             Authorization::sign(&request, &device, ts, nonce, sign).map_err(Problem::Key)
         })
         .await?
-        .map(|authorization| authorization.header())
     }
     async fn answer<T: DeserializeOwned>(
         &self,
@@ -426,18 +490,81 @@ impl Client {
     }
     /// Sends a request that only reads. So, unlike any other, it is sent again
     /// if the laptop refused it for its time, which happens when the phone
-    /// slept between the greeting and the request, or was too busy.
+    /// slept between the greeting and the request, or was too busy. After an
+    /// unanswered change of the key, the other key is tried as well.
     async fn open(&self, target: &str) -> Result<Response, Problem> {
+        let mut key = self.key();
+        let mut changed = false;
         let mut tries = 0;
         loop {
             tries += 1;
             let greeting = self.greet().await?;
-            match self.send(greeting, Call::get(target), true).await {
+            let sent = self.send_with(greeting, Call::get(target), Some(&key));
+            match sent.await {
+                Err(Problem::Refused(ErrorCode::Unauthorized)) if !changed => {
+                    let other = self.key_besides(&key);
+                    key = other.ok_or(Problem::Refused(ErrorCode::Unauthorized))?;
+                    (changed, tries) = (true, 0);
+                }
                 Err(Problem::Refused(ErrorCode::ClockSkew)) if tries == 1 => {}
                 Err(Problem::Refused(ErrorCode::TooManyRequests)) if tries < BUSY_TRIES => {
                     self.pause().await?;
                 }
-                other => return other,
+                Err(Problem::Refused(ErrorCode::Unauthorized)) => {
+                    return Err(Problem::Refused(ErrorCode::Unauthorized));
+                }
+                other => {
+                    // Only an answer shows that the laptop took the key.
+                    if matches!(other, Ok(_) | Err(Problem::Refused(_))) {
+                        self.prefer(&key);
+                    }
+                    return other;
+                }
+            }
+        }
+    }
+    /// Asks the laptop to take `new` in place of the phone's key, once. Asking
+    /// again is safe for as long as it is the same key.
+    async fn change_key(&self, new: &KeyId) -> Result<(), Problem> {
+        let (keys, id) = (self.keys.clone(), new.clone());
+        let (host, device) = (self.host_id.clone(), self.device.clone());
+        let change = blocking(move || {
+            let public = keys.public_key(&id).map_err(Problem::Key)?;
+            let sign = |text: &[u8]| keys.sign(&id, text, Consent::NotNeeded);
+            KeyChange::new(&host, &device, &public, sign).map_err(Problem::Key)
+        })
+        .await??;
+        let body = serde_json::to_vec(&change).map_err(|_| Problem::Storage)?;
+        let mut key = self.key();
+        let mut tried = false;
+        loop {
+            let greeting = self.greet().await?;
+            let call = Call {
+                method: Method::POST,
+                target: "/v1/device/keys",
+                body: body.clone(),
+            };
+            let answered = self.exchange(greeting, call, Some(&key)).await?;
+            if answered.response.status() == StatusCode::OK {
+                let read = timeout(self.limits.answer, read(answered.response, MAX_SMALL)).await;
+                let read = read.map_err(|_| Problem::Unanswered)?;
+                let changed: KeyChanged = json(read.map_err(|_| Problem::Unanswered)?)?;
+                let nonce = answered.nonce.ok_or(Problem::Unanswered)?;
+                let signed = changed.verify(&self.host_id, &self.device, &nonce, &self.host_key);
+                let same = changed.public_key == change.public_key;
+                return (signed.is_ok() && same)
+                    .then_some(())
+                    .ok_or(Problem::Unanswered);
+            }
+            let (code, _) = self.refusal(answered, MAX_SMALL).await?;
+            if code != ErrorCode::Unauthorized {
+                self.prefer(&key);
+                return Err(Problem::Refused(code));
+            }
+            // An earlier copy may have arrived. Then the new key is the phone's.
+            match self.key_besides(&key) {
+                Some(other) if !tried => (key, tried) = (other, true),
+                _ => return Err(Problem::Refused(code)),
             }
         }
     }
@@ -508,24 +635,39 @@ impl Client {
         }
         Err(Problem::TooLarge)
     }
-    /// Asks the laptop to remove this phone. Tried once, and not for long.
+    /// Asks the laptop to remove this phone. Tried once with each key it may
+    /// know, and not for long.
     async fn leave(&self) -> Told {
+        let key = self.key();
+        match self.leave_with(&key).await {
+            Err(()) => {}
+            Ok(told) => return told,
+        }
+        // `unauthorized` isn't signed, and it is no proof that the phone is off
+        // the list.
+        let Some(other) = self.key_besides(&key) else {
+            return Told::Unknown;
+        };
+        self.leave_with(&other).await.unwrap_or(Told::Unknown)
+    }
+    /// An error means that the laptop doesn't know this key.
+    async fn leave_with(&self, key: &KeyId) -> Result<Told, ()> {
         let Ok(Ok(greeting)) = timeout(self.limits.goodbye, self.greet()).await else {
-            return Told::No;
+            return Ok(Told::No);
         };
         let call = Call {
             method: Method::DELETE,
             target: "/v1/device",
             body: Vec::new(),
         };
-        match timeout(self.limits.goodbye, self.send(greeting, call, true)).await {
-            // It knows no such phone, or no longer.
-            Ok(Ok(_) | Err(Problem::Refused(ErrorCode::Revoked | ErrorCode::Unauthorized))) => {
-                Told::Yes
-            }
+        let sent = self.send_with(greeting, call, Some(key));
+        Ok(match timeout(self.limits.goodbye, sent).await {
+            // It was removed before.
+            Ok(Ok(_) | Err(Problem::Refused(ErrorCode::Revoked))) => Told::Yes,
+            Ok(Err(Problem::Refused(ErrorCode::Unauthorized))) => return Err(()),
             Ok(Err(problem)) if problem.says_not_done() => Told::No,
             _ => Told::Unknown,
-        }
+        })
     }
 }
 fn same_task(task: RemoteTask, id: &str) -> Result<RemoteTask, Problem> {
@@ -636,11 +778,18 @@ fn address(address: &str) -> Result<(), Problem> {
         _ => Err(Problem::BadCode),
     }
 }
-/// A key nobody uses yet. It is deleted unless the pairing succeeds.
+/// A key nobody uses yet. It is deleted unless its name is saved.
 struct NewKey {
     keys: Arc<dyn KeyStore>,
     id: KeyId,
     keep: AtomicBool,
+}
+impl NewKey {
+    fn create(keys: Arc<dyn KeyStore>, id: KeyId) -> Result<(Arc<Self>, PublicKey), Problem> {
+        let public = keys.create(&id).map_err(Problem::Key)?;
+        let keep = AtomicBool::new(false);
+        Ok((Arc::new(Self { keys, id, keep }), public))
+    }
 }
 impl Drop for NewKey {
     fn drop(&mut self) {
@@ -701,13 +850,8 @@ impl Pairing {
         // No key is made for a machine that can't prove who it is.
         client.greet().await?;
         let (key, public) = {
-            let id = client.key.clone();
-            blocking(move || {
-                let public = keys.create(&id).map_err(Problem::Key)?;
-                let keep = AtomicBool::new(false);
-                Ok::<_, Problem>((Arc::new(NewKey { keys, id, keep }), public))
-            })
-            .await??
+            let id = client.key();
+            blocking(move || NewKey::create(keys, id)).await??
         };
         let request = PairingRequest::new(&code, &laptop.device_id, &public, name, random()?)
             .map_err(|_| Problem::BadCode)?;
@@ -799,7 +943,12 @@ impl Pairing {
                 // This goes on if nobody waits for it any more.
                 let left = tokio::spawn(async move {
                     let told = old.leave().await;
-                    let _ = blocking(move || old.keys.delete(&old.key)).await;
+                    let _ = blocking(move || {
+                        for key in old.all_keys() {
+                            let _ = old.keys.delete(&key);
+                        }
+                    })
+                    .await;
                     told
                 });
                 listed_twice = !matches!(left.await, Ok(Told::Yes));
@@ -846,8 +995,21 @@ fn label(address: &str) -> String {
     let name = name_in(address).split('.').next().unwrap_or_default();
     name.to_string()
 }
-fn device_key(laptop: &Laptop) -> Result<KeyId, Problem> {
-    KeyId::new(KeyRole::Device, &laptop.key_name).map_err(Problem::Key)
+fn key_named(name: &str) -> Result<KeyId, Problem> {
+    KeyId::new(KeyRole::Device, name).map_err(Problem::Key)
+}
+impl DeviceKeys {
+    fn of(laptop: &Laptop) -> Result<Self, Problem> {
+        let other = laptop.next_key_name.as_deref().map(key_named);
+        Ok(Self {
+            used: key_named(&laptop.key_name)?,
+            other: other.transpose()?,
+        })
+    }
+    fn all(&self) -> Vec<KeyId> {
+        let other = self.other.iter();
+        std::iter::once(&self.used).chain(other).cloned().collect()
+    }
 }
 fn client(laptop: &Laptop, keys: Arc<dyn KeyStore>, options: &Options) -> Result<Client, Problem> {
     address(&laptop.address)?;
@@ -860,7 +1022,7 @@ fn client(laptop: &Laptop, keys: Arc<dyn KeyStore>, options: &Options) -> Result
         host_id: laptop.id.clone(),
         host_key: unhex(&laptop.public_key).ok_or(Problem::BadCode)?,
         device: laptop.device_id.clone(),
-        key: device_key(laptop)?,
+        key: Mutex::new(DeviceKeys::of(laptop)?),
         greeting: tokio::sync::Mutex::default(),
     })
 }
@@ -963,6 +1125,9 @@ pub struct View {
     /// When the laptop last answered, by this phone's clock.
     pub updated_at: Option<u64>,
     pub unanswered: Option<Unanswered>,
+    /// The laptop hasn't confirmed this phone's new key yet. Both work until it
+    /// has, and it is asked again with every refresh.
+    pub renewing: bool,
 }
 fn shared<S: serde::Serializer>(task: &Option<Arc<RemoteTask>>, to: S) -> Result<S::Ok, S::Error> {
     task.as_deref().serialize(to)
@@ -1046,6 +1211,7 @@ impl Companion {
                 .unanswered
                 .as_ref()
                 .map(|operation| shown(operation, Delivery::Checking)),
+            renewing: laptop.next_key_name.is_some(),
         };
         let link = Link {
             host,
@@ -1053,6 +1219,7 @@ impl Companion {
             view: watch::Sender::new(view),
             listing: tokio::sync::Mutex::default(),
             operating: tokio::sync::Mutex::default(),
+            renewing: tokio::sync::Mutex::default(),
             stream: AtomicU64::new(0),
             asking: Mutex::default(),
         };
@@ -1207,6 +1374,22 @@ impl Companion {
         }
         Ok(())
     }
+    /// Gives this phone a new key. When no answer came, both keys are kept, and
+    /// the laptop is asked about the same new one again with every refresh.
+    pub async fn renew(&self) -> Result<(), Problem> {
+        // A message on its way was signed with the old key.
+        let _operating = self.link.operating.lock().await;
+        self.link.live()?;
+        // No key is made for a laptop that isn't there.
+        self.link.learn(self.link.client.greet().await).await?;
+        self.link.offer_key().await?;
+        match self.link.settle_key().await {
+            Err(problem @ Problem::Refused(ErrorCode::Unauthorized)) => {
+                Err(self.link.why_not(problem).await)
+            }
+            other => other,
+        }
+    }
     /// Removes the laptop from this phone, and asks it to do the same. What was
     /// shown goes at once. The rest is finished even if nobody waits for it.
     pub async fn forget(&self) -> Result<Told, Problem> {
@@ -1252,6 +1435,8 @@ struct Link {
     listing: tokio::sync::Mutex<()>,
     /// One request that changes something at a time.
     operating: tokio::sync::Mutex<()>,
+    /// One change of the key at a time. Nothing else is locked after this.
+    renewing: tokio::sync::Mutex<()>,
     /// The number of the stream that may change what is shown.
     stream: AtomicU64,
     /// Waits to ask about an unanswered request again.
@@ -1361,31 +1546,147 @@ impl Link {
             view.not_shown = None;
             view.updated_at = None;
             view.unanswered = None;
+            view.renewing = false;
         });
     }
     /// Once started, this is finished even if nobody waits for it.
     async fn delete(&self) -> Result<(), Problem> {
         let (host, keys) = (self.host.clone(), self.client.keys.clone());
         let (id, device) = (self.client.host_id.clone(), self.client.device.clone());
-        let key = self.client.key.clone();
+        let mut left = self.client.all_keys();
         blocking(move || {
-            // The key first. If that fails, the record stays and says which
-            // key is left, and the next try starts from there.
-            keys.delete(&key).map_err(Problem::Key)?;
-            let mut store = host.store.lock().unwrap();
-            match pairing(&store, &id, &device) {
-                Ok(_) => store.forget_laptop(&id).map_err(|_| Problem::Storage),
-                Err(Problem::NotPaired) => Ok(()),
-                Err(problem) => Err(problem),
+            let mut gone = Vec::new();
+            loop {
+                // The keys first. If that fails, the record stays and says
+                // which are left, and the next try starts from there.
+                for key in left {
+                    keys.delete(&key).map_err(Problem::Key)?;
+                    gone.push(key);
+                }
+                let mut store = host.store.lock().unwrap();
+                let laptop = match pairing(&store, &id, &device) {
+                    Ok(laptop) => laptop,
+                    Err(Problem::NotPaired) => return Ok(()),
+                    Err(problem) => return Err(problem),
+                };
+                // A new one may have been saved meanwhile.
+                left = DeviceKeys::of(&laptop)?.all();
+                left.retain(|key| !gone.contains(key));
+                if left.is_empty() {
+                    return store.forget_laptop(&id).map_err(|_| Problem::Storage);
+                }
             }
         })
         .await?
+    }
+
+    // --------------------------------------------------------- A new key
+
+    /// Makes the next key and saves its name, unless there is one already. The
+    /// laptop may know that one, so no other is offered until it has answered.
+    async fn offer_key(&self) -> Result<(), Problem> {
+        let _renewing = self.renewing.lock().await;
+        if self.client.key.lock().unwrap().other.is_some() {
+            return Ok(());
+        }
+        let (host, keys) = (self.host.clone(), self.client.keys.clone());
+        let (id, device) = (self.client.host_id.clone(), self.client.device.clone());
+        let new = blocking(move || {
+            let name = crate::contract::id();
+            let (key, _) = NewKey::create(keys, key_named(&name)?)?;
+            let mut store = host.store.lock().unwrap();
+            let mut laptop = pairing(&store, &id, &device)?;
+            laptop.next_key_name = Some(name);
+            store.save_laptop(&laptop).map_err(|_| Problem::Storage)?;
+            key.keep.store(true, Ordering::SeqCst);
+            Ok::<_, Problem>(key.id.clone())
+        });
+        let new = new.await??;
+        self.client.key.lock().unwrap().other = Some(new);
+        self.update(|view| view.renewing = true);
+        Ok(())
+    }
+    /// Finishes a change of the key, if there is one. Only the laptop's signed
+    /// answer does, and the old key is deleted after that.
+    async fn settle_key(&self) -> Result<(), Problem> {
+        let _renewing = self.renewing.lock().await;
+        if self.client.key.lock().unwrap().other.is_none() {
+            return Ok(());
+        }
+        self.live()?;
+        let (id, device) = (self.client.host_id.clone(), self.client.device.clone());
+        let host = self.host.clone();
+        let laptop = blocking(move || pairing(&host.store.lock().unwrap(), &id, &device)).await??;
+        let Some(name) = laptop.next_key_name else {
+            return Ok(());
+        };
+        let new = key_named(&name)?;
+        match self.client.change_key(&new).await {
+            Ok(()) => {}
+            // What that means is for the caller to find out, since a request
+            // without a body gets a better answer.
+            Err(problem @ Problem::Refused(ErrorCode::Unauthorized)) => return Err(problem),
+            // This says something about a key, but nothing about the laptop.
+            Err(problem @ Problem::Key(_)) => return Err(problem),
+            Err(problem) => return self.learn(Err(problem)).await,
+        }
+        let (id, device) = (self.client.host_id.clone(), self.client.device.clone());
+        let (host, saved) = (self.host.clone(), name.clone());
+        blocking(move || {
+            let mut store = host.store.lock().unwrap();
+            let mut laptop = pairing(&store, &id, &device)?;
+            laptop.key_name = saved;
+            laptop.next_key_name = None;
+            store.save_laptop(&laptop).map_err(|_| Problem::Storage)
+        })
+        .await??;
+        let old: Vec<_> = {
+            let mut used = self.client.key.lock().unwrap();
+            let now = DeviceKeys {
+                used: new.clone(),
+                other: None,
+            };
+            let before = std::mem::replace(&mut *used, now).all();
+            before.into_iter().filter(|key| *key != new).collect()
+        };
+        self.heard(|view| view.renewing = false);
+        let keys = self.client.keys.clone();
+        // One that is left is found at the next start.
+        blocking(move || {
+            for key in old {
+                let _ = keys.delete(&key);
+            }
+        })
+        .await
+    }
+    /// Before anything else is sent: the laptop may have the new key by now.
+    /// Its refusal to change the key keeps nothing else from working.
+    async fn key_first(&self) -> Result<(), Problem> {
+        match self.settle_key().await {
+            Err(problem @ Problem::Refused(ErrorCode::Revoked)) => Err(problem),
+            Err(Problem::Refused(_) | Problem::Key(_)) => Ok(()),
+            other => other,
+        }
+    }
+    /// The same before a request that changes something. It hasn't been sent
+    /// yet, so an unanswered change of the key must not look like an answer it
+    /// is waiting for.
+    async fn key_before_sending(&self) -> Result<(), Problem> {
+        match self.key_first().await {
+            Err(Problem::Unanswered) => Err(Problem::Unreachable),
+            other => other,
+        }
     }
 
     async fn refresh(self: &Arc<Self>) -> Result<(), Problem> {
         {
             let _listing = self.listing.lock().await;
             self.live()?;
+            match self.key_first().await {
+                // The laptop is there, and reading works with either key.
+                Ok(()) | Err(Problem::Unanswered) => {}
+                Err(problem) => return Err(problem),
+            }
             let page = self.client.get::<RemoteTasks>("/v1/tasks", MAX_LIST).await;
             let page = self.learn(page).await?;
             self.heard(|view| {
@@ -1457,6 +1758,7 @@ impl Link {
     async fn deliver(self: &Arc<Self>, mut operation: Operation) -> Result<RemoteSummary, Problem> {
         let target = operation.target.clone();
         let task = cancelled(&target).ok_or(Problem::Unsettled)?;
+        self.key_before_sending().await?;
         let greeting = self.learn(self.client.greet().await).await?;
         // By the gateway's clock, which decides how long the request is valid.
         operation.created_at = greeting.time;
@@ -1500,6 +1802,7 @@ impl Link {
         message: RemoteSubmit,
         first: bool,
     ) -> Result<Sent, Problem> {
+        self.key_before_sending().await?;
         let greeting = self.learn(self.client.greet().await).await?;
         let before = std::mem::replace(&mut operation.created_at, greeting.time);
         self.record(Some(operation.clone())).await?;
