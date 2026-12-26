@@ -82,11 +82,7 @@ pub async fn phones_dismiss_request(app: AppHandle, id: String) -> Result<(), St
 /// Asks the user whether this phone may ask about this folder. As with approving,
 /// the answer comes from the system dialog.
 #[tauri::command]
-pub async fn phones_ask_folder(
-    app: AppHandle,
-    id: String,
-    grant_id: String,
-) -> Result<(), String> {
+pub async fn phones_ask_folder(app: AppHandle, id: String, grant_id: String) -> Result<(), String> {
     let access = access(&app)?;
     let asked = access.folder_question(&id, &grant_id).await?;
     let question = move || ask_folder(&app, &access, &asked);

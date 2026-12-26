@@ -14,6 +14,7 @@ const phone = (id: string, name: string, more = {}) => ({
   login: "alex@example.com",
   mayApprove: false,
   requestEnded: false,
+  folders: [] as { id: string; label: string; path: string }[],
   pairedAt: 1,
   lastSeen: null,
   revokedAt: null,
@@ -39,6 +40,7 @@ class Laptop {
     address: null,
     offCommand,
     phones: [] as Phones,
+    folders: [] as { id: string; label: string; path: string }[],
     pairing: null,
   };
   private codes = 0;
@@ -117,6 +119,17 @@ class Laptop {
         return;
       case "phones_dismiss_request":
         find(args.id).requestEnded = false;
+        return;
+      case "phones_ask_folder":
+        if (this.allows)
+          find(args.id).folders.push(
+            this.status.folders.find((f: any) => f.id === args.grantId),
+          );
+        return;
+      case "phones_stop_folder":
+        find(args.id).folders = find(args.id).folders.filter(
+          (f: any) => f.id !== args.grantId,
+        );
         return;
       case "phones_reset":
         for (const p of this.status.phones) p.revokedAt ??= 5;
@@ -297,6 +310,45 @@ test("a request that has ended can only be dismissed", async ({ page }) => {
   await expect(row).not.toContainText("has ended");
   expect(laptop.count("phones_dismiss_request")).toBe(1);
   expect(laptop.count("phones_ask_approving")).toBe(0);
+});
+
+test("one folder is allowed for one phone, in the laptop's own dialog", async ({
+  page,
+}) => {
+  const laptop = new Laptop(page).on(
+    phone("a", "Alex's iPhone"),
+    phone("b", "Sam's iPhone"),
+  );
+  await laptop.open();
+  const [row, other] = [0, 1].map((n) =>
+    section(page)
+      .getByRole("list", { name: "Paired phones" })
+      .locator("> li")
+      .nth(n),
+  );
+  await button(page, "Folders for Alex's iPhone").click();
+  await expect(row).toContainText("Share a folder in a conversation first");
+  laptop.status.folders = [
+    { id: "g1", label: "Garden", path: "/Users/alex/Garden" },
+    { id: "g2", label: "Kitchen", path: "/Users/alex/Kitchen" },
+  ];
+  // The user says no, then yes.
+  const allow = button(page, "Allow Garden for Alex's iPhone");
+  await allow.click();
+  await expect(row).not.toContainText("May ask about");
+  laptop.allows = true;
+  await allow.click();
+  await expect(row).toContainText("May ask about: Garden");
+  await expect(other).not.toContainText("May ask about");
+  const asked = laptop.calls.filter((c) => c.command === "phones_ask_folder");
+  expect(asked.map((c) => c.args)).toEqual(
+    Array(2).fill({ id: "a", grantId: "g1" }),
+  );
+  await expect(button(page, "Allow Kitchen for Alex's iPhone")).toBeVisible();
+  await button(page, "Stop Alex's iPhone from asking about Garden").click();
+  await expect(row).not.toContainText("May ask about");
+  await row.getByRole("button", { name: "Done" }).click();
+  await expect(button(page, "Rename Alex's iPhone")).toBeVisible();
 });
 
 test("an expired code can be replaced, and closing Settings ends a pairing", async ({

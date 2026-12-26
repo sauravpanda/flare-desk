@@ -612,7 +612,7 @@ fn the_records_have_no_place_for_a_secret() {
     };
     assert_eq!(
         fields(serde_json::to_value(device(1)).unwrap()),
-        "approvalKey capabilities id lastSeen login name pairedAt publicKey revokedAt"
+        "approvalKey capabilities folders id lastSeen login name pairedAt publicKey revokedAt"
     );
     assert_eq!(
         fields(serde_json::to_value(laptop()).unwrap()),

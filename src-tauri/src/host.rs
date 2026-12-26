@@ -87,6 +87,11 @@ enum Flow {
     Done,
 }
 const TOOLS_DISABLED: &str = "Unknown or unauthorized tool rejected; tools are disabled for this task. Share a folder to enable them.";
+/// Takes the place of an answer, so it stays in the conversation.
+const FOLDER_TAKEN: &str =
+    "This answer was stopped, because the phone that asked may not use the folder any more.";
+/// Told to the model.
+const READ_ONLY: &str = "Notes can't be proposed for this message. Answer in plain text instead.";
 const STILL_WRITING: &str = "Flare Desk is still trying to write a note. Try again in a moment. If this doesn't change, quit and reopen Flare Desk.";
 const OVER_BUDGET: &str = "Task exceeds the supported input or step budget.";
 const NEEDS_REVIEW: &str =
@@ -149,7 +154,7 @@ impl Host {
     }
     /// Starts the task a paired phone asked for, or returns the one it already
     /// started with this operation. The phone brings one message; the history
-    /// and the settings are this device's own, and no folder is reached.
+    /// and the settings are this device's own. A folder has to be allowed for it.
     /// `allowed` is asked under the locks that the task is stored under.
     #[cfg_attr(any(mobile, not(debug_assertions)), allow(dead_code))] // For the gateway.
     pub fn submit_remote(
@@ -160,10 +165,6 @@ impl Host {
     ) -> Result<Task, ErrorCode> {
         let unavailable = |_: String| ErrorCode::Unavailable;
         request.validate()?;
-        // Folders come with their own task. Until then none is reachable.
-        if request.folder_id.is_some() {
-            return Err(ErrorCode::Forbidden);
-        }
         let mut cancel = self.cancel.lock().unwrap();
         let mut store = self.store.lock().unwrap();
         allowed(&store)?;
@@ -182,6 +183,17 @@ impl Host {
             } else {
                 Err(ErrorCode::OperationMismatch)
             };
+        }
+        if let Some(folder) = &request.folder_id {
+            // One answer for every folder it may not use, so that it doesn't
+            // learn which ones exist.
+            let device = store.device_record(device).map_err(unavailable)?;
+            let folders = device.map(|device| store.folders_of(&device)).transpose();
+            let mut folders = folders.map_err(unavailable)?.unwrap_or_default();
+            folders.retain(|grant| grant.id == *folder && Folder::open(grant).is_ok());
+            if folders.is_empty() {
+                return Err(ErrorCode::Forbidden);
+            }
         }
         let id = match &request.conversation_id {
             Some(id) => id.clone(),
@@ -223,9 +235,13 @@ impl Host {
             conversation,
             settings: snapshot.settings.clone(),
             retry_of: None,
-            grant_id: None,
+            grant_id: request.folder_id.clone(),
         };
-        let (budget, origin) = (Budget::default(), Some(origin));
+        let budget = match input.grant_id {
+            Some(_) => Budget::with_tools(),
+            None => Budget::default(),
+        };
+        let origin = Some(origin);
         self.start(&mut cancel, &mut store, &snapshot, input, budget, origin)
             .map_err(|Refusal(code, _)| code)
     }
@@ -254,7 +270,9 @@ impl Host {
         let limited = remote.is_some()
             || asked.is_some_and(|m| m.phone.is_some())
             || retried.is_some_and(|t| t.limited);
-        if limited {
+        // `submit_remote` has asked whether the phone may use its folder. A retry
+        // on this device gets none.
+        if limited && remote.is_none() {
             input.grant_id = None;
             budget = Budget::default();
         }
@@ -296,10 +314,10 @@ impl Host {
             Folder::open(&grant)?;
             let capabilities = self.runtime.capabilities_for(&input.settings);
             if !capabilities.tools {
-                return Err(capabilities
+                let note = capabilities
                     .tools_note
-                    .unwrap_or_else(|| "The selected runtime does not support tools.".into())
-                    .into());
+                    .unwrap_or_else(|| "The selected runtime does not support tools.".into());
+                return Err(Refusal(ErrorCode::FoldersUnavailable, note));
             }
         }
         if snapshot
@@ -977,6 +995,12 @@ impl Host {
             task.cancellation = "requested".into();
             return Ok(());
         }
+        // So does a folder that was taken away from the phone. Nothing that the
+        // model says after that is stored.
+        if task.state != Status::Cancelling && store.has_lost_folder(task)? {
+            task.state = Status::Cancelling;
+            return Ok(());
+        }
         if let Some(state) = state {
             transition(task, state)?;
         }
@@ -1030,9 +1054,15 @@ impl Host {
         let reason = self.interrupt_reason.lock().unwrap().take();
         let interrupted = reason.is_some();
         task.error = reason;
+        let lost = self.store.lock().unwrap().has_lost_folder(task)?;
         if let Some(last) = c.messages.last_mut() {
             if last.role == "assistant" {
                 last.interrupted = true;
+                if lost {
+                    // What it said so far must not reach a phone any more.
+                    last.content = FOLDER_TAKEN.into();
+                    last.tool_calls = None;
+                }
             }
         }
         self.persist(
@@ -1156,13 +1186,17 @@ impl Host {
     /// A document that isn't there is said to be missing, in the host's own
     /// words, and the task goes on as usual. So does every other task.
     async fn open_named_file(&self, task: &mut Task, c: &mut Conversation) -> Result<(), String> {
-        // Never for a phone's message, nor for a retry of one on this device.
-        if task.limited {
-            return Ok(());
-        }
-        let (Some(grant_id), Some(asked)) = (&task.grant_id, typed_question(c)) else {
+        // A phone's message names a file only in the folder that it may use. A
+        // retry of one on this device has no folder.
+        let typed = typed_question(c).filter(|_| !task.limited);
+        let asked = question(c).map(|i| c.messages[i].content.as_str());
+        let asked = typed.or(asked.filter(|_| task.limited));
+        let (Some(grant_id), Some(asked)) = (&task.grant_id, asked) else {
             return Ok(());
         };
+        if self.store.lock().unwrap().has_lost_folder(task)? {
+            return Ok(());
+        }
         let Ok(grant) = self.store.lock().unwrap().grant(grant_id) else {
             return Ok(());
         };
@@ -1181,9 +1215,9 @@ impl Host {
             let limit = self.part_limit(task, c, &file);
             let grant = self.store.lock().unwrap().grant(grant_id)?;
             let path = file.clone();
-            let said = asked.to_string();
+            let said = typed.map(String::from);
             let read = in_time(move || {
-                let folder = Folder::open(&grant)?.asked(Some(&said));
+                let folder = Folder::open(&grant)?.asked(said.as_deref());
                 folder.read(&path, 0, limit)
             })
             .await;
@@ -1285,6 +1319,10 @@ impl Host {
             self.persist(task, c, Some(Status::Failed), "tool-rejected")?;
             return Ok(Flow::Done);
         };
+        if self.store.lock().unwrap().has_lost_folder(task)? {
+            task.state = Status::Cancelling;
+            return Ok(Flow::Continue);
+        }
         if opened_by_host(c) {
             // None were offered, so none is carried out.
             task.error = Some(NO_TOOLS_OFFERED.into());
@@ -1325,6 +1363,11 @@ impl Host {
             }
         };
         match action {
+            // It wasn't offered either.
+            Action::WriteNote { .. } if task.limited => {
+                reject(self, task, c, READ_ONLY.into())?;
+                Ok(Flow::Continue)
+            }
             Action::WriteNote { path, content } => {
                 // A note is written from what was read: every model size
                 // tried proposing one first, with invented facts. The first
@@ -1500,7 +1543,12 @@ impl Host {
             // the phone may not see: it could be asked to repeat it. That goes
             // for the user's own system prompt too.
             settings.system_prompt = defaults().system_prompt;
-            if withhold(&mut messages) {
+            // Only what this task has read itself stays: it is all from the
+            // folder that the phone may use.
+            let own = messages.split_off(question(c).map_or(messages.len(), |i| i + 1));
+            let withheld = withhold(&mut messages);
+            messages.extend(own);
+            if withheld {
                 settings.system_prompt.push('\n');
                 settings.system_prompt.push_str(WITHHELD);
                 c.messages.last_mut().unwrap().withheld = true;
@@ -1516,11 +1564,16 @@ impl Host {
                 let grant = self.store.lock().unwrap().grant(grant_id)?;
                 Some(ToolContext {
                     folder: grant.label,
-                    tools: tools::registry(),
+                    tools: tools::registry()
+                        .into_iter()
+                        .filter(|tool| !task.limited || tool.scope == ToolScope::Read)
+                        .collect(),
                 })
             }
             _ => None,
         };
+        let mut changes = self.store.lock().unwrap().changes();
+        let reads_for_phone = task.limited && task.grant_id.is_some();
         let (tx, mut rx) = mpsc::channel(8);
         let future = self.runtime.generate(settings, messages, tools, tx);
         tokio::pin!(future);
@@ -1552,6 +1605,12 @@ impl Host {
             tokio::select! {
                 biased;
                 _ = cancel.changed() => {},
+                // At once, also while the model says nothing.
+                Ok(()) = changes.changed(), if reads_for_phone => {
+                    if self.store.lock().unwrap().has_lost_folder(task)? {
+                        task.state = Status::Cancelling;
+                    }
+                },
                 _ = &mut deadline => {
                     task.error = Some("Task deadline exceeded. Backend cancellation is unconfirmed.".into());
                     task.cancellation = "client-disconnected-backend-unconfirmed".into();

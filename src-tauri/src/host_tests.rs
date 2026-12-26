@@ -1,5 +1,6 @@
 use super::*;
 use crate::{
+    devices::{Capability, Device},
     runtime::{FakeRuntime, FlareHttp, RuntimeFuture},
     store::defaults,
 };
@@ -3380,8 +3381,7 @@ async fn only_the_users_own_message_opens_a_hidden_file() {
         assert_eq!(results[1].is_error, !opens, "{typed}");
         assert_eq!(results[1].content.contains("TOKEN"), opens, "{typed}");
     }
-    // Not possible today: a phone's task has no folder. It must not become so
-    // by giving it one.
+    // Also not for a phone that may use the folder.
     for limited in [true, false] {
         let host = Host::new(Database::new().open(), ScriptedRuntime::new(Vec::new())).unwrap();
         let grant = host.grant_folder(&shared.root()).unwrap();
@@ -3391,7 +3391,26 @@ async fn only_the_users_own_message_opens_a_hidden_file() {
         let mut task = host.submit(request).unwrap();
         settled(&host, &task.id).await;
         task.limited = limited;
-        if !limited {
+        if limited {
+            let mut store = host.store.lock().unwrap();
+            let phone = Device {
+                id: "phone-1".into(),
+                name: "Alex's iPhone".into(),
+                public_key: format!("04{}", "ab".repeat(64)),
+                approval_key: None,
+                capabilities: Capability::DEFAULT.to_vec(),
+                folders: vec![grant.id.clone()],
+                login: "alex@example.com".into(),
+                paired_at: 1,
+                last_seen: None,
+                revoked_at: None,
+            };
+            store.add_device(&phone).unwrap();
+            task.remote = Some(RemoteOrigin {
+                device: phone.id,
+                request_hash: String::new(),
+            });
+        } else {
             c.messages[0].phone = Some("phone-1".into());
         }
         let wanted = ToolCall {

@@ -10,6 +10,7 @@
 //!
 //! Nothing here writes a log.
 use crate::phone_folders::{FolderQuestion, PhoneFolder};
+use crate::remote::{RemoteFolder, RemoteFolders};
 use crate::{
     contract::{id, Approval, Conversation, Grant, Task},
     devices::{valid_key, valid_name, Capability, Device, Gateway, MAX_DEVICES},

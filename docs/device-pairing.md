@@ -47,18 +47,18 @@ These facts about the current code shape the design.
 
 ### Threats and responses
 
-| Threat                                           | Response                                                                                                                                                                                                 | What remains                                                                                            |
-| ------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| **Lost phone, locked**                           | The device key is usable only while the phone is unlocked and can't leave it. The user revokes the phone on the laptop.                                                                                  | Nothing, short of defeating iOS.                                                                        |
-| **Lost phone, unlocked**                         | Approving needs Face ID or the passcode every time. Revoking takes effect on the next request and closes open streams.                                                                                   | Until it is revoked, the finder can read laptop conversations, submit prompts and cancel tasks.         |
-| **Malicious device on the tailnet**              | It has no paired key. Pairing endpoints exist only while the pairing screen is open and need the secret in the QR code. Failed requests change nothing.                                                  | It can waste bandwidth and connection slots. The tailnet policy is the fix.                             |
-| **Someone photographs the QR code**              | The code works once, for five minutes. The laptop must confirm, and the six-digit codes won't match the user's phone.                                                                                    | A user who confirms without comparing.                                                                  |
-| **Another machine answers at the laptop's name** | The QR code carries the laptop's public key. The phone checks a signed greeting before sending anything else, and shows "This is not the laptop you paired with".                                        | See "Trust in Tailscale" below.                                                                         |
-| **Replayed request**                             | Each signature covers the method, path, body, time and a single-use nonce. Side effects are also idempotent by operation ID.                                                                             | None known.                                                                                             |
-| **Compromised phone webview**                    | It can call only the narrow `companion_*` commands. It never gets a key, can't choose an address outside a pairing code, and can't approve: the phone's host writes the Face ID prompt and iOS draws it. | It can read what the phone can view, and submit or cancel. It can show false text around a true prompt. |
-| **Compromised laptop webview**                   | Confirming a phone or widening its permissions uses a dialog the host opens, not a page button.                                                                                                          | It can already submit and approve locally. Pairing doesn't change that.                                 |
-| **Hostile page or file content**                 | It reaches the model as data, as today. Nothing in a message, file or page is parsed as an address, permission or approval. Each view the phone renders is bounded, and links in it open only on a tap.  | A model misled by a file can still propose a bad note. The approval shows the full text.                |
-| **Copied laptop database**                       | It holds only the phones' public keys.                                                                                                                                                                   | The history itself, which is not encrypted at rest today.                                               |
+| Threat                                           | Response                                                                                                                                                                                                 | What remains                                                                                                                                  |
+| ------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Lost phone, locked**                           | The device key is usable only while the phone is unlocked and can't leave it. The user revokes the phone on the laptop.                                                                                  | Nothing, short of defeating iOS.                                                                                                              |
+| **Lost phone, unlocked**                         | Approving needs Face ID or the passcode every time. Revoking takes effect on the next request and closes open streams.                                                                                   | Until it is revoked, the finder can read laptop conversations, submit prompts, cancel tasks and ask about the folders allowed for this phone. |
+| **Malicious device on the tailnet**              | It has no paired key. Pairing endpoints exist only while the pairing screen is open and need the secret in the QR code. Failed requests change nothing.                                                  | It can waste bandwidth and connection slots. The tailnet policy is the fix.                                                                   |
+| **Someone photographs the QR code**              | The code works once, for five minutes. The laptop must confirm, and the six-digit codes won't match the user's phone.                                                                                    | A user who confirms without comparing.                                                                                                        |
+| **Another machine answers at the laptop's name** | The QR code carries the laptop's public key. The phone checks a signed greeting before sending anything else, and shows "This is not the laptop you paired with".                                        | See "Trust in Tailscale" below.                                                                                                               |
+| **Replayed request**                             | Each signature covers the method, path, body, time and a single-use nonce. Side effects are also idempotent by operation ID.                                                                             | None known.                                                                                                                                   |
+| **Compromised phone webview**                    | It can call only the narrow `companion_*` commands. It never gets a key, can't choose an address outside a pairing code, and can't approve: the phone's host writes the Face ID prompt and iOS draws it. | It can read what the phone can view, and submit or cancel. It can show false text around a true prompt.                                       |
+| **Compromised laptop webview**                   | Confirming a phone or widening its permissions uses a dialog the host opens, not a page button.                                                                                                          | It can already submit and approve locally. Pairing doesn't change that.                                                                       |
+| **Hostile page or file content**                 | It reaches the model as data, as today. Nothing in a message, file or page is parsed as an address, permission or approval. Each view the phone renders is bounded, and links in it open only on a tap.  | A model misled by a file can still propose a bad note. The approval shows the full text.                                                      |
+| **Copied laptop database**                       | It holds only the phones' public keys.                                                                                                                                                                   | The history itself, which is not encrypted at rest today.                                                                                     |
 
 ### Trust in Tailscale
 
@@ -227,6 +227,7 @@ It could not make the laptop do anything. Tasks 9 and 10 add what is needed befo
 | `GET /v1/tasks?before=`           | `view`            | A page of up to 50 task summaries, newest first, and whether the laptop is busy          |
 | `GET /v1/tasks/{id}`              | `view`            | The task and its conversation as a `RemoteTask`                                          |
 | `GET /v1/tasks/{id}/stream`       | `view`            | The same, live. See below                                                                |
+| `GET /v1/folders`                 | `view`            | The folders allowed for this phone: an ID and a label each                               |
 | `POST /v1/tasks`                  | `view`, `submit`  | `Host::submit_remote`, then the task as it now is                                        |
 | `POST /v1/tasks/{id}/cancel`      | `view`, `cancel`  | `Host::cancel`, then the task as it now is                                               |
 | `GET /v1/operations/{id}`         | `view`, `submit`  | "Did my request arrive?" Returns the task, 404, or `410 deleted`                         |
@@ -244,7 +245,7 @@ There is no endpoint for settings, models, files, folders to share, deletion, ex
 `src-tauri/src/remote.rs` defines separate types. A `Snapshot`, `Task` or `Settings` is never serialized to the phone, so a field added to them later can't leak by default.
 
 - **Task:** ID, conversation ID, state, sequence, error, cancellation, `needsReview`, model name, folder label, and the name of the phone that asked for it. No name means the laptop.
-- **Messages:** user and assistant text in full. A tool result has its name, whether it failed and its `sources`, but **not its content**, so files the model read stay on the laptop. An answer that read nothing carries the name of the file the user asked about (`unreadFile`), and one whose model wasn't given earlier contents says so (`withheld`). What the app itself did or wrote is a `host-note`, not a reply: its note to the model, "Save as note", and a file it read because the user named it, with the file's path in the folder but not its content. A page attachment has its title and address only. A message doesn't say yet which device it was written on, so the phone calls every user message "You", also one from another phone. Only the task has that, as `requestedBy`.
+- **Messages:** user and assistant text in full. A tool result has its name, whether it failed and its `sources`, but **not its content**. Contents reach the phone only as far as an answer repeats them, see "Reading a folder for a phone". An answer that read nothing carries the name of the file the user asked about (`unreadFile`), and one whose model wasn't given earlier contents says so (`withheld`). What the app itself did or wrote is a `host-note`, not a reply: its note to the model, "Save as note", and a file it read because the user named it, with the file's path in the folder but not its content. A page attachment has its title and address only. A message doesn't say yet which device it was written on, so the phone calls every user message "You", also one from another phone. Only the task has that, as `requestedBy`.
 - **Approval:** everything the laptop's card shows, including the full note, plus whether this phone may decide it and, if not, why.
 - **Left out:** absolute paths, grant roots, the endpoint, model paths and the system prompt.
 
@@ -256,7 +257,7 @@ There is no endpoint for settings, models, files, folders to share, deletion, ex
 
 `Host::submit_remote` takes the host's locks in the same order as `submit`, reads the stored conversation, appends one user message, and uses the laptop's own settings, except for the system prompt (see "What the model gets"). The phone can't send history, settings or a model choice. If the conversation's last message isn't `after`, the laptop returns `409 conversation-changed` with the conversation as it is now, in a `task` field beside the code, and nothing runs. A conversation deleted on the laptop answers `410 deleted`. The checks for a busy host, budgets, waiting approvals and folder grants are shared with `submit`, so the two can't drift apart.
 
-Text is capped at 32 KiB. `folderId` is accepted only for a device with the `folders` capability and a live grant. Until task 11, any `folderId` is refused as `forbidden`, and a task from a phone has no tools.
+Text is capped at 32 KiB. `folderId` is accepted only for a folder that the user allowed for this phone, and for this message only. Every other ID answers `forbidden`, whether that folder is unknown, not shared any more, moved or not allowed, so a phone can't find out what else is shared. A laptop whose model can't use tools answers `409 folders-unavailable`, without naming the model.
 
 A busy laptop answers `409 busy`, and so does one where the conversation waits for the user's answer. A conversation that is too long for the model's input answers `413 too-large`. The gateway doesn't queue, and a refused request is never started later.
 
@@ -278,7 +279,23 @@ An export forgets which phone wrote a message but keeps that one did, so the lim
 
 This doesn't hide what an earlier answer already said. If an answer quotes a file, a page or the system prompt, every phone with `view` can read that, and the model gets it too. Asking on the laptop after a phone's message can add such an answer.
 
-Task 11 decides whether the `folders` capability lifts this for the files of the folder it covers.
+### Reading a folder for a phone
+
+A phone gets no file contents except what an answer says about a folder that the user allowed for that phone.
+
+**The user allows one folder for one phone**, in a dialog on the laptop that names both, with the folder's whole path. It says that answers can quote the files, that all paired phones can read those answers, and that no Face ID is asked. Sharing a folder allows it for no phone. The permission belongs to one act of sharing: a folder that is shared again has to be allowed again. Taking it away needs no question. The list is `Device.folders`, and `Store::folders_of` is the one place that says what a phone may use now.
+
+**For no phone:** the home folder, a folder that contains it, a hidden folder or one inside a hidden folder, and a path that doesn't look like what it is. They can still be shared for use on the laptop.
+
+**What the task can do.** It lists, searches and reads in that folder, with the tool budget and the path checks of any other task. `write_note` isn't offered, and is refused if the model calls it anyway. Hidden files are never opened. If the message names one file, the app opens it as it does for the laptop, and the model then has no tools.
+
+**What the model gets** is the same as above, and what this task itself has read. Contents from earlier messages stay out, also from the same folder: a stored result doesn't say which folder it came from. So a follow-up question reads the file again.
+
+**When the permission ends** during a task, because the folder, the sharing or the phone was taken away, the host stops the model at once, also when it says nothing. The permission is checked under the lock that every step is stored under, so nothing said after the change is stored. The unfinished answer is replaced by a line that says it was stopped, and from the moment of the change no phone gets it. A finished answer stays in the conversation, as one written on the laptop does.
+
+**What remains.** Whoever can use the phone's device key can ask about the allowed folders. A file can contain instructions to the model, which can lead to a wrong answer or to a quote from the same folder. The model can also say that a hidden file exists.
+
+**Left out:** proposing notes, sharing a folder or browsing its files from the phone, several folders in one task, and using the folder when the message is retried on the laptop.
 
 ### Idempotency
 
@@ -366,15 +383,14 @@ It has an effect only once the default allow-all rule is removed, which affects 
 
 Each paired phone has a set of capabilities, kept on its row and checked on the laptop.
 
-| Capability | Allows                                                           | Default                               |
-| ---------- | ---------------------------------------------------------------- | ------------------------------------- |
-| `view`     | List and watch tasks and their conversations                     | On                                    |
-| `submit`   | Start a task without folder tools                                | On                                    |
-| `cancel`   | Stop a task, or deny an approval                                 | On                                    |
-| `approve`  | Approve the kind of action below                                 | Off. Set up from the phone, see below |
-| `folders`  | Start a task that can read a folder already shared on the laptop | Off. A switch on the laptop           |
+| Capability | Allows                                       | Default                               |
+| ---------- | -------------------------------------------- | ------------------------------------- |
+| `view`     | List and watch tasks and their conversations | On                                    |
+| `submit`   | Start a task                                 | On                                    |
+| `cancel`   | Stop a task, or deny an approval             | On                                    |
+| `approve`  | Approve the kind of action below             | Off. Set up from the phone, see below |
 
-A capability is widened only on the laptop, through a native dialog.
+A capability is widened only on the laptop, through a native dialog. So is the list of folders that a phone may ask about, which is not a capability but names each folder.
 
 Every dialog about phones has the same three buttons. A system dialog has no more than that, and `tauri-plugin-dialog` reports one that was closed without a press as its third button. That place must therefore always refuse, and so must the first, which Return presses. That leaves one button that can allow something, and one question per dialog. "Allow" is in the same place each time. So only one dialog is open at a time, whatever it is about, with a pause of 1.5 seconds after each, and a double click can't press two. A pairing waits for its turn. A question that the page asks for is refused while another is open. The dialogs are attached to Desk's window. Without a window, macOS shows them from another process, and they stay on the screen after Desk has quit.
 
@@ -441,7 +457,7 @@ CREATE TABLE devices(id TEXT PRIMARY KEY, data TEXT NOT NULL); -- laptop: paired
 CREATE TABLE laptops(id TEXT PRIMARY KEY, data TEXT NOT NULL); -- phone: paired laptops
 ```
 
-- A `devices` row has the name, public keys, capabilities, Tailscale login, and the paired, last-seen and revoked times. Last-seen is written at most once a minute.
+- A `devices` row has the name, public keys, capabilities, allowed folders, Tailscale login, and the paired, last-seen and revoked times. Last-seen is written at most once a minute.
 - A `laptops` row has the name, address, host ID and public key, this phone's device ID, the names of its key and of one that may be replacing it, and any unanswered operation.
 - `meta` gains `gateway`: on or off, the port, the address, the time reserved for the gateway's clock, and the public half and name of the laptop's key. Once that is stored, a missing private key is an error to show and not a first run.
 - `Store` gains the change counter. It moves after every commit except a last-seen time.
@@ -458,6 +474,7 @@ There are two optional fields, so the contract version stays 1: `Task.remote { d
 | `src-tauri/src/keys.rs` (new)                       | The `KeyStore` trait and its implementations                                                                                                                                                                |
 | `src-tauri/src/devices.rs` (new)                    | Records of paired phones and laptops, and the rules for changing them                                                                                                                                       |
 | `src-tauri/src/gateway.rs` (new)                    | Listener, checks, limits, pairing, endpoints, streams. Desktop and tests                                                                                                                                    |
+| `src-tauri/src/phone_folders.rs` (new)              | Which shared folders a phone may ask about, and which never                                                                                                                                                 |
 | `src-tauri/src/phones.rs` (new)                     | The `phones_*` commands, the dialog that asks about a phone, and the drawing of the code. Desktop                                                                                                           |
 | `src-tauri/src/companion.rs` (new)                  | The phone's client: address rules, hello, signing, reconnecting, unanswered operations. Mobile and tests                                                                                                    |
 | `src-tauri/src/laptop.rs` (new)                     | The `companion_*` commands, the one open laptop, and how far a pairing is. Mobile and tests                                                                                                                 |
@@ -552,6 +569,8 @@ Without anyone to answer the desktop's dialog, a stand-in laptop with a pretend 
 | ---------------------------------------- | -------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | May a phone approve notes?               | Yes: new files only, Face ID or passcode each time, off until allowed in a dialog of its own | A new file destroys nothing, and the approval shows all of it. Keeping approvals on the laptop is safer still, but leaves a task stuck until the user is back. Dropping task 10 gives that version. |
 | How much history does a phone see?       | All laptop conversations, without the contents of files the model read                       | Watching work started on the laptop is the point of the companion. Showing only the phone's own conversations would protect more if it is lost unlocked. Revocation limits that loss.               |
+| May a phone ask about files?             | Yes, reading only: each folder allowed for each phone, off by default, never the home folder | One switch for all folders is simpler, but would open a folder that is shared later for a question on the laptop.                                                                                   |
+| Who can read those answers?              | Every paired phone, and the dialog says so                                                   | Hiding conversations from some phones would protect more, but is a much larger change.                                                                                                              |
 | Does the app run with its window closed? | Not in this version. The phone says the app must be open                                     | A menu bar mode changes how the app behaves for everyone and keeps a listener alive unseen. It should be a separate task.                                                                           |
 
 ## What sync and routing can build on
@@ -689,11 +708,19 @@ The phone's part:
 - [ ] After a lost answer, a refusal doesn't count as "not decided". The task's own state does.
 - [ ] Checked on a real iPhone: Face ID each time, with the file, folder and laptop named.
 
-**11. Folder use from the phone.** Files: `gateway.rs`, `remote.rs`, `companion.rs`, `src/Companion.tsx`, `src/PairedPhones.tsx`.
+**11. Folder use from the phone.** Files: `phone_folders.rs`, `gateway.rs`, `host.rs`, `remote.rs`, `phones.rs`, `src/PairedPhones.tsx`; then `companion.rs`, `src/Companion.tsx`.
 
-- [ ] Off by default. Shows folder names, never paths.
-- [ ] Decided and tested: whether a phone's task may get earlier contents from a folder it may use (see "What the model gets").
-- [ ] A grant removed on the laptop is refused at the next call.
+The laptop's part:
+
+- [x] Off by default, for each folder and phone, and allowed only by the laptop's dialog. The phone gets names, never paths.
+- [x] Reading only. A call to write is refused, and a hidden file stays closed.
+- [x] Earlier contents stay out, also from the same folder.
+- [x] A folder, sharing or phone that is taken away ends the task: before a call, between two calls and during the last answer.
+- [ ] A security review of its own.
+
+The phone's part:
+
+- [ ] The phone offers the folders it may ask about, for one message at a time.
 
 **12. Release gate.** Files: `docs/phone-companion-setup.md`, `docs/quality-gates.md`, `docs/task-foundations.md`, `README.md`, `diagnostics.rs`, `lib.rs` (removes the developer switch).
 
@@ -701,6 +728,7 @@ The phone's part:
 - [ ] Slow uploads through the real Tailscale Serve are checked: whether Serve passes a message on as it arrives or holds it until it is complete, and that the 10-second limit and cutting off stalled requests still work.
 - [ ] The dialogs for pairing and approving are checked by hand: a real press of Return on macOS refuses, a double click on "Allow" doesn't answer a dialog that waits behind it, and on Windows and Linux only "Allow" allows. Esc, the close button and Return refuse there.
 - [ ] A separate security review of tasks 2 to 11 has no open serious finding.
+- [ ] Decided by the user: whether asking about a folder needs no Face ID, as now. The alternative is Face ID when a folder is chosen, good for a limited time.
 - [ ] Local-only use and the extension behave as before.
 
 Tasks 3, 8 and 10 touch files that other sessions are changing (`store.rs`, `host.rs`), so each should start from the latest `main`.

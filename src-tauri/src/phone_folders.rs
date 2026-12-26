@@ -100,7 +100,11 @@ impl Store {
         let folders = device.map(|device| self.folders_of(&device)).transpose()?;
         Ok(!folders.is_some_and(|folders| folders.iter().any(|g| g.id == *grant)))
     }
-    pub(crate) fn folder_question(&self, device: &str, grant: &str) -> Result<FolderQuestion, String> {
+    pub(crate) fn folder_question(
+        &self,
+        device: &str,
+        grant: &str,
+    ) -> Result<FolderQuestion, String> {
         let device = self.device_record(device)?;
         let device = device.filter(|device| device.revoked_at.is_none());
         let device = device.ok_or("This phone is not paired any more.")?;

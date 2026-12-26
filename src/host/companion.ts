@@ -3,6 +3,8 @@ import { listen } from "@tauri-apps/api/event";
 import { isMobileDevice } from "../phone";
 import { desktopTools } from "./client";
 
+/** A shared folder, by the name that phones show for it. */
+export type PhoneFolder = { id: string; label: string; path: string };
 export type PairedPhone = {
   id: string;
   name: string;
@@ -13,6 +15,8 @@ export type PairedPhone = {
   asksToApprove: boolean;
   /** That request can't be allowed any more, but still keeps others out. */
   requestEnded: boolean;
+  /** The shared folders that it may ask about. */
+  folders: PhoneFolder[];
   pairedAt: number;
   lastSeen: number | null;
   revokedAt: number | null;
@@ -35,6 +39,8 @@ export type PhoneStatus = {
   /** Turns off the address that Tailscale publishes. */
   offCommand: string;
   phones: PairedPhone[];
+  /** The shared folders that can be allowed for a phone. */
+  folders: PhoneFolder[];
   pairing: PairingProgress | null;
 };
 export type PhoneSetup = {
@@ -77,6 +83,11 @@ export const pairedPhones = desktopTools
       /** Clears a request that has ended. The phone can start again. */
       dismissRequest: (id: string) =>
         invoke<void>("phones_dismiss_request", { id }),
+      /** Opens the laptop's question about one folder. */
+      askFolder: (id: string, grantId: string) =>
+        invoke<void>("phones_ask_folder", { id, grantId }),
+      stopFolder: (id: string, grantId: string) =>
+        invoke<void>("phones_stop_folder", { id, grantId }),
       /** Removes every phone and gives this laptop a new key. */
       reset: () => invoke<void>("phones_reset"),
     }
