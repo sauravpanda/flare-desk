@@ -3,8 +3,8 @@ use crate::{
     devices::Capability,
     note_request::asks_for_note,
     remote::{
-        approval_view, conversation_of, is_id, operation_key, unhex, withhold, ErrorCode,
-        RemoteApprove, RemoteDeny, RemoteSubmit, ViewContext, WITHHELD,
+        approval_view, conversation_of, folder_label, is_id, operation_key, unhex, withhold,
+        ErrorCode, RemoteApprove, RemoteDeny, RemoteSubmit, ViewContext, WITHHELD,
     },
     runtime::Runtime,
     store::{defaults, validate_conversation, Store, OUTCOME_UNKNOWN},
@@ -733,7 +733,8 @@ impl Host {
     /// Approves a new note for a paired phone, and returns the task. Every rule
     /// about what a phone may approve is checked here, under the locks that the
     /// decision is stored under, so nothing it depends on can change in between.
-    /// `allowed` is asked first, under the same locks.
+    /// `allowed` is asked first, under the same locks. `recent` says whether
+    /// something signed at a time still counts.
     #[cfg_attr(any(mobile, not(debug_assertions)), allow(dead_code))] // For the gateway.
     pub fn approve_remote(
         self: &Arc<Self>,
@@ -741,6 +742,7 @@ impl Host {
         approval_id: &str,
         request: &RemoteApprove,
         allowed: impl FnOnce(&Store) -> Result<(), ErrorCode>,
+        recent: impl FnOnce(u64) -> bool,
     ) -> Result<String, ErrorCode> {
         let unavailable = |_: String| ErrorCode::Unavailable;
         let by = decided_by(device, &request.operation_id)?;
@@ -757,8 +759,7 @@ impl Host {
         let key = phone.approval_key.as_deref().and_then(unhex);
         let context = ViewContext {
             grant: grant.as_ref(),
-            may_approve: true,
-            has_approval_key: key.is_some(),
+            may_approve: key.is_some(),
             ..ViewContext::default()
         };
         let stored = approval_view(&approval, &task, context);
@@ -771,11 +772,16 @@ impl Host {
         if request.binding != approval.binding {
             return Err(ErrorCode::ApprovalChanged);
         }
+        let folder = folder_label(&store.grants().map_err(unavailable)?, grant);
         request
-            .verify(&store.device, device, &grant.label, &stored, &key)
+            .verify(&store.device, device, &folder, &stored, &key)
             .map_err(|_| ErrorCode::Invalid)?;
         if open == Open::Repeated {
             return Ok(task.id);
+        }
+        // Whoever kept a signature can't use it later.
+        if !recent(request.time) {
+            return Err(ErrorCode::SignatureExpired);
         }
         self.healthy().map_err(unavailable)?;
         if cancel.is_some() || !self.writing.lock().unwrap().is_empty() {
@@ -1753,7 +1759,7 @@ fn proposal(
     path: &str,
     content: &str,
 ) -> Result<Approval, String> {
-    let path = folder.normalize(path).into_owned();
+    let path = folder.note_target(path)?;
     let expected = folder.version(&path)?;
     let arguments = serde_json::json!({"path": path, "content": content});
     Ok(Approval {

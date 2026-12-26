@@ -228,28 +228,40 @@ function Phone({
             ? `Last seen ${date(phone.lastSeen)}`
             : "Not seen since pairing"}
           {phone.mayApprove && " · May approve notes"}
+          {phone.asksToApprove && " · Asks to approve notes"}
         </small>
       </div>
       {mode === null && (
         <div className="phones-actions">
-          <button
-            type="button"
-            aria-label={
-              phone.mayApprove
-                ? `Stop ${phone.name} from approving notes`
-                : `Let ${phone.name} approve notes`
-            }
-            disabled={busy !== null}
-            onClick={() =>
-              void run("approving", () =>
-                phone.mayApprove
-                  ? pairedPhones!.stopApproving(phone.id)
-                  : pairedPhones!.askApproving(phone.id),
-              )
-            }
-          >
-            {phone.mayApprove ? "Stop approving" : "Let it approve notes…"}
-          </button>
+          {/* The laptop's own dialog shows the numbers and takes the answer. */}
+          {phone.asksToApprove && (
+            <button
+              type="button"
+              aria-label={`Compare the numbers with ${phone.name}`}
+              disabled={busy !== null}
+              onClick={() =>
+                void run("approving", () =>
+                  pairedPhones!.askApproving(phone.id),
+                )
+              }
+            >
+              Compare numbers…
+            </button>
+          )}
+          {phone.mayApprove && (
+            <button
+              type="button"
+              aria-label={`Stop ${phone.name} from approving notes`}
+              disabled={busy !== null}
+              onClick={() =>
+                void run("approving", () =>
+                  pairedPhones!.stopApproving(phone.id),
+                )
+              }
+            >
+              Stop approving
+            </button>
+          )}
           <button
             type="button"
             aria-label={`Rename ${phone.name}`}

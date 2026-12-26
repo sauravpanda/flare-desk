@@ -109,6 +109,7 @@ fn the_user_is_asked_for_what_is_signed() {
     let signed = review
         .sign(
             |text| text == review.question,
+            || 7,
             &keys,
             &key,
             HOST,
@@ -134,7 +135,7 @@ fn the_user_is_asked_for_what_is_signed() {
 fn nothing_is_signed_without_the_user() {
     let keys = InMemory::default();
     let key = KeyId::new(KeyRole::Approval, "key-1").unwrap();
-    let sign = || review().sign(|_| true, &keys, &key, HOST, DEVICE, "operation-1");
+    let sign = || review().sign(|_| true, || 7, &keys, &key, HOST, DEVICE, "operation-1");
     // Turning the passcode off deletes the key. Nobody is asked then.
     assert_eq!(sign(), Err(Problem::ApprovalKey(KeyError::Missing)));
     assert!(keys.asked.lock().unwrap().is_empty());
@@ -146,7 +147,7 @@ fn nothing_is_signed_without_the_user() {
     // The phone's own key can't approve.
     let device = KeyId::new(KeyRole::Device, "key-1").unwrap();
     keys.create(&device).unwrap();
-    let result = review().sign(|_| true, &keys, &device, HOST, DEVICE, "operation-1");
+    let result = review().sign(|_| true, || 7, &keys, &device, HOST, DEVICE, "operation-1");
     assert_eq!(result, Err(Problem::ApprovalKey(KeyError::WrongUse)));
 }
 #[test]
@@ -154,7 +155,7 @@ fn face_id_comes_only_after_a_yes_to_the_question() {
     let keys = InMemory::default();
     let key = KeyId::new(KeyRole::Approval, "key-1").unwrap();
     keys.create(&key).unwrap();
-    let result = review().sign(|_| false, &keys, &key, HOST, DEVICE, "operation-1");
+    let result = review().sign(|_| false, || 7, &keys, &key, HOST, DEVICE, "operation-1");
     assert_eq!(result, Err(Problem::ApprovalKey(KeyError::Cancelled)));
     assert!(keys.asked.lock().unwrap().is_empty());
 }

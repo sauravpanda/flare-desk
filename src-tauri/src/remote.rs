@@ -6,8 +6,10 @@
 //! phone. Every field is copied here by name, so one added to a host type later
 //! stays on the laptop until somebody decides otherwise.
 use crate::contract::*;
+use crate::devices::shows_as_it_is;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::path::Path;
 
 /// The protocol versions this build speaks.
 pub const PROTOCOL: ProtocolRange = ProtocolRange { min: 1, max: 1 };
@@ -172,10 +174,8 @@ pub enum RemoteApprovalKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum LaptopOnly {
-    /// The laptop did not allow this phone to approve.
+    /// The laptop has not allowed this phone to approve with a key of its own.
     NotAllowed,
-    /// It did, but the phone hasn't registered its approval key yet.
-    NeedsKey,
     /// The note would replace a file, which the phone can't show.
     ReplacesFile,
     /// The folder is no longer shared.
@@ -353,10 +353,10 @@ pub struct ViewContext<'a> {
     /// The task's folder grant, revoked or not.
     pub grant: Option<&'a Grant>,
     pub requested_by: Option<&'a str>,
-    /// The phone was given the right to approve.
+    /// The name to show for that folder: `folder_label`.
+    pub folder: Option<&'a str>,
+    /// The user allowed the phone to approve, with a key that the laptop holds.
     pub may_approve: bool,
-    /// It has registered the key that approving needs.
-    pub has_approval_key: bool,
 }
 pub fn summary(task: &Task, title: &str, context: ViewContext) -> RemoteSummary {
     RemoteSummary {
@@ -372,7 +372,7 @@ pub fn summary(task: &Task, title: &str, context: ViewContext) -> RemoteSummary 
         cancellation: task.cancellation.clone(),
         needs_review: task.needs_review,
         model: model_name(&task.settings.model),
-        folder: context.grant.map(|grant| grant.label.clone()),
+        folder: context.folder.map(Into::into),
         requested_by: context.requested_by.map(Into::into),
     }
 }
@@ -480,6 +480,8 @@ pub(crate) fn approval_view(
         || state != RemoteApprovalState::Pending
         || task.state != Status::WaitingForApproval
         || task.needs_review
+        // "Save as note" was asked for on the laptop, and is decided there.
+        || task.direct
     {
         Some(LaptopOnly::NotOffered)
     } else if replaces_file {
@@ -488,8 +490,6 @@ pub(crate) fn approval_view(
         Some(LaptopOnly::FolderNotShared)
     } else if !context.may_approve {
         Some(LaptopOnly::NotAllowed)
-    } else if !context.has_approval_key {
-        Some(LaptopOnly::NeedsKey)
     } else {
         None
     };
@@ -519,6 +519,57 @@ pub(crate) fn approval_view(
         created_at: approval.created_at,
         laptop_only,
     }
+}
+/// The name a phone shows, and signs, for a shared folder. Two folders never have
+/// the same one: folders with the same name get the name of the folder they are
+/// in, and a number if that isn't enough. Never a whole path. `grants` are all
+/// that were ever shared, in that order, so a name doesn't change when another
+/// folder stops being shared.
+pub(crate) fn folder_label(grants: &[Grant], of: &Grant) -> String {
+    let clean = |text: &str| {
+        let visible = |c: char| {
+            if shows_as_it_is(c.encode_utf8(&mut [0; 4])) {
+                c
+            } else {
+                '\u{fffd}'
+            }
+        };
+        text.chars()
+            .map(visible)
+            .collect::<String>()
+            .trim()
+            .to_string()
+    };
+    let alike = |a: &str, b: &str| a.to_lowercase() == b.to_lowercase();
+    let mut folders: Vec<&Grant> = Vec::new();
+    for grant in grants.iter().filter(|g| g.device == of.device).chain([of]) {
+        // Shared again: the same folder, so the same name.
+        if !folders.iter().any(|known| known.root == grant.root) {
+            folders.push(grant);
+        }
+    }
+    let names: Vec<_> = folders.iter().map(|g| clean(&g.label)).collect();
+    let mut taken: Vec<String> = Vec::new();
+    for (folder, name) in folders.iter().zip(&names) {
+        let shared = names.iter().filter(|other| alike(other, name)).count() > 1;
+        let parent = Path::new(&folder.root).parent().and_then(Path::file_name);
+        let parent = parent.map(|parent| clean(&parent.to_string_lossy()));
+        let name = match parent.filter(|_| shared) {
+            Some(parent) => format!("{name} (in {parent})"),
+            None => name.clone(),
+        };
+        let numbered = (2..).map(|n| format!("{name} {n}"));
+        let free = [name.clone()].into_iter().chain(numbered);
+        let label = free
+            .into_iter()
+            .find(|label| !taken.iter().any(|other| alike(other, label)))
+            .expect("there is always another number");
+        if folder.root == of.root {
+            return label;
+        }
+        taken.push(label);
+    }
+    unreachable!("the folder is in the list")
 }
 const ERROR_ON_LAPTOP: &str = "The task failed. The details are on your laptop.";
 /// The host's own error messages are written for the user. One that quotes the
@@ -609,6 +660,9 @@ impl RemoteSubmit {
 pub struct RemoteApprove {
     pub operation_id: String,
     pub binding: String,
+    /// The laptop's time, as requests carry it. The signature is too old to
+    /// decide anything once a request from then would be.
+    pub time: u64,
     pub signature: String,
 }
 impl RemoteApprove {
@@ -618,14 +672,16 @@ impl RemoteApprove {
         host: &str,
         device: &str,
         operation: &str,
+        time: u64,
         folder: &str,
         shown: &RemoteApproval,
         sign: impl FnOnce(&[u8]) -> Result<Vec<u8>, E>,
     ) -> Result<Self, E> {
-        let text = approval_text(host, device, operation, folder, shown)?;
+        let text = approval_text(host, device, operation, time, folder, shown)?;
         Ok(Self {
             operation_id: operation.into(),
             binding: shown.binding.clone(),
+            time,
             signature: hex(&sign(text.as_bytes())?),
         })
     }
@@ -639,7 +695,7 @@ impl RemoteApprove {
         approval_key: &[u8],
     ) -> Result<(), AuthError> {
         let signature = unhex(&self.signature).ok_or(AuthError::Malformed)?;
-        let text = approval_text(host, device, &self.operation_id, folder, stored)?;
+        let text = approval_text(host, device, &self.operation_id, self.time, folder, stored)?;
         verify(&text, &signature, approval_key)
     }
 }
@@ -649,6 +705,7 @@ fn approval_text(
     host: &str,
     device: &str,
     operation: &str,
+    time: u64,
     folder: &str,
     shown: &RemoteApproval,
 ) -> Result<String, AuthError> {
@@ -664,6 +721,7 @@ fn approval_text(
             host,
             device,
             operation,
+            &time.to_string(),
             &shown.id,
             &shown.binding,
             "write-note",
@@ -721,8 +779,10 @@ pub enum ErrorCode {
     AlreadyDecided,
     /// The phone decided about something other than what the laptop holds.
     ApprovalChanged,
-    /// Another approval key is registered for this phone.
-    KeyExists,
+    /// The approval key signed this too long ago.
+    SignatureExpired,
+    /// Another approval key from this phone waits for the laptop's user.
+    KeyWaiting,
     /// Another phone used this pairing code first.
     PairingUsed,
     VersionUnsupported,
@@ -764,7 +824,8 @@ const REVOKED: &str = "flare-desk-revoked-v1";
 const NEW_KEY: &str = "flare-desk-new-key-v1";
 const KEY_CHANGED: &str = "flare-desk-key-changed-v1";
 const APPROVAL_KEY: &str = "flare-desk-approval-key-v1";
-const APPROVAL_KEY_SET: &str = "flare-desk-approval-key-set-v1";
+const APPROVAL_KEY_STATUS: &str = "flare-desk-approval-key-status-v1";
+const APPROVAL_DIGITS: &str = "flare-desk-approval-digits-v1";
 const APPROVE: &str = "flare-desk-approve-v1";
 const SCHEME: &str = "FlareDesk ";
 /// Longest single field of a signed text, which bounds a request's path.
@@ -1070,7 +1131,8 @@ impl KeyChanged {
     }
 }
 
-/// The key a phone approves with. The request that brings it is signed with the
+/// The key a phone wants to approve with. Sending it gives no rights: the user
+/// compares six digits first. The request that brings it is signed with the
 /// device key, and `proof` with this one. Both have forms and texts of their own,
 /// so neither key can be passed off as the other.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1099,30 +1161,59 @@ impl ApprovalKey {
         verify(&text, &proof, &key)
     }
 }
-/// The laptop's word that it accepts approvals signed with this key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ApprovalKeyState {
+    /// No key was sent, or nobody answered in time.
+    None,
+    /// The user has to compare the digits on the laptop.
+    Waiting,
+    /// Approvals signed with this key count.
+    Allowed,
+    Refused,
+    #[serde(other)]
+    Unknown,
+}
+impl ApprovalKeyState {
+    fn name(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Waiting => "waiting",
+            Self::Allowed => "allowed",
+            Self::Refused => "refused",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+/// The laptop's word on a phone's approval key.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ApprovalKeySet {
-    pub public_key: String,
+pub struct ApprovalKeyStatus {
+    pub state: ApprovalKeyState,
+    /// The key it is about: the last one sent, while the laptop remembers it, or
+    /// else the one that counts. None for `none`.
+    pub public_key: Option<String>,
+    /// While it waits: random, and chosen after the laptop had the key. So
+    /// nobody can look for a key that gives certain digits.
+    pub challenge: Option<String>,
+    /// The key whose approvals count now, also while another one waits or after
+    /// it was refused. Without one, the phone can delete a key it had before.
+    pub allowed_key: Option<String>,
     pub signature: String,
 }
-impl ApprovalKeySet {
+impl ApprovalKeyStatus {
     /// `nonce` is the one of the request that is answered.
-    pub fn sign<E: From<AuthError>>(
-        public_key: &str,
+    pub fn signed<E: From<AuthError>>(
+        mut self,
         host: &str,
         device: &str,
         nonce: &[u8; 16],
         sign: impl FnOnce(&[u8]) -> Result<Vec<u8>, E>,
     ) -> Result<Self, E> {
-        let fields = [host, device, &hex(nonce), public_key];
-        let text = signed_text(APPROVAL_KEY_SET, &fields)?;
-        Ok(Self {
-            public_key: public_key.into(),
-            signature: hex(&sign(text.as_bytes())?),
-        })
+        let text = self.text(host, device, nonce)?;
+        self.signature = hex(&sign(text.as_bytes())?);
+        Ok(self)
     }
-    /// The caller also compares `public_key` with the key it sent.
     pub fn verify(
         &self,
         host: &str,
@@ -1131,13 +1222,52 @@ impl ApprovalKeySet {
         host_key: &[u8],
     ) -> Result<(), AuthError> {
         let signature = unhex(&self.signature).ok_or(AuthError::Malformed)?;
-        let fields = [host, device, &hex(nonce), &self.public_key];
-        verify(
-            &signed_text(APPROVAL_KEY_SET, &fields)?,
-            &signature,
-            host_key,
-        )
+        verify(&self.text(host, device, nonce)?, &signature, host_key)
     }
+    /// The six digits that both devices show while the key waits. Fails unless it
+    /// is `own`, the key that this phone sent. `host_key` is the laptop's; both
+    /// are in hex.
+    pub fn digits(
+        &self,
+        host: &str,
+        device: &str,
+        own: &str,
+        host_key: &str,
+    ) -> Result<String, AuthError> {
+        match (self.state, &self.public_key, &self.challenge) {
+            (ApprovalKeyState::Waiting, Some(key), Some(challenge)) if key == own => {
+                approval_digits(host, device, key, challenge, host_key)
+            }
+            _ => Err(AuthError::Malformed),
+        }
+    }
+    fn text(&self, host: &str, device: &str, nonce: &[u8; 16]) -> Result<String, AuthError> {
+        let fields = [
+            host,
+            device,
+            &hex(nonce),
+            self.state.name(),
+            self.public_key.as_deref().unwrap_or("-"),
+            self.challenge.as_deref().unwrap_or("-"),
+            self.allowed_key.as_deref().unwrap_or("-"),
+        ];
+        signed_text(APPROVAL_KEY_STATUS, &fields)
+    }
+}
+pub(crate) fn approval_digits(
+    host: &str,
+    device: &str,
+    public_key: &str,
+    challenge: &str,
+    host_key: &str,
+) -> Result<String, AuthError> {
+    let fields = [host, device, public_key, challenge, host_key];
+    Ok(six_digits(&signed_text(APPROVAL_DIGITS, &fields)?))
+}
+fn six_digits(text: &str) -> String {
+    let hash = Sha256::digest(text);
+    let number = hash[..8].iter().fold(0, |n, b| n << 8 | u64::from(*b));
+    format!("{:06}", number % 1_000_000)
 }
 
 // ----------------------------------------------------------------- Pairing
@@ -1260,9 +1390,7 @@ impl PairingAnswer {
         host_key: &str,
     ) -> Result<String, AuthError> {
         let text = self.text(PAIRING_DIGITS, request, host, pairing)?;
-        let hash = Sha256::digest(format!("{text}\n{host_key}"));
-        let number = hash[..8].iter().fold(0, |n, b| n << 8 | u64::from(*b));
-        Ok(format!("{:06}", number % 1_000_000))
+        Ok(six_digits(&format!("{text}\n{host_key}")))
     }
     fn text(
         &self,

@@ -159,9 +159,7 @@ On the phone, choose **On my laptop**.
 2. **With the camera.** **⚠ Changes something:** allow the camera for Flare Desk in the iPhone's Settings. iOS may restart the app. Choose **Scan the code**, try **Cancel** once, then scan. When the laptop asks, **press Esc**.
    **Expect** the camera picture behind the page, a page that looks normal after Cancel, and "Your laptop said no."
 3. **For real.** Scan a new code, compare the digits, and choose **Allow**.
-   **Expect** the same six digits on both, then "Connected to studio". A moment later the laptop asks a second question, "Let this phone approve notes?".
-4. **Refuse the second question.** **Press Return.** Then choose **Let it approve notes…** in Settings → Phones, and **press Esc** this time.
-   **Expect** that Settings doesn't say "May approve notes" for the phone either time. Whenever you pair again later in this script, answer the second question with Return too. Approving from the phone needs code that isn't finished.
+   **Expect** the same six digits on both, then "Connected to studio".
 
 **Write down** what Return and Esc did, and whether scanning worked the first time and in dark mode. If the phone shows "Test app: this phone's key is in a plain file", or "This phone has no safe place for its key yet.", that is a bug: stop here and report it.
 
@@ -284,7 +282,6 @@ Copy this, fill it in, and check it for names, addresses and logins before it go
 | C3 Return refuses, Esc refuses      |                                       |
 | C3 Camera scan, light and dark      |                                       |
 | C3 Same digits, paired              |                                       |
-| C3 Approving: Return, Esc refuse    |                                       |
 | D1 Text grows live                  |                                       |
 | D2 Stop                             |                                       |
 | D3 Sent, answered, replied          |                                       |
@@ -315,7 +312,6 @@ Copy this, fill it in, and check it for names, addresses and logins before it go
 
 These need code that isn't finished, or a second iPhone. They stay open on the [task list](device-pairing.md#tasks).
 
-- **Approving a note** (the phone's part of task 10).
 - **Leftover keys.** If iOS keeps the key when the app is deleted, the next start removes it. No screen shows this, so it needs a small test in debug builds that lists the keys.
 - **The key doesn't survive a restore to another phone.** This needs a second iPhone that can be erased.
-- **Approving with Face ID** (task 10) and **folders** (task 11).
+- **Setting up approving, and approving with Face ID** (the phone's part of task 10), and **folders** (task 11).

@@ -76,10 +76,13 @@ impl Review {
     ///
     /// `confirm` shows the question in a dialog of the system. Face ID alone
     /// shows no text, so without the dialog only the page would say what is
-    /// approved.
+    /// approved. `time` is the gateway's. It is taken after the dialog, because
+    /// the laptop accepts a signature only for a minute.
+    #[allow(clippy::too_many_arguments)]
     pub fn sign(
         &self,
         confirm: impl FnOnce(&str) -> bool,
+        time: impl FnOnce() -> u64,
         keys: &dyn KeyStore,
         key: &KeyId,
         host: &str,
@@ -92,8 +95,16 @@ impl Review {
             return Err(Problem::ApprovalKey(KeyError::Cancelled));
         }
         let sign = |text: &[u8]| keys.sign(key, text, Consent::Ask(&self.question));
-        RemoteApprove::sign::<KeyError>(host, device, operation, &self.folder, &self.approval, sign)
-            .map_err(Problem::ApprovalKey)
+        RemoteApprove::sign::<KeyError>(
+            host,
+            device,
+            operation,
+            time(),
+            &self.folder,
+            &self.approval,
+            sign,
+        )
+        .map_err(Problem::ApprovalKey)
     }
 }
 fn offered(view: &View, approval: &RemoteApproval) -> Result<(), Problem> {
@@ -119,7 +130,7 @@ fn unseen_in_text(c: char) -> bool {
 }
 /// A name as the system's question can show it: one line that can't be mistaken
 /// for the rest of the question. A long one keeps its end, where a file's type is.
-fn plain(name: &str) -> String {
+pub(crate) fn plain(name: &str) -> String {
     let show = |c| match c {
         // The marks around each name.
         '“' | '”' => '"',

@@ -666,8 +666,8 @@ fn allowed(grant: &Grant) -> ViewContext<'_> {
     ViewContext {
         grant: Some(grant),
         requested_by: Some("phone-1"),
+        folder: Some(&grant.label),
         may_approve: true,
-        has_approval_key: true,
     }
 }
 fn seen(task: &Task, approval: &Approval) -> RemoteTask {
@@ -849,16 +849,14 @@ fn a_phone_is_offered_an_approval_only_when_every_rule_holds() {
         reason(&task(), &approval(), not_allowed),
         LaptopOnly::NotAllowed
     );
-    let no_key = ViewContext {
-        has_approval_key: false,
-        ..allowed(&live)
-    };
-    assert_eq!(reason(&task(), &approval(), no_key), LaptopOnly::NeedsKey);
     let mut review = task();
     review.needs_review = true;
     let mut running = task();
     running.state = Status::Running;
-    for task in [review, running] {
+    // "Save as note" is the laptop's own.
+    let mut direct = task();
+    direct.direct = true;
+    for task in [review, running, direct] {
         assert_eq!(
             reason(&task, &approval(), allowed(&live)),
             LaptopOnly::NotOffered
@@ -1094,5 +1092,54 @@ fn only_an_address_from_serve_is_accepted() {
         "https://a.b.ts.net\n.ts.net",
     ] {
         assert!(serve_address(bad).is_err(), "{bad:?}");
+    }
+}
+#[test]
+fn no_two_folders_have_the_same_name_on_the_phone() {
+    let folder = |root: &str| Grant {
+        id: format!("grant-{root}"),
+        root: root.into(),
+        label: root.rsplit('/').next().unwrap().into(),
+        ..grant()
+    };
+    let named = |roots: &[&str]| {
+        let grants: Vec<_> = roots.iter().map(|root| folder(root)).collect();
+        let names = grants.iter().map(|grant| folder_label(&grants, grant));
+        names.collect::<Vec<_>>()
+    };
+    assert_eq!(named(&["/a/Notes", "/a/Work"]), ["Notes", "Work"]);
+    assert_eq!(
+        named(&["/a/Notes", "/b/Notes"]),
+        ["Notes (in a)", "Notes (in b)"]
+    );
+    // The folder around it isn't enough, or there is none.
+    let deep = named(&["/x/a/Notes", "/y/a/Notes", "/Notes"]);
+    assert_eq!(deep, ["Notes (in a)", "Notes (in a) 2", "Notes"]);
+    // A name that looks like another one, or like one of ours.
+    let alike = named(&["/a/Notes", "/b/Notes ", "/c/notes"]);
+    assert_eq!(alike, ["Notes (in a)", "Notes (in b)", "notes (in c)"]);
+    let posing = named(&["/c/Notes (in b)", "/a/Notes", "/b/Notes"]);
+    assert_eq!(posing, ["Notes (in b)", "Notes (in a)", "Notes (in b) 2"]);
+    assert_eq!(named(&["/a/No\u{202e}tes"]), ["No\u{fffd}tes"]);
+    // Sharing the same folder again changes nothing, nor does another laptop.
+    let mut again = folder("/a/Notes");
+    again.id = "later".into();
+    let mut elsewhere = folder("/b/Notes");
+    elsewhere.device = "other".into();
+    let grants = [folder("/a/Notes"), again.clone(), elsewhere];
+    assert_eq!(folder_label(&grants, &again), "Notes");
+    assert_eq!(folder_label(&[], &again), "Notes");
+}
+/// Comparing the digits proves nothing about a value that isn't in them.
+#[test]
+fn the_digits_for_an_approval_key_depend_on_everything_they_stand_for() {
+    let fields = ["host", "phone", "key", "challenge", "laptop-key"];
+    let digits = |f: [&str; 5]| approval_digits(f[0], f[1], f[2], f[3], f[4]).unwrap();
+    let right = digits(fields);
+    assert_eq!((right.len(), digits(fields)), (6, right.clone()));
+    for changed in 0..fields.len() {
+        let mut other = fields;
+        other[changed] = "another";
+        assert_ne!(digits(other), right, "{}", fields[changed]);
     }
 }

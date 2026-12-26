@@ -955,7 +955,6 @@ function PendingApproval({
   const here = approval.laptopOnly === null;
   const why = {
     "not-allowed": "This phone may not approve notes.",
-    "needs-key": "This phone isn’t set up to approve yet.",
     "replaces-file":
       "The note would replace a file, which this phone can’t show.",
     "folder-not-shared": "The folder is no longer shared.",

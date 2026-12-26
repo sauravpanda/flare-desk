@@ -9,6 +9,8 @@ export type PairedPhone = {
   /** The Tailscale login it was paired with. */
   login: string;
   mayApprove: boolean;
+  /** It wants to approve notes, and the laptop has to compare the numbers. */
+  asksToApprove: boolean;
   pairedAt: number;
   lastSeen: number | null;
   revokedAt: number | null;
@@ -134,8 +136,6 @@ export type RemoteApproval = {
   /** Why it has to be approved on the laptop. */
   laptopOnly:
     | "not-allowed"
-    /** It may, but the laptop has no approval key from it yet. */
-    | "needs-key"
     | "replaces-file"
     | "folder-not-shared"
     | "not-offered"

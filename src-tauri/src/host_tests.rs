@@ -841,6 +841,69 @@ async fn escaping_unknown_and_malformed_calls_are_rejected_without_ending_the_ta
     assert_eq!(done.tool_calls_used, 6);
 }
 
+/// The path is settled when the note is proposed. The write, and the check after
+/// an unknown outcome, use the one that the user saw.
+#[tokio::test]
+async fn a_note_is_written_and_looked_for_where_the_approval_said() {
+    let shared = Shared::new();
+    let runtime = ScriptedRuntime::new(vec![vec![
+        call("c0", "read_file", json!({"path": "notes.md"})),
+        call(
+            "c1",
+            "write_note",
+            json!({"path": "shared/shared/summary.md", "content": "Hello."}),
+        ),
+    ]]);
+    let host = Host::new(Database::new().open(), runtime).unwrap();
+    let grant = host.grant_folder(&shared.root()).unwrap();
+    let task = host.submit(with_tools(&grant)).unwrap();
+    settled(&host, &task.id).await;
+    let approval = host.snapshot().unwrap().approvals[0].clone();
+    assert_eq!(approval.target, "summary.md");
+    assert_eq!(approval.arguments["path"], "summary.md");
+    // Normalizing again would now give another answer.
+    std::fs::create_dir(shared.file("shared")).unwrap();
+    host.approve(&approval.id).unwrap();
+    settled(&host, &task.id).await;
+    assert_eq!(host.snapshot().unwrap().approvals[0].state, "applied");
+    let written = std::fs::read_to_string(shared.file("summary.md"));
+    assert_eq!(written.unwrap(), "Hello.");
+    let found = look(&approval, &grant).unwrap();
+    assert_eq!(found.status, CheckStatus::Matches);
+
+    // An approval from before that is not settled leads nowhere else.
+    std::fs::remove_dir(shared.file("shared")).unwrap();
+    let mut older = approval;
+    older.arguments["path"] = "shared/summary.md".into();
+    assert!(look(&older, &grant).is_err());
+}
+/// A name that hides something never reaches the approval card, whether the
+/// model or the user came up with it.
+#[tokio::test]
+async fn a_misleading_name_is_refused_before_anyone_is_asked() {
+    let shared = Shared::new();
+    let runtime = ScriptedRuntime::new(vec![
+        vec![
+            call("c0", "read_file", json!({"path": "notes.md"})),
+            call(
+                "c1",
+                "write_note",
+                json!({"path": "a\u{202e}txt.md", "content": "Hello."}),
+            ),
+        ],
+        vec![text("I couldn't save it.")],
+    ]);
+    let host = Host::new(Database::new().open(), runtime).unwrap();
+    let grant = host.grant_folder(&shared.root()).unwrap();
+    let request = with_tools(&grant);
+    let task = host.submit(request.clone()).unwrap();
+    let done = settled(&host, &task.id).await;
+    assert_eq!(done.state, Status::Completed, "{:?}", done.error);
+    assert!(host.snapshot().unwrap().approvals.is_empty());
+    let results = tool_messages(&host, &request.conversation.id);
+    assert!(results[1].is_error && results[1].content.contains("invisible character"));
+}
+
 #[tokio::test]
 async fn write_note_waits_for_approval_and_an_approval_applies_exactly_once() {
     let shared = Shared::new();

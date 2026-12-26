@@ -131,11 +131,16 @@ impl Default for Gateway {
 /// The name is shown in a system dialog, so it is one short line, without the
 /// invisible characters that reorder or break the text around them.
 pub(crate) fn valid_name(name: &str) -> bool {
-    let unsafe_to_show = |c: char| {
+    !name.trim().is_empty() && name.chars().count() <= 64 && shows_as_it_is(name)
+}
+/// Whether text looks like what it is: one line, with nothing invisible in it
+/// that reorders, breaks or hides something. The zero-width joiners are fine:
+/// some scripts and emoji need them.
+pub(crate) fn shows_as_it_is(text: &str) -> bool {
+    !text.chars().any(|c| {
         c.is_control()
-            || matches!(c, '\u{61c}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
-    };
-    !name.trim().is_empty() && name.chars().count() <= 64 && !name.chars().any(unsafe_to_show)
+            || matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{e0000}'..='\u{e007f}')
+    })
 }
 pub(crate) fn valid_key(key: &str) -> bool {
     unhex(key).is_some_and(|bytes| bytes.len() == 65 && bytes[0] == 4)

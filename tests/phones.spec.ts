@@ -106,7 +106,10 @@ class Laptop {
         return;
       case "phones_ask_approving":
         // The user answers in the laptop's own dialog.
-        find(args.id).mayApprove = this.allows;
+        Object.assign(find(args.id), {
+          mayApprove: this.allows,
+          asksToApprove: false,
+        });
         return;
       case "phones_stop_approving":
         find(args.id).mayApprove = false;
@@ -252,20 +255,25 @@ test("only the laptop's own question lets a phone approve notes", async ({
   const laptop = new Laptop(page).on(phone("a", "Alex's iPhone"));
   await laptop.open();
   const row = section(page).getByRole("listitem");
-  const allow = button(page, "Let Alex's iPhone approve notes");
-  await expect(row).not.toContainText("May approve notes");
+  const compare = button(page, "Compare the numbers with Alex's iPhone");
+  await expect(row).toBeVisible();
+  // Nothing to answer until the phone asks.
+  await expect(compare).toHaveCount(0);
+  const asks = () => (laptop.status.phones[0].asksToApprove = true);
+  asks();
+  await expect(row).toContainText("Asks to approve notes");
   // The user says no there, and nothing here claims otherwise.
-  await allow.click();
+  await compare.click();
   await expect.poll(() => laptop.count("phones_ask_approving")).toBe(1);
-  await expect(allow).toBeEnabled();
-  await expect(row).not.toContainText("May approve notes");
+  await expect(compare).toHaveCount(0);
+  await expect(row).not.toContainText("approve notes");
 
   laptop.allows = true;
-  await allow.click();
+  asks();
+  await compare.click();
   await expect(row).toContainText("May approve notes");
   await button(page, "Stop Alex's iPhone from approving notes").click();
   await expect(row).not.toContainText("May approve notes");
-  await expect(allow).toBeVisible();
   expect(laptop.count("phones_ask_approving")).toBe(2);
 });
 
