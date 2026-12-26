@@ -2918,7 +2918,7 @@ html.scanning #root {
   padding: 6px 12px;
   border-left: 2px solid var(--border-subtle);
   color: var(--text-secondary);
-  font-size: 12px;
+  font-size: calc(12px + var(--larger));
 }
 .mail-used p {
   display: flex;
@@ -2971,7 +2971,7 @@ html.scanning #root {
   border-radius: 5px;
   background: transparent;
   color: var(--accent);
-  font-size: 11px;
+  font-size: calc(11px + var(--larger));
 }
 .mail-used button:hover {
   border-color: var(--border-accent);
