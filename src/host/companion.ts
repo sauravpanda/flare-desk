@@ -308,6 +308,28 @@ class Laptop {
 export const pairedLaptop =
   isTauri() && isMobileDevice(navigator) ? new Laptop() : null;
 
+export type LockReport = {
+  verdict:
+    | "ready"
+    | "running"
+    | "refused"
+    | "not-unlocked"
+    | "not-locked"
+    | "signed"
+    | "failed";
+  /** How often the key was tried while the phone was locked. */
+  whileLocked: number;
+  error: string | null;
+};
+/**
+ * Tries a key while the phone is locked, for a person to see the result. Only
+ * debug builds for iOS answer; elsewhere the report is null.
+ */
+export const lockTest = {
+  report: () => invoke<LockReport | null>("lock_test_report").catch(() => null),
+  start: () => invoke<void>("lock_test_start"),
+};
+
 /** The camera, for the pairing code. Only the iOS app has it. */
 export const scanner =
   isTauri() && isMobileDevice(navigator) && !/Android/.test(navigator.userAgent)

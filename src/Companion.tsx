@@ -23,10 +23,12 @@ import {
 } from "lucide-react";
 import Markdown from "react-markdown";
 import {
+  lockTest,
   pairedLaptop,
   scanner,
   type LaptopNotice,
   type LaptopView,
+  type LockReport,
   type PairingStage,
   type RemoteApproval,
   type RemoteMessage,
@@ -586,6 +588,51 @@ function Forget({ name }: { name: string }) {
       )}
       <Alert text={error} />
     </div>
+  );
+}
+
+/** For a person with a real iPhone. docs/real-device-test.md has the steps. */
+function LockTest() {
+  const [report, setReport] = useState<LockReport | null>(null);
+  const { busy, error, run } = useAction();
+  const read = async () => setReport((await lockTest.report()) ?? null);
+  const running = report?.verdict === "running";
+  useEffect(() => {
+    void read();
+    if (!running) return;
+    const timer = setInterval(() => void read(), 1000);
+    return () => clearInterval(timer);
+  }, [running]);
+  if (!report) return null;
+  const times = `${report.whileLocked} ${report.whileLocked === 1 ? "try" : "tries"} while locked`;
+  const text = {
+    ready: "",
+    running: "Lock the phone now. Unlock it after 30 seconds.",
+    refused: `As it should be: iOS refused the key while the phone was locked, and it works again now (${times}).`,
+    "not-unlocked": `iOS refused the key while the phone was locked, but it was not tried again after that (${times}).`,
+    "not-locked":
+      "Not tested: the phone didn’t count as locked. It needs a passcode, and about 30 seconds.",
+    signed: `Wrong: the key could be used while the phone was locked (${times}).`,
+    failed: `Wrong: ${report.error ?? "the key failed."} (${times})`,
+  }[report.verdict];
+  return (
+    <section className="companion-key" aria-label="Debug test">
+      <button
+        type="button"
+        className="secondary"
+        disabled={busy || running}
+        onClick={() =>
+          void run(async () => {
+            await lockTest.start();
+            await read();
+          })
+        }
+      >
+        Debug: test the key while locked
+      </button>
+      <p role="status">{text}</p>
+      <Alert text={error} />
+    </section>
   );
 }
 
@@ -1201,6 +1248,7 @@ export default function Companion() {
             </small>
           </p>
         )}
+        <LockTest />
       </div>
     </div>
   );
