@@ -37,6 +37,20 @@ export type Message = {
   phone?: string;
   /** Assistant only: a file the app opened for this answer but read only the first part of. */
   partlyRead?: string;
+  /** The host's own notes only: the emails that the model got for the answer. */
+  mail?: MailSource[];
+};
+/** An email as the host recorded it. Its text is never stored. */
+export type MailSource = {
+  id: string;
+  name: string;
+  address: string;
+  /** The sender may be posing as someone else. */
+  suspicious?: boolean;
+  subject: string;
+  date: number;
+  /** The model didn't get all of its text. */
+  cut?: boolean;
 };
 export type Conversation = {
   id: string;

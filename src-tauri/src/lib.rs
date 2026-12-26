@@ -19,7 +19,6 @@ mod gateway;
 #[cfg(all(target_os = "macos", any(test, debug_assertions)))]
 mod gmail;
 #[cfg(all(target_os = "macos", any(test, debug_assertions)))]
-#[allow(dead_code)] // Until questions about mail use it.
 mod gmail_api;
 #[cfg(all(target_os = "macos", any(test, debug_assertions)))]
 mod gmail_auth;
@@ -38,7 +37,8 @@ mod laptop;
 #[cfg_attr(test, allow(dead_code))]
 mod lock_test;
 #[cfg(all(target_os = "macos", any(test, debug_assertions)))]
-#[allow(dead_code)] // The same.
+mod mail_question;
+#[cfg(all(target_os = "macos", any(test, debug_assertions)))]
 mod mail_text;
 mod models;
 mod note_request;
@@ -489,8 +489,10 @@ pub fn run() {
                 phone_access(app, host.clone());
             }
             #[cfg(all(target_os = "macos", debug_assertions, not(test)))]
-            if let Err(error) = gmail::commands::start(app) {
-                eprintln!("Gmail is off: {error}");
+            if let Ok(host) = &initialized {
+                if let Err(error) = gmail::commands::start(app, host) {
+                    eprintln!("Gmail is off: {error}");
+                }
             }
             #[cfg(all(mobile, debug_assertions))]
             if let Ok(host) = &initialized {
@@ -573,6 +575,10 @@ pub fn run() {
             gmail::commands::gmail_cancel,
             #[cfg(all(target_os = "macos", debug_assertions, not(test)))]
             gmail::commands::gmail_disconnect,
+            #[cfg(all(target_os = "macos", debug_assertions, not(test)))]
+            gmail::commands::gmail_ask,
+            #[cfg(all(target_os = "macos", debug_assertions, not(test)))]
+            gmail::commands::gmail_open,
             #[cfg(all(mobile, debug_assertions))]
             laptop::commands::companion_status,
             #[cfg(all(mobile, debug_assertions))]

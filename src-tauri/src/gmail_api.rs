@@ -52,6 +52,10 @@ impl Gmail {
     pub async fn read(&self, ids: &[String]) -> Result<Vec<Mail>, String> {
         self.fetch(&ids[..ids.len().min(MAX_READ)], true).await
     }
+    /// The same messages with headers and preview only.
+    pub async fn headers(&self, ids: &[String]) -> Result<Vec<Mail>, String> {
+        self.fetch(&ids[..ids.len().min(MAX_RESULTS)], false).await
+    }
     /// The headers of a conversation's messages, oldest first.
     pub async fn thread(&self, id: &str) -> Result<Vec<Mail>, String> {
         if !is_id(id) {
@@ -62,8 +66,8 @@ impl Gmail {
         Ok(messages.filter_map(mail).collect())
     }
     async fn fetch(&self, ids: &[String], full: bool) -> Result<Vec<Mail>, String> {
-        let each = ids.iter().map(|id| async move {
-            if !is_id(id) {
+        let each = ids.to_vec().into_iter().map(|id| async move {
+            if !is_id(&id) {
                 return Ok(None);
             }
             let query = if full {
@@ -72,7 +76,7 @@ impl Gmail {
                 headers_only()
             };
             match self.request(&format!("messages/{id}"), &query).await {
-                Ok(message) => Ok(mail(&message).filter(|mail| mail.id == *id)),
+                Ok(message) => Ok(mail(&message).filter(|mail| mail.id == id)),
                 // Deleted since the search, or far too large: go on without it.
                 Err(Failed::Gone | Failed::TooLarge) => Ok(None),
                 Err(Failed::Said(error)) => Err(error),

@@ -518,6 +518,7 @@ impl Store {
         {
             return Err("Stop this task before deleting its conversation.".into());
         }
+        let used_mail = crate::host::uses_mail(&self.snapshot_of(id)?.tasks, id);
         let tx = self.db.transaction().map_err(err)?;
         // A phone may still ask what became of a message to this conversation.
         // It did run, so the answer has to be "deleted" and not "unknown".
@@ -555,8 +556,70 @@ impl Store {
             .map_err(err)?;
         tx.commit().map_err(err)?;
         self.changed();
+        // What a mail said must not be left in the file's free space.
+        if used_mail {
+            self.compact()?;
+        }
         Ok(())
     }
+    /// Clears what came from mail out of every conversation, and out of the
+    /// file.
+    #[cfg_attr(any(not(target_os = "macos"), not(debug_assertions)), allow(dead_code))]
+    pub fn forget_mail(&mut self) -> Result<(), String> {
+        let Snapshot {
+            conversations,
+            tasks,
+            ..
+        } = self.snapshot()?;
+        let tx = self.db.transaction().map_err(err)?;
+        for mut c in conversations {
+            if forget_mail(&mut c, &tasks) {
+                let data = serde_json::to_string(&c).map_err(err)?;
+                let sql = "UPDATE conversations SET data=?2 WHERE id=?1";
+                tx.execute(sql, params![c.id, data]).map_err(err)?;
+            }
+        }
+        tx.commit().map_err(err)?;
+        self.changed();
+        self.compact()
+    }
+    /// Writes the database anew, without what was deleted from it, and empties
+    /// its log.
+    fn compact(&self) -> Result<(), String> {
+        let sql = "VACUUM; PRAGMA wal_checkpoint(TRUNCATE);";
+        self.db.execute_batch(sql).map_err(err)
+    }
+}
+/// In place of an answer that was cleared with the user's mail.
+pub const MAIL_FORGOTTEN: &str = "This answer was removed, because it came from your mail.";
+/// Takes the emails and every answer since the first use of mail out of a
+/// conversation, since later answers may repeat it. The user's own messages
+/// stay. Says whether the conversation used mail at all.
+pub fn forget_mail(c: &mut Conversation, tasks: &[Task]) -> bool {
+    let used = tasks.iter().filter(|t| t.mail && t.conversation_id == c.id);
+    let answers: std::collections::HashSet<_> = used.map(|t| &t.assistant_id).collect();
+    let first = c
+        .messages
+        .iter()
+        .position(|m| m.mail.is_some() || answers.contains(&m.id));
+    let Some(first) = first else {
+        return !answers.is_empty();
+    };
+    let since = c.messages.split_off(first);
+    let kept = since.into_iter().filter(|m| m.role != "tool");
+    c.messages.extend(kept.map(|m| {
+        if m.role == "user" && !m.is_host_note() {
+            return m;
+        }
+        Message {
+            id: m.id,
+            name: m.name,
+            interrupted: m.interrupted,
+            mail: m.mail.map(|_| Vec::new()),
+            ..Message::new(&m.role, MAIL_FORGOTTEN.into())
+        }
+    }));
+    true
 }
 /// A call the runtime couldn't read, saved as the text the model wrote. It has
 /// no tool name, so it can't match a tool and is always rejected.

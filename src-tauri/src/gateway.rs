@@ -2165,8 +2165,9 @@ impl Server {
         let text = {
             let store = self.host.store.lock().unwrap();
             Self::still(&store, phone, &[Capability::View])?;
-            let sql = "SELECT data FROM conversations WHERE id=?1";
-            texts(&store, sql, [conversation]).map_err(unavailable)?
+            // One with mail in it isn't there for a phone.
+            let sql = format!("SELECT data FROM conversations WHERE id=?1 AND NOT {USES_MAIL}");
+            texts(&store, &sql, [conversation]).map_err(unavailable)?
         };
         let title = text.first().map(|text| parse::<Title>(text)).transpose()?;
         Ok(title.map(|t| t.title))
@@ -2177,13 +2178,14 @@ impl Server {
         let ([task, conversation, approvals, grants], names, device) = {
             let store = self.host.store.lock().unwrap();
             let device = Self::asking(&store, phone, &[Capability::View])?;
-            let read = |sql| texts(&store, sql, [id]).map_err(unavailable);
+            let read = |sql: &str| texts(&store, sql, [id]).map_err(unavailable);
             let texts = [
                 read("SELECT data FROM tasks WHERE id=?1")?,
-                read(
+                read(&format!(
                     "SELECT data FROM conversations WHERE id=
-                     (SELECT json_extract(data,'$.conversationId') FROM tasks WHERE id=?1)",
-                )?,
+                     (SELECT json_extract(data,'$.conversationId') FROM tasks WHERE id=?1)
+                     AND NOT {USES_MAIL}"
+                ))?,
                 read("SELECT data FROM approvals WHERE task_id=?1 AND data<>'{}' ORDER BY rowid")?,
                 texts(&store, GRANTS, []).map_err(unavailable)?,
             ];
@@ -2312,6 +2314,9 @@ fn requested_by<'a>(task: &Task, names: &'a HashMap<String, String>) -> Option<&
     let remote = task.remote.as_ref()?;
     Some(names.get(&remote.device).map_or("A phone", |name| name))
 }
+/// Whether the user asked for their mail in a row of `conversations`.
+const USES_MAIL: &str = "EXISTS(SELECT 1 FROM tasks WHERE json_extract(tasks.data,'$.mail')
+     AND json_extract(tasks.data,'$.conversationId')=conversations.id)";
 /// The first column of every row, as text.
 fn texts(store: &Store, sql: &str, params: impl rusqlite::Params) -> Result<Vec<String>, String> {
     let mut rows = store.db.prepare(sql).map_err(err)?;

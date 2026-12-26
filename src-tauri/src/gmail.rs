@@ -482,15 +482,44 @@ impl Vault for Keychain {
 #[cfg(not(test))]
 pub mod commands {
     use super::*;
+    use crate::{
+        contract::{Submit, Task},
+        host::{mail::Mailbox, Host},
+        ManagedHost,
+    };
     use tauri::{AppHandle, Manager, State};
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 
     type Shared<'a> = State<'a, Arc<Gmail>>;
-    pub fn start(app: &tauri::App) -> Result<(), String> {
+    pub fn start(app: &tauri::App, host: &Host) -> Result<(), String> {
         let handle = app.handle().clone();
         let vault = Arc::new(Keychain::login(&app.config().identifier));
         let gmail = Gmail::new(Google::real()?, vault, move |page| open(&handle, page));
-        app.manage(Arc::new(gmail));
+        let gmail = Arc::new(gmail);
+        app.manage(gmail.clone());
+        let handle = app.handle().clone();
+        host.connect_mail(Mailbox::new(gmail, move |address| {
+            let handle = handle.clone();
+            Box::pin(async move {
+                let asked = tokio::task::spawn_blocking(move || may_send(&handle, &address));
+                asked.await.unwrap_or(false)
+            })
+        }));
         Ok(())
+    }
+    /// Asks in a system dialog, which the page can neither answer nor imitate.
+    fn may_send(app: &AppHandle, address: &str) -> bool {
+        let text = format!(
+            "The answer is made by the model server at {address}. For that, it gets the text of the emails that Flare Desk found.\n\nIf this server passes text on to another computer, your mail goes there too. A model that runs inside Flare Desk keeps it on this Mac.\n\nThis counts until you quit Flare Desk."
+        );
+        let dialog = app.dialog().message(text);
+        dialog
+            .title("Send text from your mail to this server?")
+            .buttons(MessageDialogButtons::OkCancelCustom(
+                "Send".into(),
+                "Don’t Send".into(),
+            ))
+            .blocking_show()
     }
     /// Opens a page in the user's default browser, without starting a program
     /// whose arguments others could read.
@@ -542,8 +571,44 @@ pub mod commands {
         Ok(())
     }
     #[tauri::command]
-    pub async fn gmail_disconnect(gmail: Shared<'_>) -> Result<Disconnected, String> {
-        gmail.disconnect().await
+    pub async fn gmail_disconnect(
+        gmail: Shared<'_>,
+        host: State<'_, ManagedHost>,
+    ) -> Result<Ended, String> {
+        let Disconnected { revoked } = gmail.disconnect().await?;
+        // The access is gone by now, whatever happens to the answers.
+        let host = host.get().cloned();
+        let cleared = match host {
+            Ok(host) => host.forget_mail().await.is_ok(),
+            Err(_) => false,
+        };
+        Ok(Ended { revoked, cleared })
+    }
+    #[derive(serde::Serialize)]
+    pub struct Ended {
+        revoked: bool,
+        /// The answers that came from mail are gone too.
+        cleared: bool,
+    }
+    /// The same as `desk_submit`, for a question about the user's mail.
+    #[tauri::command]
+    pub fn gmail_ask(host: State<'_, ManagedHost>, input: Submit) -> Result<Task, String> {
+        host.get()?.submit_about_mail(input)
+    }
+    /// Opens an email that an answer used, in the user's browser.
+    #[tauri::command]
+    pub async fn gmail_open(
+        app: AppHandle,
+        host: State<'_, ManagedHost>,
+        conversation_id: String,
+        id: String,
+    ) -> Result<(), String> {
+        let host = host.get()?.clone();
+        let page = host.mail_page(&conversation_id, &id).await?;
+        let opened = tokio::task::spawn_blocking(move || open(&app, &page));
+        opened
+            .await
+            .map_err(|_| "Your browser couldn’t be opened.")?
     }
 }
 

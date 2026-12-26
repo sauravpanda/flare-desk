@@ -1,6 +1,6 @@
 # Connecting your Gmail
 
-This guide makes a small Google Cloud project of your own, so that Flare Desk on your Mac can read your mail. It takes about ten minutes and costs nothing. Only debug builds of the app have Gmail so far. [Reading Gmail](gmail.md) says what the app does with your mail.
+This guide makes a small Google Cloud project of your own, so that Flare Desk on your Mac can read your mail. It takes about ten minutes and costs nothing. Only debug builds of the app for macOS have Gmail so far. [Reading Gmail](gmail.md) says what the app does with your mail.
 
 **Not yet tried with a real account.** The steps come from Google's documentation as read on 25 December 2026. Google changes these pages now and then, so a button may have another name. Steps marked with † are ones that Google's documentation doesn't fully describe.
 
@@ -52,9 +52,21 @@ In Flare Desk, open **Settings > Gmail**, enter both and choose **Save client**.
 
 macOS may ask whether Flare Desk may use its key in the Keychain, most likely after a new debug build. Allow it only if you just used Gmail in the app.
 
+## Asking
+
+1. Choose **Gmail** below the message box. It stays on for this conversation.
+2. Ask for something with a name or a word in it. For example: "What did Alex say about the invoice?", "Summarise this thread" or "What needs a reply?".
+3. Above the answer you see what was searched and which emails the model got. **Open in Gmail** shows an email in your browser.
+
+**Check the answer against the emails.** The models are small. They leave things out, and a stranger's mail can talk them into a false answer. In our tests the Better model did better than Fast. Never enter a password or pay because an answer says so.
+
+If you use a model server instead of a model in the app, Flare Desk asks before it sends any text from your mail there.
+
+A conversation that has used your mail can't use a folder, can't be saved as a note, and isn't shown on a paired phone.
+
 ## Disconnecting
 
-Choose **Disconnect** in **Settings > Gmail**. This ends the access at Google and deletes the key from your Mac. If the app says that Google didn't confirm it, remove the access yourself on Google's [connections page](https://myaccount.google.com/connections).
+Choose **Disconnect** in **Settings > Gmail**. This ends the access at Google and deletes the key from your Mac. It also removes every answer that used your mail, and all later answers in the same conversations. Your own messages stay. Copies in your backups are not removed. If the app says that Google didn't confirm it, remove the access yourself on Google's [connections page](https://myaccount.google.com/connections).
 
 To remove everything, also choose **Remove client**, and delete the project in the Google Cloud console.
 

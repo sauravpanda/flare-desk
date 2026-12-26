@@ -42,6 +42,8 @@ export type Task = {
   settings: Settings;
   /** The folder grant that enables tools for this task (desktop app only). */
   grantId?: string | null;
+  /** It was about the user's mail, so its conversation never gets a folder. */
+  mail?: boolean;
   modelStepsUsed?: number;
   toolCallsUsed?: number;
   /** A host-prepared action the user asked for ("Save as note"); no model step runs. */

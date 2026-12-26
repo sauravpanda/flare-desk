@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
-import { desktopTools } from "./client";
+import type { Submit, Task } from "./contract";
+import { desk, desktopTools } from "./client";
 
 /** What the host tells about the user's Gmail. It never holds a token. */
 export type GmailStatus = {
@@ -23,7 +24,25 @@ export const gmail = desktopTools
       /** Opens Google's page in the browser. The status says how it went. */
       signIn: () => invoke<void>("gmail_sign_in"),
       cancel: () => invoke<void>("gmail_cancel"),
-      /** Not revoked means that Google didn't confirm it. */
-      disconnect: () => invoke<{ revoked: boolean }>("gmail_disconnect"),
+      /**
+       * Not revoked means that Google didn't confirm it, and not cleared that
+       * answers from mail are still here.
+       */
+      disconnect: async () => {
+        const ended = await invoke<{ revoked: boolean; cleared: boolean }>(
+          "gmail_disconnect",
+        );
+        await desk.refresh();
+        return ended;
+      },
+      /** The same as `desk.submit`, for a question about the user's mail. */
+      ask: async (input: Submit) => {
+        const task = await invoke<Task>("gmail_ask", { input });
+        await desk.refresh();
+        return task;
+      },
+      /** Opens an email that an answer used, in the browser. */
+      open: (conversationId: string, id: string) =>
+        invoke<void>("gmail_open", { conversationId, id }),
     }
   : null;

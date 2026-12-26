@@ -118,6 +118,28 @@ pub struct Message {
     /// long and only its first part was read. Recorded by the host.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub partly_read: Option<String>,
+    /// The host's own notes only: the emails whose text the model got for the
+    /// answer that follows. Recorded by the host. Their text isn't stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mail: Option<Vec<MailSource>>,
+}
+/// An email that the model read, as Gmail names it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MailSource {
+    pub id: String,
+    pub thread: String,
+    pub name: String,
+    pub address: String,
+    /// The sender may be posing as someone else.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub suspicious: bool,
+    pub subject: String,
+    /// When Gmail got it, in milliseconds.
+    pub date: u64,
+    /// The model didn't get all of its text.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cut: bool,
 }
 impl Message {
     pub fn new(role: &str, content: String) -> Self {
@@ -134,6 +156,7 @@ impl Message {
             withheld: false,
             phone: None,
             partly_read: None,
+            mail: None,
             tool_call_id: None,
             name: None,
             is_error: false,
@@ -292,6 +315,10 @@ pub struct Task {
     /// this device. So it gets no folder and nothing the phone may not see.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub limited: bool,
+    /// The user asked for their mail. The conversation is then never shown to
+    /// a phone, never gets a folder, and loses its answers on a disconnect.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mail: bool,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

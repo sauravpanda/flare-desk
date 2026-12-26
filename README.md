@@ -118,7 +118,7 @@ Further reading:
 - [Task foundations](docs/task-foundations.md): task lifecycle, folder tools, storage and recovery
 - [Quality gates](docs/quality-gates.md): how models are evaluated, and what has not been validated
 - [On-device models](docs/on-device-models.md): engine limits, downloads and the catalog
-- [Reading Gmail](docs/gmail.md): the design for read-only mail, of which debug builds have the sign-in, and [how to connect it](docs/gmail-setup.md)
+- [Reading Gmail](docs/gmail.md): questions about your mail, read-only and in macOS debug builds only, and [how to connect it](docs/gmail-setup.md)
 - [Chrome extension](docs/chrome-extension.md): page capture, permissions, testing and distribution
 
 ## Roadmap

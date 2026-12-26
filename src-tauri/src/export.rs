@@ -5,7 +5,7 @@
 use crate::{
     contract::*,
     remote::REMOTE_KEY,
-    store::{validate_conversation, Store},
+    store::{forget_mail, validate_conversation, Store},
 };
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -97,7 +97,11 @@ pub fn export(store: &Store) -> Result<Export, String> {
         .collect::<Result<_, _>>()
         .map_err(storage)?;
     let mut conversations = snapshot.conversations;
-    conversations.iter_mut().for_each(detach_messages);
+    for c in &mut conversations {
+        detach_messages(c);
+        // A file is out of reach when the user disconnects Gmail.
+        forget_mail(c, &snapshot.tasks);
+    }
     let mut tasks = snapshot.tasks;
     tasks.iter_mut().for_each(detach);
     let mut approvals = snapshot.approvals;
@@ -227,6 +231,7 @@ pub fn import(store: &mut Store, file: Export) -> Result<ImportReport, String> {
     for c in file.conversations.iter().rev() {
         let mut c = c.clone();
         detach_messages(&mut c);
+        forget_mail(&mut c, &file.tasks);
         let existing: Option<String> = tx
             .query_row("SELECT data FROM conversations WHERE id=?1", [&c.id], |r| {
                 r.get(0)
@@ -236,6 +241,7 @@ pub fn import(store: &mut Store, file: Export) -> Result<ImportReport, String> {
         if let Some(existing) = existing {
             let mut existing: Conversation = serde_json::from_str(&existing).map_err(storage)?;
             detach_messages(&mut existing);
+            forget_mail(&mut existing, &file.tasks);
             let value = |c: &Conversation| serde_json::to_value(c).map_err(storage);
             if value(&existing)? == value(&c)? {
                 report.unchanged += 1;

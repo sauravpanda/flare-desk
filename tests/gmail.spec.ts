@@ -6,12 +6,36 @@ const settings = {
   systemPrompt: "Helpful",
   runtime: "http",
 };
+const emails = [
+  {
+    id: "a1",
+    thread: "t1",
+    name: "Alex Kim",
+    address: "alex@example.com",
+    subject: "Invoice 88 for the kitchen",
+    date: Date.UTC(2026, 2, 3, 12),
+  },
+  {
+    id: "a2",
+    thread: "t2",
+    name: "alex@example.com",
+    address: "alex@invoices.example",
+    suspicious: true,
+    subject: "",
+    date: Date.UTC(2026, 2, 2, 12),
+    cut: true,
+  },
+];
 /** Stands in for the Rust host, which owns the sign-in and the keys. */
 class Host {
   calls: { command: string; args: any }[] = [];
   /** Commands that fail, and what they say. */
   refuse: Record<string, string> = {};
   revoked = true;
+  cleared = true;
+  conversations: any[] = [];
+  tasks: any[] = [];
+  grants: any[] = [];
   status = {
     client: false,
     account: null as string | null,
@@ -28,8 +52,9 @@ class Host {
       return {
         version: 1,
         deviceId: "desktop",
-        conversations: [],
-        tasks: [],
+        conversations: this.conversations,
+        tasks: this.tasks,
+        grants: this.grants,
         settings,
       };
     if (command === "desk_models") return { models: [], freeBytes: 1 };
@@ -62,10 +87,47 @@ class Host {
         return;
       case "gmail_disconnect":
         Object.assign(this.status, { account: null, expired: false });
-        return { revoked: this.revoked };
+        return { revoked: this.revoked, cleared: this.cleared };
+      case "gmail_ask":
+      case "desk_submit":
+        return this.answer(args.input, command === "gmail_ask");
     }
   }
-  async open() {
+  /** What the host stores for a question that it has answered. */
+  private answer(input: any, mail: boolean) {
+    const message = (role: string, content: string, more = {}) => ({
+      id: crypto.randomUUID(),
+      role,
+      content,
+      ...more,
+    });
+    const note = message(
+      "assistant",
+      "Flare Desk searched Gmail for mail from “Alex” with “invoice” from the last year. The model got 2 emails.",
+      { name: "host", mail: emails },
+    );
+    const answer = message("assistant", "The invoice is 1,240 euros.");
+    const { conversation } = input;
+    this.conversations = [
+      {
+        ...conversation,
+        messages: [...conversation.messages, ...(mail ? [note] : []), answer],
+      },
+    ];
+    const task = {
+      id: crypto.randomUUID(),
+      conversationId: conversation.id,
+      assistantId: answer.id,
+      ownerDevice: "desktop",
+      state: "completed",
+      grantId: input.grantId,
+      settings,
+      mail,
+    };
+    this.tasks.push(task);
+    return task;
+  }
+  async open({ inSettings = true } = {}) {
     await this.page.exposeFunction(
       "gmailTestInvoke",
       (command: string, args: any) => {
@@ -91,6 +153,7 @@ class Host {
       route.fulfill({ json: { data: [{ id: "flare-local" }] } }),
     );
     await this.page.goto("/");
+    if (!inSettings) return;
     await this.page.getByRole("button", { name: "Settings v0.1" }).click();
   }
 }
@@ -178,4 +241,105 @@ test("shows a locked Keychain, but nothing in an app without Gmail", async ({
   host.refuse.gmail_status = "Flare Desk wasn't allowed to use the Keychain.";
   await page.getByRole("button", { name: "Settings v0.1" }).click();
   await expect(section(page).getByRole("alert")).toContainText("Keychain");
+});
+
+test("answers from mail and shows which emails were used", async ({ page }) => {
+  const host = new Host(page);
+  Object.assign(host.status, { client: true, account: "alex@example.com" });
+  host.grants = [
+    {
+      id: "g",
+      device: "desktop",
+      root: "/made-up",
+      label: "Notes",
+      createdAt: 1,
+      revokedAt: null,
+    },
+  ];
+  await host.open({ inSettings: false });
+  const toggle = page.getByRole("button", { name: "Gmail", exact: true });
+  await expect(toggle).toHaveAttribute("aria-pressed", "false");
+  await expect(
+    page.getByRole("button", { name: "Share folder" }),
+  ).toBeVisible();
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-pressed", "true");
+  // Never together with a folder.
+  await expect(page.getByRole("button", { name: "Share folder" })).toHaveCount(
+    0,
+  );
+  const box = page.getByRole("textbox", { name: "Message Flare" });
+  await box.fill("What did Alex say about the invoice?");
+  await box.press("Enter");
+  const used = page.getByRole("region", { name: "Emails used" });
+  await expect(used).toContainText("searched Gmail for mail from “Alex”");
+  const [first, second] = [0, 1].map((n) => used.getByRole("listitem").nth(n));
+  await expect(used).toContainText("Check the answer before you act on it.");
+  await expect(first).toContainText("Invoice 88 for the kitchen");
+  await expect(first).toContainText("Alex Kim <alex@example.com>");
+  await expect(first).toContainText("2026");
+  await expect(first).not.toContainText("Check this sender");
+  await expect(second).toContainText("Check this sender");
+  await expect(second).toContainText("alex@invoices.example");
+  await expect(second).toContainText("Only a part of it was read.");
+  const asked = host.calls.find((call) => call.command === "gmail_ask")!;
+  expect(asked.args.input.grantId).toBeNull();
+  expect(host.count("desk_submit")).toBe(0);
+
+  // The page names the email, and the host makes the address.
+  await first.getByRole("button", { name: /in Gmail$/ }).click();
+  const conversationId = asked.args.input.conversation.id;
+  expect(host.calls.at(-1)).toEqual({
+    command: "gmail_open",
+    args: { conversationId, id: "a1" },
+  });
+  host.refuse.gmail_open = "That email isn't in this conversation.";
+  await second.getByRole("button", { name: /in Gmail$/ }).click();
+  await expect(used.getByRole("alert")).toContainText("isn't in this");
+
+  // It stays on for this conversation. Off again, it still gets no folder.
+  await expect(toggle).toHaveAttribute("aria-pressed", "true");
+  await toggle.click();
+  await expect(page.getByRole("button", { name: "Share folder" })).toHaveCount(
+    0,
+  );
+  await box.fill("Thanks");
+  await box.press("Enter");
+  await expect.poll(() => host.count("desk_submit")).toBe(1);
+  await page.getByRole("button", { name: /^New conversation/ }).click();
+  await expect(toggle).toHaveAttribute("aria-pressed", "false");
+  await expect(
+    page.getByRole("button", { name: "Share folder" }),
+  ).toBeVisible();
+});
+
+test("offers no mail before an account is connected", async ({ page }) => {
+  const host = new Host(page);
+  host.status.client = true;
+  await host.open({ inSettings: false });
+  const toggle = page.getByRole("button", { name: "Gmail", exact: true });
+  await expect.poll(() => host.count("gmail_status")).toBeGreaterThan(0);
+  await expect(toggle).toHaveCount(0);
+  // It comes with the account.
+  await page.getByRole("button", { name: "Settings v0.1" }).click();
+  host.status.account = "alex@example.com";
+  await page.getByRole("button", { name: "Close settings" }).click();
+  await expect(toggle).toBeVisible();
+});
+
+test("says what disconnecting removes, and what it couldn't", async ({
+  page,
+}) => {
+  const host = new Host(page);
+  Object.assign(host.status, { client: true, account: "alex@example.com" });
+  host.cleared = false;
+  await host.open();
+  const gmail = section(page);
+  await gmail.getByRole("button", { name: "Disconnect…" }).click();
+  await expect(gmail).toContainText("Every answer that used your mail is");
+  await expect(gmail).toContainText("Copies in your backups are not removed");
+  await gmail.getByRole("button", { name: "Disconnect", exact: true }).click();
+  await expect(gmail.getByRole("status")).toContainText(
+    "Delete those conversations yourself.",
+  );
 });

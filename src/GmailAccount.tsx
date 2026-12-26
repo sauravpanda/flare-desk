@@ -108,12 +108,19 @@ export default function GmailAccount() {
   };
   const disconnect = () =>
     run(async () => {
-      const { revoked } = await gmail!.disconnect();
+      const { revoked, cleared } = await gmail!.disconnect();
       setAsking(false);
       setNotice(
-        revoked
-          ? "Gmail is disconnected."
-          : "Gmail is disconnected here, but Google didn’t confirm it. Remove Flare Desk at myaccount.google.com/connections too.",
+        [
+          revoked
+            ? "Gmail is disconnected."
+            : "Gmail is disconnected here, but Google didn’t confirm it. Remove Flare Desk at myaccount.google.com/connections too.",
+          cleared
+            ? ""
+            : "Answers from your mail couldn’t be removed. Delete those conversations yourself.",
+        ]
+          .filter(Boolean)
+          .join(" "),
       );
     });
 
@@ -156,7 +163,9 @@ export default function GmailAccount() {
         <div className="gmail-actions">
           <p>
             This ends Flare Desk’s access at Google and deletes its key from
-            this Mac.
+            this Mac. Every answer that used your mail is removed too, with all
+            later answers in the same conversation. Your own messages stay.
+            Copies in your backups are not removed.
           </p>
           <button
             type="button"
