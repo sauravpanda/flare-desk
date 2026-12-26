@@ -702,7 +702,6 @@ function Forget({ name }: { name: string }) {
   );
 }
 
-/** For a person with a real iPhone. docs/real-device-test.md has the steps. */
 /**
  * For a person with an iPhone, without a laptop. The page notices that it is
  * hidden in the same way as when it drops the connection to a laptop, so this
@@ -744,6 +743,7 @@ function ApprovalKeyTest() {
   );
 }
 
+/** For a person with a real iPhone. docs/real-device-test.md has the steps. */
 function LockTest() {
   const [report, setReport] = useState<LockReport | null>(null);
   const { busy, error, run } = useAction();
