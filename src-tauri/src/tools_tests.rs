@@ -636,6 +636,9 @@ fn a_note_needs_a_name_that_looks_like_what_it_is_but_reading_does_not() {
         "notes/a\u{200b}b.md",
         "no\u{2066}tes/ab.md",
         "notes/a\u{2028}b.md",
+        "notes/a\u{ad}b.md",
+        "notes/a\u{180e}b.md",
+        "notes/a\u{e0061}b.md",
     ] {
         let error = folder.note_target(odd).unwrap_err();
         assert!(!error.contains(odd), "{odd:?}");
@@ -644,6 +647,8 @@ fn a_note_needs_a_name_that_looks_like_what_it_is_but_reading_does_not() {
         "notes/Übersicht – 2026.md",
         "notes/会议 記録.txt",
         "メモ.md",
+        "می\u{200c}خواهم.md",
+        "👩\u{200d}🚀.md",
     ] {
         assert_eq!(folder.note_target(plain).unwrap(), plain);
     }

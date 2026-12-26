@@ -871,9 +871,13 @@ impl Server {
         })
     }
 }
-/// Whether the user allowed this phone to approve, with a key of its own.
+/// The key with which the user allowed this phone to approve.
+fn allowed_key(device: &Device) -> Option<&String> {
+    let key = device.approval_key.as_ref();
+    key.filter(|_| device.may(Capability::Approve))
+}
 fn approves(device: &Device) -> bool {
-    device.may(Capability::Approve) && device.approval_key.is_some()
+    allowed_key(device).is_some()
 }
 fn new_device(request: &PairingRequest, login: &str, now: u64) -> Device {
     Device {
@@ -947,8 +951,9 @@ impl Server {
         let mut offers = self.offers.lock().unwrap();
         let store = self.host.store.lock().unwrap();
         let device = Self::asking(&store, phone, needs)?;
-        if approves(&device) && device.approval_key.as_ref() == Some(key) {
-            return self.key_status(ApprovalKeyState::Allowed, Some(key), None, phone);
+        let allowed = allowed_key(&device);
+        if allowed == Some(key) {
+            return self.key_status(ApprovalKeyState::Allowed, allowed, None, allowed, phone);
         }
         // A key that has another use already is no proof of anything.
         let devices = store.devices().map_err(unavailable)?;
@@ -978,7 +983,8 @@ impl Server {
             }
         };
         drop(offers);
-        self.key_status(ApprovalKeyState::Waiting, Some(key), Some(challenge), phone)
+        let (state, challenge) = (ApprovalKeyState::Waiting, Some(challenge));
+        self.key_status(state, Some(key), challenge, allowed, phone)
     }
     /// What became of the key that this phone sent.
     fn offered_key(
@@ -988,6 +994,7 @@ impl Server {
     ) -> Result<ApprovalKeyStatus, ErrorCode> {
         let offers = self.offers.lock().unwrap();
         let device = Self::asking(&self.host.store.lock().unwrap(), phone, needs)?;
+        let allowed = allowed_key(&device);
         let offer = offers.get(&phone.id);
         let offer = offer.filter(|o| !o.is_over(&self.options) && o.device_key == phone.key);
         let (state, key, challenge) = match offer {
@@ -996,25 +1003,29 @@ impl Server {
                 let challenge = Some(offer.challenge.clone());
                 (ApprovalKeyState::Waiting, Some(&offer.key), challenge)
             }
-            None if approves(&device) => {
-                let key = device.approval_key.as_ref();
-                (ApprovalKeyState::Allowed, key, None)
-            }
+            None if allowed.is_some() => (ApprovalKeyState::Allowed, allowed, None),
             None => (ApprovalKeyState::None, None, None),
         };
-        self.key_status(state, key, challenge, phone)
+        self.key_status(state, key, challenge, allowed, phone)
     }
     fn key_status(
         &self,
         state: ApprovalKeyState,
         key: Option<&String>,
         challenge: Option<String>,
+        allowed: Option<&String>,
         phone: &Verified,
     ) -> Result<ApprovalKeyStatus, ErrorCode> {
         let sign = |text: &[u8]| self.sign(text);
-        let (key, host, nonce) = (key.cloned(), &self.host_id, &phone.nonce);
-        ApprovalKeyStatus::sign(state, key, challenge, host, &phone.id, nonce, sign)
-            .map_err(unavailable)
+        let status = ApprovalKeyStatus {
+            state,
+            public_key: key.cloned(),
+            challenge,
+            allowed_key: allowed.cloned(),
+            signature: String::new(),
+        };
+        let signed = status.signed(&self.host_id, &phone.id, &phone.nonce, sign);
+        signed.map_err(unavailable)
     }
     /// The phones whose keys wait for the user's answer.
     fn phones_offering(&self) -> HashSet<String> {

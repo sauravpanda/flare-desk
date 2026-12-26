@@ -81,6 +81,9 @@ impl Laptop {
         let status: ApprovalKeyStatus = self.send(call).await.read();
         let (host, key) = (self.host_id(), self.host_key());
         status.verify(&host, &phone.id, &nonce, &key).unwrap();
+        let mut forged = status.clone();
+        forged.allowed_key = Some(hex(&key));
+        assert!(forged.verify(&host, &phone.id, &nonce, &key).is_err());
         // It answers no other request.
         assert!(status.verify(&host, &phone.id, &[0; 16], &key).is_err());
         status
@@ -357,16 +360,34 @@ async fn a_new_approval_key_replaces_the_old_one_only_by_the_dialog() {
     let phone = laptop.approver().await;
     let old = laptop.device(&phone).approval_key;
     phone.new_approval_key();
-    laptop.offered(&phone).await;
+    let new = Some(phone.offer(&laptop).public_key);
+    // Whatever becomes of the new one, the phone learns that the old one counts.
+    let told = |status: ApprovalKeyStatus| (status.state, status.public_key, status.allowed_key);
+    use ApprovalKeyState::*;
+    let waiting = laptop.offered(&phone).await;
+    assert_eq!(told(waiting), (Waiting, new.clone(), old.clone()));
     assert_eq!(laptop.device(&phone).approval_key, old);
     let asked = laptop.access.approving_question(&phone.id).await.unwrap();
     let no = laptop.access.answer_approving(&asked, Answer::Refuse);
     no.await.unwrap();
+    let refused = laptop.asked_about(&phone).await;
+    assert_eq!(told(refused), (Refused, new.clone(), old.clone()));
     assert_eq!(laptop.device(&phone).approval_key, old);
+    laptop.pass(OFFER_MS + 1);
+    let over = laptop.asked_about(&phone).await;
+    assert_eq!(told(over), (Allowed, old.clone(), old.clone()));
     laptop.allows(&phone).await;
-    let new = Some(phone.offer(&laptop).public_key);
     assert_eq!(laptop.device(&phone).approval_key, new);
+    let changed = laptop.asked_about(&phone).await;
+    assert_eq!(told(changed), (Allowed, new.clone(), new.clone()));
     assert_ne!(new, old);
+    // "Stop approving" is told apart from all of these.
+    laptop.access.stop_approving(&phone.id).await.unwrap();
+    let stopped = laptop.asked_about(&phone).await;
+    assert_eq!(
+        told(stopped),
+        (ApprovalKeyState::None, Option::None, Option::None)
+    );
 }
 #[tokio::test]
 async fn an_approval_key_needs_its_own_proof_and_no_other_use() {

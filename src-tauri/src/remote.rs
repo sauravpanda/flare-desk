@@ -1190,33 +1190,29 @@ impl ApprovalKeyState {
 #[serde(rename_all = "camelCase")]
 pub struct ApprovalKeyStatus {
     pub state: ApprovalKeyState,
-    /// The key it is about. None for `none`.
+    /// The key it is about: the last one sent, while the laptop remembers it, or
+    /// else the one that counts. None for `none`.
     pub public_key: Option<String>,
     /// While it waits: random, and chosen after the laptop had the key. So
     /// nobody can look for a key that gives certain digits.
     pub challenge: Option<String>,
+    /// The key whose approvals count now, also while another one waits or after
+    /// it was refused. Without one, the phone can delete a key it had before.
+    pub allowed_key: Option<String>,
     pub signature: String,
 }
 impl ApprovalKeyStatus {
     /// `nonce` is the one of the request that is answered.
-    pub fn sign<E: From<AuthError>>(
-        state: ApprovalKeyState,
-        public_key: Option<String>,
-        challenge: Option<String>,
+    pub fn signed<E: From<AuthError>>(
+        mut self,
         host: &str,
         device: &str,
         nonce: &[u8; 16],
         sign: impl FnOnce(&[u8]) -> Result<Vec<u8>, E>,
     ) -> Result<Self, E> {
-        let mut status = Self {
-            state,
-            public_key,
-            challenge,
-            signature: String::new(),
-        };
-        let text = status.text(host, device, nonce)?;
-        status.signature = hex(&sign(text.as_bytes())?);
-        Ok(status)
+        let text = self.text(host, device, nonce)?;
+        self.signature = hex(&sign(text.as_bytes())?);
+        Ok(self)
     }
     pub fn verify(
         &self,
@@ -1253,6 +1249,7 @@ impl ApprovalKeyStatus {
             self.state.name(),
             self.public_key.as_deref().unwrap_or("-"),
             self.challenge.as_deref().unwrap_or("-"),
+            self.allowed_key.as_deref().unwrap_or("-"),
         ];
         signed_text(APPROVAL_KEY_STATUS, &fields)
     }
