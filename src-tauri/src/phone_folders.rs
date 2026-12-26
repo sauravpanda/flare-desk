@@ -34,15 +34,24 @@ pub struct PhoneFolder {
 /// Takes the place of an answer, so it stays in the conversation.
 const FOLDER_TAKEN: &str =
     "This answer was stopped, because the phone that asked may not use the folder any more.";
-/// Takes out all that the model has said since the last question. What the app
-/// itself said there stays, and so do the files' contents, which no phone gets.
+/// In place of the line that names the file which the app opened.
+const FILE_OPENED: &str = "Flare Desk read a file, because your message names it.";
+/// Takes out all that the model has said since the last question, and which files
+/// were read for it. What else the app itself said there stays, and so do the
+/// files' contents, which no phone gets.
 pub fn unsay(c: &mut Conversation) {
     let asked = |m: &Message| m.role == "user" && !m.is_host_note();
     let from = c.messages.iter().rposition(asked).unwrap_or(0);
     for m in &mut c.messages[from..] {
-        if m.role == "assistant" && m.name.as_deref() != Some(HOST_NOTE) {
+        m.sources.clear();
+        if m.role != "assistant" {
+            continue;
+        }
+        if m.name.as_deref() != Some(HOST_NOTE) {
             m.content.clear();
             m.cut_off = false;
+        } else if m.tool_calls.is_some() {
+            m.content = FILE_OPENED.into();
         }
     }
 }

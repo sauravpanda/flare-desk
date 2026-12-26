@@ -250,6 +250,15 @@ impl Folder {
             .components()
             .any(|part| part.as_os_str().as_encoded_bytes().starts_with(b"."))
     }
+    /// Whether a phone may know that there is anything at this path. Neither its
+    /// name nor a place it leads through may be hidden or outside: a link can
+    /// lead out of the folder and in again, and then a guessed name that is
+    /// right would get another answer than a wrong one.
+    fn is_open_to_phones(&self, named: &Path) -> bool {
+        let open = |place: PathBuf| place.starts_with(&self.root) && !self.is_hidden(&place);
+        let mut steps = named.ancestors().take_while(|p| p.starts_with(&self.root));
+        !self.is_hidden(named) && steps.all(|step| step.canonicalize().is_ok_and(open))
+    }
     /// Whether the user's message names this hidden file by the path it really
     /// has. The name of a link to it is not enough: the user may not know where
     /// the link goes.
@@ -323,12 +332,13 @@ impl Folder {
         check_relative(path)?;
         let path = &self.normalize(path);
         let missing = || format!("\"{path}\" was not found in the shared folder.");
-        let full = self.root.join(path).canonicalize().map_err(|_| missing())?;
+        let named = self.root.join(path);
+        let full = named.canonicalize().map_err(|_| missing())?;
+        if self.phone && !self.is_open_to_phones(&named) {
+            return Err(missing());
+        }
         if !full.starts_with(&self.root) {
             return Err(Self::outside(path));
-        }
-        if self.phone && self.is_hidden(&full) {
-            return Err(missing());
         }
         Ok(full)
     }

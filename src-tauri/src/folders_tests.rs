@@ -485,37 +485,104 @@ async fn earlier_steps_are_hidden_too() {
         let task = server.view(&task, &phone.verified()).unwrap();
         text_of(&task).contains(text)
     };
-    assert!(shown("Alex leads"));
+    assert!(shown("Alex leads") && shown("plan.md"));
     laptop.quietly_takes_folders(&phone);
-    assert!(!shown("Alex leads"));
+    assert!(!shown("Alex leads") && !shown("plan.md"));
     assert!(shown("Who leads?"));
     laptop.says(&["So"]);
     laptop.ended().await;
-    assert!(!shown("Alex leads") && shown("This answer was stopped"));
+    assert!(!shown("Alex leads") && !shown("plan.md"));
+    assert!(shown("This answer was stopped"));
 }
 /// "There is no file" is the answer for a hidden one too, and for a link to one.
 #[tokio::test]
 async fn a_phone_is_never_told_that_a_hidden_file_exists() {
+    let garden = Garden::new();
+    let inside = garden.0.join("Garden");
+    std::fs::create_dir(inside.join(".secret")).unwrap();
+    std::fs::write(inside.join(".secret/in.md"), "TOKEN").unwrap();
+    std::fs::write(inside.join(".secret.md"), "TOKEN").unwrap();
+    std::fs::write(garden.0.join("Kitchen/.key.md"), "TOKEN").unwrap();
+    #[cfg(unix)]
+    for (to, link) in [
+        ("plan.md", ".link.md"),
+        ("../plan.md", ".secret/link.md"),
+        ("../Kitchen/menu.md", ".outside.md"),
+        ("../Kitchen", "kitchen"),
+        ("..", "up"),
+    ] {
+        std::os::unix::fs::symlink(to, inside.join(link)).unwrap();
+    }
+    // Each is asked about like one that isn't there. The model looks too.
+    for (there, absent) in [
+        (".secret.md", ".absent.md"),
+        (".secret/in.md", ".absent/in.md"),
+        (".link.md", ".absent.md"),
+        (".secret/link.md", ".secret/absent.md"),
+        (".outside.md", ".absent.md"),
+        ("kitchen/.key.md", "kitchen/.nokey.md"),
+        ("kitchen/menu.md", "kitchen/nomenu.md"),
+        ("up/Kitchen/menu.md", "up/Attic/menu.md"),
+        ("up/Garden/.link.md", "up/Attic/.link.md"),
+    ] {
+        // One laptop would get more questions than it takes at once.
+        let laptop = Laptop::on().await;
+        let phone = laptop.phone();
+        let shared = laptop.shares(&garden, "Garden");
+        laptop.allows_folder(&phone, &shared).await;
+        let mut seen = Vec::new();
+        for name in [there, absent] {
+            laptop.says(&[format!("call read_file {name}").leak(), END, "Hm.", END]);
+            let text = format!("What does {name} say?");
+            let task = laptop.asks(&phone, &text, &shared).await.summary.id;
+            laptop.ended().await;
+            let shown = laptop.on_phone(&phone, &task).await;
+            let shown = shown.messages.iter().map(|m| {
+                let text = m.text.replace(name, "X");
+                (
+                    m.role,
+                    text,
+                    m.unread_file.clone(),
+                    m.sources.clone(),
+                    m.failed,
+                )
+            });
+            let stored = laptop.said_in(&task);
+            let given = stored.iter().map(|m| m.content.replace(name, "X"));
+            seen.push((shown.collect::<Vec<_>>(), given.collect::<Vec<_>>()));
+        }
+        assert!(
+            text_of(&seen[0].0).contains("There is no file called"),
+            "{there}"
+        );
+        assert_eq!(seen[0], seen[1], "{there}");
+    }
+}
+/// The line about a file that the app opened, and the names of what was read.
+#[tokio::test]
+async fn a_stopped_answer_does_not_say_what_was_read() {
     let (garden, laptop) = (Garden::new(), Laptop::on().await);
     let phone = laptop.phone();
     let shared = laptop.shares(&garden, "Garden");
-    std::fs::write(garden.0.join("Garden/.secret.md"), "TOKEN").unwrap();
     laptop.allows_folder(&phone, &shared).await;
-    let mut shown = Vec::new();
-    for name in [".secret.md", ".absent.md"] {
-        laptop.says(&["Hm.", END]);
-        let text = format!("What does {name} say?");
-        let task = laptop.asks(&phone, &text, &shared).await.summary.id;
-        laptop.ended().await;
-        let task = laptop.on_phone(&phone, &task).await;
-        let said = task.messages.iter().map(|m| {
-            let unread = m.unread_file.is_some();
-            (m.role, m.text.replace(name, "X"), unread)
-        });
-        shown.push(said.collect::<Vec<_>>());
-    }
-    assert!(text_of(&shown[0]).contains("There is no file called"));
-    assert_eq!(shown[0], shown[1]);
+    laptop.says(&["Alex leads"]);
+    let asked = laptop.asks(&phone, "Who leads, says notes.md?", &shared);
+    let task = asked.await.summary.id;
+    eventually("it speaks", || {
+        laptop.said_in(&task).last().unwrap().content == "Alex leads"
+    })
+    .await;
+    let server = laptop.server();
+    let shown = || text_of(&server.view(&task, &phone.verified()).unwrap().messages);
+    let named = |text: String| text.matches("notes.md").count();
+    // In the question, in the app's own line and in the sources.
+    assert_eq!(named(shown()), 3);
+    laptop.quietly_takes_folders(&phone);
+    assert_eq!(named(shown()), 1);
+    laptop.says(&["."]);
+    laptop.ended().await;
+    assert_eq!(named(shown()), 1);
+    assert!(shown().contains("This answer was stopped"));
 }
 /// The last look before a file is opened, when nothing else has noticed.
 #[tokio::test]
