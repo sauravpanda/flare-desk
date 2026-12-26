@@ -2504,6 +2504,45 @@ dialog.save-note textarea {
 .companion-bar .companion-error {
   color: var(--danger-text);
 }
+.note-review dl {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+}
+.note-review dl > div {
+  display: grid;
+  grid-template-columns: 60px 1fr;
+  gap: 8px;
+}
+.note-review dt {
+  color: var(--text-secondary);
+}
+.note-review dd {
+  margin: 0;
+  color: var(--text-strong);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.note-review .approval-source,
+.note-review .approval-actions {
+  padding: 0;
+}
+/* All of it: nothing is approved that has to be scrolled to inside a box. */
+.note-review pre {
+  margin: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--code-surface);
+  font-size: 13px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.note-review .approval-actions {
+  flex-wrap: wrap;
+  padding-bottom: calc(var(--safe-bottom, 0px) + 12px);
+}
 .companion-back {
   display: inline-flex;
   align-items: center;
