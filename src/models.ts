@@ -145,6 +145,22 @@ export function isActiveModel(entry: ModelEntry, settings: Settings) {
   return !!path && settings.runtime === "native" && settings.modelPath === path;
 }
 
+/** The name of the listed model whose file this is; none for the user's own. */
+export async function catalogName(path: string | null | undefined) {
+  if (!path) return;
+  const view = await modelStore?.list().catch(() => undefined);
+  return view?.models.find(
+    (m) => (m.installed?.model ?? m.damaged?.paths.model) === path,
+  )?.name;
+}
+
+/** Bytes already here from a download that stopped, or 0. */
+export function partlyDownloaded(entry: ModelEntry) {
+  return ["paused", "failed"].includes(entryStatus(entry))
+    ? (entry.download?.received ?? 0)
+    : 0;
+}
+
 /** Loads an installed model into the engine, then makes it the one Flare uses. */
 export async function activate(entry: ModelEntry, settings: Settings) {
   if (!entry.installed || !nativeModels)

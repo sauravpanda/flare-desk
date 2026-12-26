@@ -86,3 +86,31 @@ test("a reply appears as the server generates it, and a stop frees the composer"
     server.stop();
   }
 });
+
+test("a reply cut off by the length limit says so, and a finished one doesn't", async ({
+  page,
+}) => {
+  const server = await streamingServer();
+  const note = page.getByText("this reply reached its length limit");
+  const status = page.locator(".task-status");
+  try {
+    await open(page, server.url);
+    await send(page, "Tell me a story");
+    await expect.poll(() => server.replies.length).toBe(1);
+    server.replies[0].end(
+      delta("He looked at the sea, and") + end.replace("stop", "length"),
+    );
+    await expect(note).toBeVisible();
+    await expect(status).toContainText("stopped at the length limit");
+    await expect(status).not.toContainText("completed");
+
+    await send(page, "Continue");
+    await expect.poll(() => server.replies.length).toBe(2);
+    server.replies[1].end(delta("smiled.") + end);
+    await expect(status).toContainText("completed");
+    // The first reply still says it; the second doesn't.
+    await expect(note).toHaveCount(1);
+  } finally {
+    server.stop();
+  }
+});

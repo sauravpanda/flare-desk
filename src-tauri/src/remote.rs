@@ -144,6 +144,9 @@ pub struct RemoteMessage {
     /// pages, because a phone asked. It may not know what they say.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub withheld: bool,
+    /// Answers only: the reply stopped at its length limit.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cut_off: bool,
     /// An attached web page, without its text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page: Option<RemotePage>,
@@ -424,6 +427,7 @@ fn message(m: &Message) -> RemoteMessage {
             .clone()
             .filter(|_| role == RemoteRole::Assistant),
         withheld: m.withheld && role == RemoteRole::Assistant,
+        cut_off: m.cut_off && role == RemoteRole::Assistant,
         page: page(m),
     }
 }
