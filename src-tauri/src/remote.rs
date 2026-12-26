@@ -888,7 +888,7 @@ fn signed_text(purpose: &str, fields: &[&str]) -> Result<String, AuthError> {
     Ok(text)
 }
 /// Verifies a signature over `text`. The key is an uncompressed P-256 point.
-fn verify(text: &str, signature: &[u8], public_key: &[u8]) -> Result<(), AuthError> {
+pub(crate) fn verify(text: &str, signature: &[u8], public_key: &[u8]) -> Result<(), AuthError> {
     use ring::signature::{UnparsedPublicKey, ECDSA_P256_SHA256_ASN1};
     UnparsedPublicKey::new(&ECDSA_P256_SHA256_ASN1, public_key)
         .verify(text.as_bytes(), signature)

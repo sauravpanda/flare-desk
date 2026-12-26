@@ -379,6 +379,8 @@ export type LockReport = {
 export const lockTest = {
   report: () => invoke<LockReport | null>("lock_test_report").catch(() => null),
   start: () => invoke<void>("lock_test_start"),
+  /** Makes an approval key, asks the user, signs once, and deletes the key. */
+  approvalKey: () => invoke<void>("approval_key_test"),
 };
 
 /** The camera, for the pairing code. Only the iOS app has it. */
