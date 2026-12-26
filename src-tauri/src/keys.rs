@@ -627,6 +627,8 @@ pub struct InMemory {
     pub asked: std::sync::Mutex<Vec<String>>,
     /// The user says no.
     pub refuse: std::sync::atomic::AtomicBool,
+    /// Called before each signature that needs no consent.
+    pub signing: std::sync::Mutex<Option<Box<dyn Fn() + Send>>>,
 }
 #[cfg(test)]
 impl KeyStore for InMemory {
@@ -649,6 +651,9 @@ impl KeyStore for InMemory {
     }
     fn sign(&self, id: &KeyId, text: &[u8], consent: Consent) -> Result<Vec<u8>, KeyError> {
         check_consent(id, consent)?;
+        if let (Consent::NotNeeded, Some(signing)) = (consent, &*self.signing.lock().unwrap()) {
+            signing();
+        }
         let keys = self.keys.lock().unwrap();
         let key = keys.get(id).ok_or(KeyError::Missing)?;
         if let Consent::Ask(reason) = consent {

@@ -405,6 +405,9 @@ pub struct Approval {
     pub state: String,
     pub created_at: u64,
     pub decided_at: Option<u64>,
+    /// The paired phone that decided; none means this device.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decided_by: Option<DecidedBy>,
     /// The model proposed this note without any read tool having returned a
     /// result in the conversation; the card says so.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -416,6 +419,17 @@ pub struct Approval {
     /// The user's latest message does not ask for a note (note_request.rs).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unrequested: bool,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DecidedBy {
+    /// The phone's ID in this device's list of paired phones.
+    pub device: String,
+    /// The phone's ID for this decision, so that a repeat is recognized.
+    pub operation: String,
+    /// The hash of the request that approved it, as it was accepted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<String>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -438,8 +452,8 @@ pub struct Snapshot {
     pub grants: Vec<Grant>,
     #[serde(default)]
     pub approvals: Vec<Approval>,
-    /// The names of the phones that wrote a message here, by ID, also of those
-    /// that were removed.
+    /// The names of the phones that wrote a message or decided about an action
+    /// here, by ID, also of those that were removed.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub phones: std::collections::BTreeMap<String, String>,
 }

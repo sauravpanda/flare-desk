@@ -2,10 +2,13 @@
 //! can start a pairing and remove a phone, but only the user can let one in:
 //! the question is a system dialog that the host opens and the page can't
 //! answer.
-use crate::gateway::{Answer, PairingQuestion, PhoneAccess, PhoneStatus, Setup};
+use crate::gateway::{Answer, ApprovingQuestion, PairingQuestion, PhoneAccess, PhoneStatus, Setup};
 use qrcode::{Color, EcLevel, QrCode};
 use serde::Serialize;
-use std::sync::Arc;
+use std::{
+    sync::{Arc, Mutex, TryLockError},
+    time::{Duration, Instant},
+};
 use tauri::{AppHandle, Manager};
 use tauri_plugin_dialog::{
     DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult,
@@ -54,6 +57,26 @@ pub async fn phones_remove(app: AppHandle, id: String) -> Result<(), String> {
 #[tauri::command]
 pub async fn phones_reset(app: AppHandle) -> Result<(), String> {
     access(&app)?.reset().await
+}
+/// Asks the user about the approval key that this phone sent. It only opens the
+/// question: the answer comes from the system dialog.
+#[tauri::command]
+pub async fn phones_ask_approving(app: AppHandle, id: String) -> Result<(), String> {
+    let access = access(&app)?;
+    let asked = access.approving_question(&id).await?;
+    let question = move || ask_approving(&app, &access, &asked);
+    tauri::async_runtime::spawn_blocking(question)
+        .await
+        .map_err(|_| "The question couldn't be asked.")?
+}
+#[tauri::command]
+pub async fn phones_stop_approving(app: AppHandle, id: String) -> Result<(), String> {
+    access(&app)?.stop_approving(&id).await
+}
+/// Clears away a request that can't be allowed any more.
+#[tauri::command]
+pub async fn phones_dismiss_request(app: AppHandle, id: String) -> Result<(), String> {
+    access(&app)?.dismiss_request(&id).await
 }
 #[tauri::command]
 pub async fn phones_end_pairing(app: AppHandle) -> Result<(), String> {
@@ -115,14 +138,16 @@ fn buttons() -> MessageDialogButtons {
 
 /// Asks the user about a phone that used the code. Runs on its own thread.
 fn ask(app: &AppHandle, access: &PhoneAccess, question: &PairingQuestion) {
-    let answer = put(app, question);
+    let title = "Pair this phone with Flare Desk?";
+    let answer = put(app, title, message(question), true).unwrap_or(Answer::Refuse);
     let answered = access.answer_pairing(&question.pairing, answer);
     // It fails when the time ran out or the pairing was closed meanwhile. A
     // refusal needs no more words then, but someone who allowed it must know.
-    if let (Err(error), true) = (
-        tauri::async_runtime::block_on(answered),
-        answer != Answer::Refuse,
-    ) {
+    let answered = tauri::async_runtime::block_on(answered);
+    let (Answer::Allow, Err(error)) = (answer, answered) else {
+        return;
+    };
+    let _ = alone(true, || {
         let mut dialog = app.dialog().message(error);
         if let Some(window) = app.get_webview_window(WINDOW) {
             dialog = dialog.parent(&window);
@@ -131,44 +156,105 @@ fn ask(app: &AppHandle, access: &PhoneAccess, question: &PairingQuestion) {
             .title("The phone was not paired")
             .kind(MessageDialogKind::Error)
             .blocking_show();
-    }
+    });
 }
-/// The question belongs to Desk's window. Without one, macOS would show it from
-/// another process, where it stays after Desk has quit.
-fn put(app: &AppHandle, question: &PairingQuestion) -> Answer {
-    let Some(window) = app.get_webview_window(WINDOW) else {
-        return Answer::Refuse;
+/// Asks whether the phone with these digits may approve notes. The answer goes
+/// back with the question, so it can't count for another key.
+fn ask_approving(
+    app: &AppHandle,
+    access: &PhoneAccess,
+    question: &ApprovingQuestion,
+) -> Result<(), String> {
+    let title = "Let this phone approve notes?";
+    // A page could ask again and again, so it doesn't wait for its turn.
+    let answer = put(app, title, approving_message(question), false)?;
+    tauri::async_runtime::block_on(access.answer_approving(question, answer))
+}
+fn approving_message(question: &ApprovingQuestion) -> String {
+    let replaces = if question.replaces {
+        "This phone may approve notes already. Allowing this replaces the key it uses now.\n\n"
+    } else {
+        ""
     };
-    // The user has to see it. If this fails, it is still there to be found.
-    let _ = window.unminimize();
-    let _ = window.set_focus();
-    let pressed = app
-        .dialog()
-        .message(message(question))
-        .title("Pair this phone with Flare Desk?")
-        .kind(MessageDialogKind::Warning)
-        .buttons(buttons())
-        .parent(&window)
-        .blocking_show_with_result();
-    answer(&pressed)
+    format!(
+        "Does your phone show {}?\n\n\
+         Phone: “{}”\nTailscale login: {}\nPaired: {}\n\n{replaces}\
+         If the numbers differ, or you didn’t just start this on the phone, don’t allow it. \
+         The phone can then let a task create a new note in a folder you shared, \
+         while you are away from this laptop. It shows the whole note and \
+         asks for Face ID or the passcode each time. \
+         Replacing a file always needs this laptop.",
+        spaced(&question.digits),
+        question.name,
+        question.login,
+        question.paired
+    )
+}
+fn spaced(digits: &str) -> String {
+    let (first, last) = digits.split_at(digits.len() / 2);
+    format!("{first} {last}")
+}
+/// Between two dialogs. The second click of a double click on one must not press
+/// a button of the next, which is in the same place.
+const PAUSE: Duration = Duration::from_millis(1500);
+/// Shows one dialog at a time, whatever it asks, with a pause after each. If
+/// another one is open, it waits for that or fails.
+fn alone<T>(wait: bool, show: impl FnOnce() -> T) -> Result<T, String> {
+    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+    let mut last = if wait {
+        LAST.lock().unwrap_or_else(|e| e.into_inner())
+    } else {
+        match LAST.try_lock() {
+            Ok(last) => last,
+            Err(TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(TryLockError::WouldBlock) => {
+                return Err("Answer the question that is already open first.".into())
+            }
+        }
+    };
+    if let Some(closed) = *last {
+        std::thread::sleep(PAUSE.saturating_sub(closed.elapsed()));
+    }
+    let answer = show();
+    *last = Some(Instant::now());
+    Ok(answer)
+}
+/// Asks a question that only the Allow button answers with yes. It belongs to
+/// Desk's window. Without one, macOS would show it from another process, where it
+/// stays after Desk has quit.
+fn put(app: &AppHandle, title: &str, message: String, wait: bool) -> Result<Answer, String> {
+    let window = app.get_webview_window(WINDOW);
+    let window = window.ok_or("Flare Desk has no window to ask in.")?;
+    alone(wait, || {
+        // The user has to see it. If this fails, it is still there to be found.
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+        let pressed = app
+            .dialog()
+            .message(message)
+            .title(title)
+            .kind(MessageDialogKind::Warning)
+            .buttons(buttons())
+            .parent(&window)
+            .blocking_show_with_result();
+        answer(&pressed)
+    })
 }
 fn message(question: &PairingQuestion) -> String {
-    let (first, last) = question.digits.split_at(question.digits.len() / 2);
     format!(
-        "Does your phone show {first} {last}?\n\n\
+        "Does your phone show {}?\n\n\
          Phone: “{}”\nTailscale login: {}\n\n\
          If the numbers differ, or you didn’t just scan the code, don’t allow it. \
          A paired phone can read your conversations here and stop tasks.",
-        question.name, question.login
+        spaced(&question.digits),
+        question.name,
+        question.login
     )
 }
-/// Anything but a press of the Allow button refuses. Approving notes from a
-/// phone is a question of its own, which comes with that feature.
+/// Anything but a press of the Allow button refuses.
 fn answer(pressed: &MessageDialogResult) -> Answer {
     match pressed {
-        MessageDialogResult::Custom(label) if label == ALLOW => {
-            Answer::Allow { may_approve: false }
-        }
+        MessageDialogResult::Custom(label) if label == ALLOW => Answer::Allow,
         _ => Answer::Refuse,
     }
 }
@@ -193,14 +279,16 @@ mod tests {
         })
     }
     #[test]
-    fn only_the_allow_button_lets_a_phone_in() {
-        let allowed = Answer::Allow { may_approve: false };
-        assert_eq!(answer(&reported(MessageDialogResult::No)), allowed);
+    fn only_the_allow_button_allows() {
+        // Pairing and approving are both asked with these buttons, by `put`.
+        assert_eq!(answer(&reported(MessageDialogResult::No)), Answer::Allow);
         // The first button, which Return presses.
         assert_eq!(answer(&reported(MessageDialogResult::Yes)), Answer::Refuse);
         // The third button, and a dialog that ended without a press.
-        let dismissed = reported(MessageDialogResult::Cancel);
-        assert_eq!(answer(&dismissed), Answer::Refuse);
+        assert_eq!(
+            answer(&reported(MessageDialogResult::Cancel)),
+            Answer::Refuse
+        );
         for other in [
             MessageDialogResult::Yes,
             MessageDialogResult::No,
@@ -214,7 +302,7 @@ mod tests {
     /// The page can call every command in this list. None may answer a
     /// pairing, so a new one is added here only after checking that.
     #[test]
-    fn the_page_has_no_command_that_answers_a_pairing() {
+    fn the_page_has_no_command_that_answers_a_question() {
         let lib = include_str!("lib.rs");
         let commands = lib.split("phones::phones_").skip(1);
         let commands: Vec<_> = commands
@@ -231,14 +319,58 @@ mod tests {
             "reset",
             "pair",
             "end_pairing",
+            "ask_approving",
+            "stop_approving",
+            "dismiss_request",
         ];
         assert_eq!(commands, known);
         // Only the dialog's own function answers.
         let here = include_str!("phones.rs").split("mod tests").next().unwrap();
-        let (before, after) = here.split_once(".answer_pairing(").unwrap();
-        assert!(!after.contains(".answer_pairing("));
-        let inside = before.rsplit("\nfn ").next().unwrap();
-        assert!(inside.starts_with("ask("), "{inside}");
+        for (answer, asks) in [
+            (".answer_pairing(", "ask("),
+            (".answer_approving(", "ask_approving("),
+        ] {
+            let (before, after) = here.split_once(answer).unwrap();
+            assert!(!after.contains(answer));
+            let inside = before.rsplit("\nfn ").next().unwrap();
+            assert!(inside.starts_with(asks), "{inside}");
+            // Both only after the one function that shows a dialog.
+            assert!(inside.contains("put("), "{inside}");
+        }
+        // Every dialog is shown on its own.
+        for shows in [".blocking_show_with_result(", ".blocking_show("] {
+            let (before, after) = here.split_once(shows).unwrap();
+            assert!(!after.contains(shows));
+            let inside = before.rsplit("\nfn ").next().unwrap();
+            assert!(inside.contains("alone("), "{inside}");
+        }
+        // And both questions are asked with the same buttons.
+        assert_eq!(here.matches(".buttons(buttons())").count(), 1);
+    }
+    #[test]
+    fn dialogs_come_one_after_another_with_a_pause() {
+        let (tell, told) = std::sync::mpsc::channel();
+        let (close, closed) = std::sync::mpsc::channel::<()>();
+        let first = std::thread::spawn(move || {
+            alone(true, || {
+                tell.send(()).unwrap();
+                closed.recv().unwrap();
+                Instant::now()
+            })
+        });
+        told.recv().unwrap();
+        // The page's question doesn't wait. A phone that is being paired does.
+        assert!(alone(false, || ()).is_err());
+        let second = std::thread::spawn(|| alone(true, Instant::now));
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(!second.is_finished());
+        close.send(()).unwrap();
+        let ended = first.join().unwrap().unwrap();
+        let shown = second.join().unwrap().unwrap();
+        assert!(shown.duration_since(ended) >= PAUSE);
+        // Also when the question comes after the other one was closed.
+        let next = alone(false, Instant::now).unwrap();
+        assert!(next.duration_since(shown) >= PAUSE);
     }
     #[test]
     fn the_question_names_the_phone_its_login_and_the_digits() {
@@ -250,6 +382,16 @@ mod tests {
         });
         for part in ["482 913", "“Alex's iPhone”", "alex@example.com"] {
             assert!(text.contains(part), "{text}");
+        }
+    }
+    #[test]
+    fn the_approving_question_says_when_it_replaces_a_key() {
+        for replaces in [false, true] {
+            let text = approving_message(&ApprovingQuestion::example(replaces));
+            for part in ["482 913", "“Alex's iPhone”", "alex@example.com", "3 May"] {
+                assert!(text.contains(part), "{text}");
+            }
+            assert_eq!(text.contains("replaces the key it uses now"), replaces);
         }
     }
     #[test]

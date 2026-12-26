@@ -423,6 +423,13 @@ class FakeHost {
       content: `Flare Desk could not confirm this write. The user says ${approval.target} was ${saved ? "" : "not "}saved.`,
     });
   }
+  /** A paired phone answers, and the page hears of it as of any change. */
+  decidesOnPhone(approve: boolean) {
+    const approval = this.snapshot.approvals.at(-1);
+    this.decide(approve, approval.id);
+    approval.decidedAt = 2;
+    approval.decidedBy = { device: "phone-1", operation: "op-1" };
+  }
   private decide(approve: boolean, id: string) {
     const approval = this.snapshot.approvals.find((a: any) => a.id === id);
     if (approval.state !== "pending") throw "This action was already decided.";
@@ -619,6 +626,22 @@ test.describe("sharing a folder", () => {
     expect(conversation.messages[0].content).toBe("What does inbox.md say?");
   });
 
+  for (const [approve, text] of [
+    [true, "Approved on Alex's iPhone"],
+    [false, "Denied on Alex's iPhone"],
+  ] as const)
+    test(`says who decided about a note: ${text}`, async ({ page }) => {
+      host.snapshot.phones = { "phone-1": "Alex's iPhone" };
+      await host.attach(page);
+      await shareFolder(page);
+      await ask(page, "Summarize the plan");
+      await expect(card(page)).toBeVisible();
+      const by = page.getByText(/^(Approved|Denied) on /);
+      await expect(by).toHaveCount(0);
+      host.decidesOnPhone(approve);
+      await expect(by).toHaveText([text]);
+      await expect(card(page)).toHaveCount(0);
+    });
   test("says that retrying a phone's message doesn't use the folder", async ({
     page,
   }) => {
@@ -1182,6 +1205,14 @@ test.describe("a write whose result was never recorded", () => {
     await reopenAfterCrash(page);
     await expect(review(page)).toContainText(
       /You approved: create summary\.md in Garden, .*2026/,
+    );
+    host.snapshot.phones = { "phone-1": "Alex's iPhone" };
+    host.snapshot.approvals[0].decidedBy = {
+      device: "phone-1",
+      operation: "o",
+    };
+    await expect(review(page)).toContainText(
+      "Approved on Alex's iPhone: create summary.md in Garden",
     );
     await expect(review(page).getByRole("status")).toHaveText(
       host.check.message,
