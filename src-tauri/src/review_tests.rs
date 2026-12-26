@@ -32,6 +32,7 @@ fn view(task: RemoteTask) -> View {
         tasks: Vec::new(),
         more: false,
         busy: false,
+        folders: None,
         task: Some(Arc::new(task)),
         live: true,
         not_shown: None,

@@ -13,6 +13,7 @@ import {
   ArrowLeft,
   ArrowUp,
   Camera,
+  ChevronDown,
   ChevronRight,
   FilePen,
   FileX,
@@ -33,6 +34,7 @@ import {
   type NoteReview,
   type PairingStage,
   type RemoteApproval,
+  type RemoteFolder,
   type RemoteMessage,
   type RemoteState,
   type RemoteSummary,
@@ -82,6 +84,8 @@ function explain(error: unknown, laptop = "the laptop") {
       "This phone is signed in to Tailscale with another account.",
     revoked: `This phone was removed from ${laptop}.`,
     forbidden: `${laptop} doesn’t allow this phone to do that.`,
+    "folder-forbidden": `${laptop} doesn’t let this phone ask about that folder now. Choose another folder or none, or allow it there in Settings → Phones.`,
+    "folders-unavailable": `The model on ${laptop} can’t read folders. Send without a folder, or choose another model there.`,
     "not-found": `The task isn’t on ${laptop} any more.`,
     deleted: `The task isn’t on ${laptop} any more.`,
     "too-many-requests": `${laptop} is busy with other requests. Try again in a moment.`,
@@ -453,12 +457,13 @@ function Unanswered({
   laptop: LaptopView;
   onOpen: OpenTask;
 }) {
-  const { name, unanswered, tasks } = laptop;
+  const { name, unanswered, tasks, folders } = laptop;
   const { busy, error, run } = useAction(name);
   // While it is on its way, the message box says so.
   if (!unanswered || unanswered.delivery === "sending") return null;
   const { id, text, delivery, decision } = unanswered;
   const message = text !== null;
+  const folder = folders?.find((f) => f.id === unanswered.folder);
   const title = tasks.find((t) => t.id === unanswered.task)?.title;
   const what = message
     ? "your message"
@@ -482,6 +487,15 @@ function Unanswered({
         }
       </p>
       {message && <blockquote>{text}</blockquote>}
+      {unanswered.folder && (
+        <p>
+          {folder
+            ? `Folder: ${folder.label}`
+            : folders
+              ? "It has a folder that this phone may not ask about now."
+              : `It has a folder on ${name}.`}
+        </p>
+      )}
       {message && delivery === "checking" && (
         <p>
           If you stop checking, {name} may still get it and answer it. Sending
@@ -516,7 +530,11 @@ function Unanswered({
             disabled={busy}
             onClick={() =>
               void run(async () => {
-                const sent = await pairedLaptop!.sendAgain(id);
+                const sent = await pairedLaptop!
+                  .sendAgain(id)
+                  .catch((problem) => {
+                    throw aboutFolder(problem, unanswered.folder);
+                  });
                 if (message && sent.task) onOpen(sent.task, sent.changed);
               })
             }
@@ -532,8 +550,13 @@ function Unanswered({
                 await pairedLaptop!.dismiss(id);
                 // Back into its message box, for the user to change or keep.
                 const place = placeOf(laptop, unanswered.conversation);
-                if (message && !drafts.at(place).trim())
-                  drafts.set(place, text);
+                if (message && !drafts.at(place).text.trim())
+                  drafts.set(place, {
+                    text,
+                    folder:
+                      folder ??
+                      (unanswered.folder ? unnamed(unanswered.folder) : null),
+                  });
               })
             }
           >
@@ -702,7 +725,6 @@ function Forget({ name }: { name: string }) {
   );
 }
 
-/** For a person with a real iPhone. docs/real-device-test.md has the steps. */
 /**
  * For a person with an iPhone, without a laptop. The page notices that it is
  * hidden in the same way as when it drops the connection to a laptop, so this
@@ -744,6 +766,7 @@ function ApprovalKeyTest() {
   );
 }
 
+/** For a person with a real iPhone. docs/real-device-test.md has the steps. */
 function LockTest() {
   const [report, setReport] = useState<LockReport | null>(null);
   const { busy, error, run } = useAction();
@@ -873,9 +896,13 @@ function TaskList({
 /** The laptop takes this many bytes. */
 const MAX_TEXT = 32 * 1024;
 const encoder = new TextEncoder();
+/** A message that isn't sent, and the folder chosen for it. */
+type Draft = { text: string; folder: RemoteFolder | null };
+const unnamed = (id: string): RemoteFolder => ({ id, label: "That folder" });
+const noDraft: Draft = { text: "", folder: null };
 /** What was typed and not sent, by laptop and conversation, until the app ends. */
 const drafts = {
-  texts: new Map<string, string>(),
+  kept: new Map<string, Draft>(),
   listeners: new Set<() => void>(),
   subscribe(listener: () => void) {
     drafts.listeners.add(listener);
@@ -883,16 +910,108 @@ const drafts = {
       drafts.listeners.delete(listener);
     };
   },
-  at: (place: string) => drafts.texts.get(place) ?? "",
-  set(place: string, text: string) {
-    drafts.texts.set(place, text);
+  at: (place: string) => drafts.kept.get(place) ?? noDraft,
+  set(place: string, draft: Draft) {
+    drafts.kept.set(place, draft);
     drafts.listeners.forEach((listener) => listener());
+  },
+  /** Without the pairing, the laptop's names go. The user's words stay. */
+  dropNames() {
+    drafts.kept.forEach(({ text, folder }, place) => {
+      if (folder) drafts.set(place, { text, folder: unnamed(folder.id) });
+    });
   },
 };
 const placeOf = (laptop: LaptopView, conversation?: string | null) =>
   `${laptop.laptop}/${conversation ?? ""}`;
 /** Opens a task, with a word when its conversation wasn't as the user saw it. */
 type OpenTask = (task: string, changed?: boolean) => void;
+
+/** The laptop's "forbidden" doesn't say that it is about the folder. */
+const aboutFolder = (problem: unknown, folder: string | null) =>
+  problem === "forbidden" && folder ? "folder-forbidden" : problem;
+
+/** Keeps the list of folders current while a message box is shown. */
+function useFolders(connected: boolean) {
+  useEffect(() => {
+    if (!connected) return;
+    let timer: ReturnType<typeof setTimeout>;
+    let current = true;
+    async function ask() {
+      if (document.visibilityState === "visible")
+        await pairedLaptop!.folders().catch(() => {});
+      if (current) timer = setTimeout(askIfNone, REFRESH_MS);
+    }
+    // The user may be allowing one on the laptop right now. A folder that was
+    // taken away is refused there, and then the host loads the list again.
+    function askIfNone() {
+      const { status } = pairedLaptop!.getState();
+      if (status?.laptop?.folders?.length)
+        timer = setTimeout(askIfNone, REFRESH_MS);
+      else void ask();
+    }
+    timer = setTimeout(ask, 0);
+    return () => {
+      current = false;
+      clearTimeout(timer);
+    };
+  }, [connected]);
+}
+
+/** Which folder the laptop reads for this one message. */
+function FolderChoice({
+  laptop: { name, folders },
+  chosen,
+  gone,
+  disabled,
+  onChoose,
+}: {
+  laptop: LaptopView;
+  chosen: RemoteFolder | null;
+  /** The laptop doesn't list the chosen one any more. */
+  gone: boolean;
+  disabled: boolean;
+  onChoose: (folder: RemoteFolder | null) => void;
+}) {
+  if (!folders?.length && !chosen) return null;
+  const listed = folders?.some((f) => f.id === chosen?.id);
+  return (
+    <div className="companion-folder">
+      <label htmlFor="companion-folder">Folder</label>
+      <span>
+        <select
+          id="companion-folder"
+          aria-describedby={chosen ? "companion-folder-note" : undefined}
+          value={chosen?.id ?? ""}
+          disabled={disabled}
+          onChange={(e) =>
+            onChoose(folders?.find((f) => f.id === e.target.value) ?? null)
+          }
+        >
+          <option value="">None</option>
+          {chosen && !listed && (
+            <option value={chosen.id} disabled>
+              {chosen.label}
+              {gone && " (not allowed now)"}
+            </option>
+          )}
+          {folders?.map(({ id, label }) => (
+            <option key={id} value={id}>
+              {label}
+            </option>
+          ))}
+        </select>
+        <ChevronDown size={16} aria-hidden="true" />
+      </span>
+      {chosen && !gone && (
+        <small id="companion-folder-note">
+          {name} reads “{chosen.label}” for this message only. All phones paired
+          with it can read the answer.
+        </small>
+      )}
+    </div>
+  );
+}
 
 /** Sends a message to the laptop: a new conversation, or the next in one. */
 function Composer({
@@ -905,10 +1024,16 @@ function Composer({
   task?: RemoteTask;
   onOpen: OpenTask;
 }) {
-  const { name, connection, unanswered } = laptop;
+  const { name, connection, unanswered, folders } = laptop;
+  const connected = connection === "connected";
   const place = placeOf(laptop, task?.conversationId);
   const draft = useSyncExternalStore(drafts.subscribe, () => drafts.at(place));
-  const setDraft = (text: string) => drafts.set(place, text);
+  const { text: typed, folder } = draft;
+  const setDraft = (change: Partial<Draft>) =>
+    drafts.set(place, { ...drafts.at(place), ...change });
+  const gone =
+    !!folder && !!folders && !folders.some((f) => f.id === folder.id);
+  useFolders(connected);
   // Someone who went elsewhere meanwhile stays there.
   const here = useRef(false);
   useEffect(() => {
@@ -917,30 +1042,37 @@ function Composer({
       here.current = false;
     };
   }, []);
-  const { busy, error, run } = useAction(name);
+  const { busy, error, run, setError } = useAction(name);
+  // Allowed again on the laptop, as the text asked for.
+  const [wasGone, setWasGone] = useState(gone);
+  if (gone !== wasGone) {
+    setWasGone(gone);
+    if (!gone) setError("");
+  }
   const last = task?.messages.at(-1);
-  const tooLong = encoder.encode(draft).length > MAX_TEXT;
-  const ready =
-    connection === "connected" && !unanswered && !busy && (!task || !!last);
+  const tooLong = encoder.encode(typed).length > MAX_TEXT;
+  const ready = connected && !unanswered && !busy && !gone && (!task || !!last);
   // Contents that the model got before, and doesn't get for a phone's message.
   const files = task?.messages.some((m) => m.role === "tool" || m.page);
   const label = task ? `Reply on ${name}` : `Ask ${name}`;
   function submit(e: FormEvent) {
     e.preventDefault();
-    const text = draft.trim();
+    const text = typed.trim();
     if (!ready || !text || tooLong) return;
     void run(async () => {
       try {
         const sent = await pairedLaptop!.send(
           text,
           task && last ? [task.conversationId, last.id] : null,
+          folder?.id ?? null,
         );
-        if (!sent.changed) setDraft("");
+        if (!sent.changed) setDraft(noDraft);
         if (sent.task && here.current) onOpen(sent.task, sent.changed);
       } catch (problem) {
-        if (problem !== "unanswered") throw problem;
+        if (problem !== "unanswered")
+          throw aboutFolder(problem, folder?.id ?? null);
         // It is kept, and shown as unanswered instead.
-        setDraft("");
+        setDraft(noDraft);
       }
     });
   }
@@ -953,9 +1085,9 @@ function Composer({
         id="companion-message"
         rows={2}
         placeholder={`${label}…`}
-        value={draft}
+        value={typed}
         readOnly={busy}
-        onChange={(e) => setDraft(e.target.value)}
+        onChange={(e) => setDraft({ text: e.target.value })}
         onKeyDown={(e) => {
           if (
             e.key === "Enter" &&
@@ -969,17 +1101,40 @@ function Composer({
         type="submit"
         className="primary"
         aria-label={busy ? "Sending…" : `Send to ${name}`}
-        disabled={!ready || !draft.trim() || tooLong}
+        disabled={!ready || !typed.trim() || tooLong}
       >
         <ArrowUp size={18} aria-hidden="true" />
       </button>
+      <FolderChoice
+        laptop={laptop}
+        chosen={folder}
+        gone={gone}
+        disabled={busy}
+        onChoose={(folder) => {
+          setError("");
+          setDraft({ folder });
+        }}
+      />
+      {/* Once is enough: an open task has little room for it. */}
+      {!task && !folder && folders?.length === 0 && (
+        <small>
+          This phone may not ask about any folder on {name} yet. To allow one,
+          open Settings → Phones there and choose “Folders” next to this phone.
+        </small>
+      )}
       {files && (
         <small>
           Files and pages read earlier stay on {name}, so this answer won’t use
           them.
         </small>
       )}
-      <Alert text={tooLong ? explain("too-large", name) : error} />
+      <Alert
+        text={
+          tooLong
+            ? explain("too-large", name)
+            : error || (gone ? explain("folder-forbidden", name) : "")
+        }
+      />
     </form>
   );
 }
@@ -1062,12 +1217,14 @@ const RemoteMessageItem = memo(
       </article>
     );
   },
-  // Every update brings new objects. Only the text of the last one grows.
+  // Every update brings new objects. These are what can change.
   (prev, next) =>
     prev.laptop === next.laptop &&
     prev.working === next.working &&
     prev.message.id === next.message.id &&
     prev.message.text === next.message.text &&
+    // An answer that was stopped takes them back.
+    String(prev.message.sources) === String(next.message.sources) &&
     prev.message.interrupted === next.message.interrupted &&
     prev.message.failed === next.message.failed &&
     prev.message.unreadFile === next.message.unreadFile &&
@@ -1352,10 +1509,16 @@ function Conversation({
         aria-label={`Conversation on ${name}`}
         aria-busy={working}
       >
-        {messages.map((message) => (
+        {messages.map((message, at) => (
           <RemoteMessageItem
             key={message.id}
-            message={message}
+            // The laptop leaves the mark on a step that called a tool. With the
+            // tool's result after it, that step was finished.
+            message={
+              messages[at + 1]?.role === "tool"
+                ? { ...message, interrupted: false }
+                : message
+            }
             laptop={name}
             working={
               working && message === last && message.role === "assistant"
@@ -1458,6 +1621,7 @@ function TaskScreen({
                 ? "Stopped at the length limit"
                 : stateNames[summary.state]
             }`}
+          {summary?.folder && ` · Folder: ${summary.folder}`}
         </p>
       </div>
       <div className="main-content" ref={scroller}>
@@ -1520,6 +1684,9 @@ export default function Companion() {
   const [review, setReview] = useState<NoteReview | null>(null);
   const [returnTo, setReturnTo] = useState<string | null>(null);
   const usable = !!laptop && !pairing && !needsPairing(laptop);
+  useEffect(() => {
+    if (!usable) drafts.dropNames();
+  }, [usable]);
   const id = laptop?.laptop;
   const task = usable && laptop.connection !== "forgotten" ? open : null;
   // Pairing, or losing the laptop, closes what was open.

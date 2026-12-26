@@ -2676,7 +2676,8 @@ dialog.save-note textarea {
   gap: 8px;
 }
 .companion-composer > small,
-.companion-composer > p {
+.companion-composer > p,
+.companion-folder {
   grid-column: 1 / -1;
 }
 .companion-composer .primary {
@@ -2687,6 +2688,43 @@ dialog.save-note textarea {
   resize: none;
   field-sizing: content;
   max-height: 30vh;
+}
+.companion-folder {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  font-size: 14px;
+  color: var(--text-secondary);
+}
+.companion-folder > span {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+}
+.companion-folder svg {
+  position: absolute;
+  top: calc(50% - 8px);
+  right: 12px;
+  pointer-events: none;
+}
+/* iOS gives its own look a fixed height, which is too low to hit easily. */
+.companion-folder select {
+  appearance: none;
+  width: 100%;
+  min-height: 44px;
+  padding: 0 36px 0 12px;
+  text-overflow: ellipsis;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--surface-raised);
+  color: var(--text);
+  /* As above: iOS zooms in below 16px. */
+  font-size: 16px;
+}
+.companion-folder small {
+  flex-basis: 100%;
+  overflow-wrap: anywhere;
 }
 .companion-connection {
   display: grid;

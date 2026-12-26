@@ -293,6 +293,10 @@ A phone gets no file contents except what an answer says about a folder that the
 
 **When the permission ends** during a task, because the folder, the sharing or the phone was taken away, the host stops the model at once, also when it says nothing. The permission is checked under the lock that every step is stored under, so nothing said or read after the change is stored. One line that says the answer was stopped takes the place of all that the model said for this message, also before a call. The names of the files that were read for it go too. From the moment of the change no phone gets any of it. That goes for `cutOff` too. If the app ends before that, the next start does the same. A finished answer stays in the conversation, as one written on the laptop does.
 
+**On the phone.** The phone asks for `GET /v1/folders` when a message box appears, when the laptop is reached again, after a `forbidden` for a message with a folder, and every ten seconds while it has none. It keeps the list in memory only, shows at most 100 folders and 300 characters of a name, and replaces characters that can't be seen. The user picks one below the message box. The choice counts for one message and is then gone; it stays if nothing was sent. The app sends only an ID from its own list. A choice that isn't listed any more blocks sending until the user picks again. A message without an answer keeps its folder, so sending it again asks for the same one. An older laptop answers the unknown path with an empty 404, and then the phone shows no choice and no error.
+
+A phone that has lost its connection keeps showing what it had, marked as not current, until it reaches the laptop again. The laptop can't take that back.
+
 **What remains.** Whoever can use the phone's device key can ask about the allowed folders. A file can contain instructions to the model, which can lead to a wrong answer or to a quote from the same folder. A shared folder on a network volume that hangs can block the whole app (see the release gate).
 
 **Left out:** proposing notes, sharing a folder or browsing its files from the phone, several folders in one task, and using the folder when the message is retried on the laptop.
@@ -554,7 +558,7 @@ A debug Simulator build started with `FLARE_DESK_LOOPBACK=<port>` stands in for 
 2. Build the app with `npm run tauri ios build -- --debug --target aarch64-sim` and install it. Then start it with `SIMCTL_CHILD_FLARE_DESK_LOOPBACK=<port> xcrun simctl launch booted com.flarellm.desk`.
 3. Choose **On my laptop** and paste the code.
 
-Without anyone to answer the desktop's dialog, a stand-in laptop with a pretend model can take its place: `FLARE_DESK_STAND_IN=<empty folder> cargo test --lib a_laptop_for_the_simulator -- --ignored`. It writes the port, the code and the digits to that folder. It also lets the phone approve notes, twelve seconds after the phone asked, and writes them to a folder inside.
+Without anyone to answer the desktop's dialog, a stand-in laptop with a pretend model can take its place: `FLARE_DESK_STAND_IN=<empty folder> cargo test --lib a_laptop_for_the_simulator -- --ignored`. It writes the port, the code and the digits to that folder. It shares two made-up folders and allows both for the phone; a file named `no-folders` takes them away. It also lets the phone approve notes, twelve seconds after the phone asked, and writes them to a folder inside.
 
 ### Still needs real devices
 
@@ -739,7 +743,9 @@ The laptop's part:
 
 The phone's part:
 
-- [ ] The phone offers the folders it may ask about, for one message at a time.
+- [x] The phone offers the folders it may ask about, for one message at a time, and never sends the message without the folder on its own account.
+- [x] What the laptop takes back when a folder is taken away leaves the phone's screen too: the text and the names of the files.
+- [ ] Checked on a real iPhone.
 
 **12. Release gate.** Files: `docs/phone-companion-setup.md`, `docs/quality-gates.md`, `docs/task-foundations.md`, `README.md`, `diagnostics.rs`, `lib.rs` (removes the developer switch).
 
