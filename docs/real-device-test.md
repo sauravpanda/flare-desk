@@ -9,7 +9,7 @@ The laptop is called `studio` here and its address is `https://studio.yak-bebop.
 ## What you need
 
 - A Mac with this repository, Node, Xcode and Tailscale, and a user account that can sign apps in Xcode.
-- An iPhone with iOS 15 or later, its cable, Tailscale, and a cellular connection. Both devices are signed in to the same tailnet.
+- An iPhone with iOS 16 or later, which Tailscale needs, its cable, Tailscale, and a cellular connection. Both devices are signed in to the same tailnet.
 - **A phone whose Flare Desk data you can lose.** Part G deletes the app. If Flare Desk is already on it, its conversations and models go too. To keep them, skip part G.
 - For two of the checks, a second computer on the tailnet. Skip them if you have none.
 - About 25 minutes in which the phone only has to stay on, for the two runs in part B.
@@ -169,7 +169,7 @@ Give the laptop a task that takes a while, such as "Write a long story about a l
 
 1. **Watch.** Open the task on the phone. **Expect** the text to grow as on the laptop.
 2. **Stop.** Press **Stop on studio**. **Expect** "Stopped" on both. This also shows that a request without a body gets through Serve.
-3. **Send from the phone.** In the box "Ask studio…", write a short question and press the arrow. **Expect** the new task to open on the phone and its answer to appear on both. Then ask something about it in "Reply on studio…". **Expect** an answer that fits the conversation, and that the keyboard never covers the box or the arrow.
+3. **Send from the phone.** In the box "Ask studio…", write a short question and press the arrow. **Expect** the new task to open on the phone and its answer to appear on both. Wait until the answer is finished, because the box "Reply on studio…" appears only then. Ask something about the answer there. **Expect** an answer that fits the conversation, and that the keyboard never covers the box or the arrow.
 4. **Send while the laptop is busy.** Start a long task on the laptop, then send a message from the phone's task list. **Expect** "studio is working on another task", and your text still in the box. When the task is done, send it again. **Expect** one task.
 5. **Control Center.** During a task, open and close it. **Expect** that nothing is lost.
 6. **Close the app.** Swipe it away in the app switcher and open it again. **Expect** "Connecting to studio…", then "Connected to studio", and no pairing form. This is the proof that the key was stored in the Secure Enclave.
@@ -190,8 +190,12 @@ Keep a task running on the laptop, and open on the phone.
 After each of these, check on the laptop that the task went on or finished there. Losing the phone must not stop it.
 
 5. **Airplane mode right after sending.** **⚠ Changes something:** wait until the laptop is idle. Send a message from the phone and turn on airplane mode at once, then turn it off after a few seconds.
-   **Expect** "Checking whether studio got your message…", for up to 75 seconds. Then either the task opens, or the phone says "studio didn’t get your message. Send it again?".
-   **Write down** which one, and count the tasks with this message on the laptop: **never two**, also after sending it again. If the message got through before the connection was lost, try once or twice more. Turn airplane mode off, and check that Wi-Fi and Tailscale are on.
+   There are three ways this can go:
+   - **The network was gone before the message was sent.** "Can’t reach studio. …", and your text is still in the box. Nothing was sent. Try again, and be faster.
+   - **It was sent, and the answer was lost.** "Checking whether studio got your message…". It can take half a minute to appear, and it is settled only after airplane mode is off again. If the message arrived, the note goes away and the task is at the top of the list. It doesn't open by itself.
+   - **It was sent and didn't arrive.** The same check, then "studio didn’t get your message. Send it again?", once 75 seconds have passed since sending and the phone is connected. Send it again.
+
+   **Write down** which one, and count the tasks with this message on the laptop: **never two**, also after sending it again. If you only saw the first, try once or twice more. Turn airplane mode off, and check that Wi-Fi and Tailscale are on.
 
 6. **Not sending after all.** If the phone asks "Send it again?" in step 5, press **Don’t send** once. **Expect** the text back in the box it was written in. Don't press **Stop checking** in step 5: the message may still arrive after that, as the phone says.
 
@@ -310,4 +314,4 @@ These need code that isn't finished, or a second iPhone. They stay open on the [
 
 - **Leftover keys.** If iOS keeps the key when the app is deleted, the next start removes it. No screen shows this, so it needs a small test in debug builds that lists the keys.
 - **The key doesn't survive a restore to another phone.** This needs a second iPhone that can be erased.
-- **Approving with Face ID** (task 10) and **folders** (task 11).
+- **Setting up approving, and approving with Face ID** (the phone's part of task 10), and **folders** (task 11).

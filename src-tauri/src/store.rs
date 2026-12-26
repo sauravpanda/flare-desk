@@ -134,7 +134,7 @@ impl Store {
         let approvals = read("SELECT data FROM approvals WHERE data<>'{}' ORDER BY rowid")?
             .iter()
             .map(|s| serde_json::from_str(s).map_err(err))
-            .collect::<Result<_, _>>()?;
+            .collect::<Result<Vec<Approval>, _>>()?;
         let settings: String = self
             .db
             .query_row("SELECT value FROM meta WHERE key='settings'", [], |r| {
@@ -142,10 +142,12 @@ impl Store {
             })
             .map_err(err)?;
         let messages = conversations.iter().flat_map(|c| &c.messages);
-        let wrote: std::collections::HashSet<_> =
-            messages.filter_map(|m| m.phone.as_ref()).collect();
+        let wrote = messages.filter_map(|m| m.phone.as_ref());
+        let decided = approvals.iter().filter_map(|a| a.decided_by.as_ref());
+        let named: std::collections::HashSet<_> =
+            wrote.chain(decided.map(|by| &by.device)).collect();
         let mut phones = self.devices()?;
-        phones.retain(|d| wrote.contains(&d.id));
+        phones.retain(|d| named.contains(&d.id));
         Ok(Snapshot {
             version: VERSION,
             device_id: self.device.clone(),
@@ -238,6 +240,24 @@ impl Store {
             .ok_or("That folder grant does not exist on this device.")?;
         serde_json::from_str(&raw).map_err(err)
     }
+    /// Every folder ever shared, oldest first.
+    #[cfg_attr(any(mobile, not(debug_assertions)), allow(dead_code))] // For the gateway.
+    pub fn grants(&self) -> Result<Vec<Grant>, String> {
+        let sql = "SELECT data FROM grants ORDER BY rowid";
+        let mut grants = self.db.prepare(sql).map_err(err)?;
+        let grants = grants.query_map([], |r| r.get(0)).map_err(err)?;
+        grants
+            .map(|raw: Result<String, _>| serde_json::from_str(&raw.map_err(err)?).map_err(err))
+            .collect()
+    }
+    /// A time in milliseconds, as this device's clock on the wall shows it.
+    #[cfg_attr(any(mobile, not(debug_assertions)), allow(dead_code))] // For the gateway.
+    pub fn local_time(&self, ms: u64) -> Result<String, String> {
+        let sql = "SELECT strftime('%Y-%m-%d %H:%M', ?1, 'unixepoch', 'localtime')";
+        self.db
+            .query_row(sql, [ms / 1000], |r| r.get(0))
+            .map_err(err)
+    }
     pub fn save_grant(&mut self, grant: &Grant) -> Result<(), String> {
         self.db
             .execute(
@@ -249,13 +269,17 @@ impl Store {
         Ok(())
     }
     pub fn approval(&self, id: &str) -> Result<Approval, String> {
-        let raw: String = self
+        self.find_approval(id)?
+            .ok_or("That approval does not exist.".into())
+    }
+    pub fn find_approval(&self, id: &str) -> Result<Option<Approval>, String> {
+        let raw: Option<String> = self
             .db
             .query_row("SELECT data FROM approvals WHERE id=?1", [id], |r| r.get(0))
             .optional()
-            .map_err(err)?
-            .ok_or("That approval does not exist.")?;
-        serde_json::from_str(&raw).map_err(err)
+            .map_err(err)?;
+        raw.map(|raw| serde_json::from_str(&raw).map_err(err))
+            .transpose()
     }
     pub fn approvals_for(&self, task_id: &str) -> Result<Vec<Approval>, String> {
         let mut stmt = self

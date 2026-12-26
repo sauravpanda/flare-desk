@@ -107,6 +107,8 @@ export type Approval = {
   state: "pending" | "approved" | "applied" | "failed" | "denied" | "expired";
   createdAt: number;
   decidedAt: number | null;
+  /** The paired phone that decided; absent for this device. */
+  decidedBy?: { device: string; operation: string };
   /** The model proposed this note without having read any file in the folder. */
   withoutReading?: boolean;
   /** Files whose text the model had seen by then, newest first; recorded by the host. */
@@ -129,7 +131,7 @@ export type Snapshot = {
   settings: Settings;
   grants?: Grant[];
   approvals?: Approval[];
-  /** The names of the phones that wrote a message here, by ID. */
+  /** The names of the phones that wrote or decided something here, by ID. */
   phones?: Record<string, string>;
 };
 export type Submit = {

@@ -11,7 +11,8 @@ import {
 import { FilePen, FileX, Flame, Smartphone } from "lucide-react";
 import Markdown, { type Components } from "react-markdown";
 import { HostNote, ToolCalls, ToolResult } from "./ToolActivity";
-import type { Message } from "./types";
+import type { Approval } from "./host/contract";
+import type { Message, ToolCall } from "./types";
 
 // Within this distance of the end, the reader is "at the bottom" and a
 // growing reply keeps them there. Further up, they are reading: leave them.
@@ -86,6 +87,42 @@ export function endsWithoutWrite(messages: Message[]): Set<string> {
   }
   close();
   return ends;
+}
+
+/**
+ * What a paired phone decided, by the message with the result. Some servers use
+ * the same call ID again, so the proposed text has to be the same too.
+ */
+export function decidedOnPhones(
+  messages: Message[],
+  approvals: Approval[],
+  phones: Record<string, string> = {},
+): Map<string, string> {
+  const decided = new Map<string, string>();
+  const open = approvals.filter((a) => a.decidedAt);
+  const calls = new Map<string, ToolCall>();
+  for (const m of messages) {
+    for (const call of m.toolCalls ?? []) calls.set(call.id, call);
+    if (m.role !== "tool" || !m.toolCallId) continue;
+    const call = calls.get(m.toolCallId);
+    const at = open.findIndex(
+      (a) =>
+        a.toolCallId === m.toolCallId &&
+        a.arguments.content === call?.arguments.content,
+    );
+    if (at < 0) continue;
+    const [approval] = open.splice(at, 1);
+    if (approval.decidedBy) decided.set(m.id, decision(approval, phones));
+  }
+  return decided;
+}
+/** "Approved on Alex's iPhone", by the name that the phone has now. */
+export function decision(
+  { decidedBy, state }: Approval,
+  phones: Record<string, string> = {},
+) {
+  const verb = state === "denied" ? "Denied" : "Approved";
+  return `${verb} on ${phones[decidedBy?.device ?? ""] ?? "a phone"}`;
 }
 
 /** Nothing in a reply loads or opens anything. */
@@ -238,6 +275,7 @@ export const MessageList = memo(function MessageList({
   busy,
   scroller,
   phones,
+  approvals,
   onSaveNote,
 }: {
   conversationId: string | null;
@@ -246,10 +284,16 @@ export const MessageList = memo(function MessageList({
   scroller: RefObject<HTMLElement | null>;
   /** The names of paired phones, by ID. */
   phones?: Record<string, string>;
+  /** What the user was asked in this conversation, oldest first. */
+  approvals: Approval[];
   onSaveNote?: (message: Message) => void;
 }) {
   const last = messages.at(-1);
   const withoutWrite = useMemo(() => endsWithoutWrite(messages), [messages]);
+  const decided = useMemo(
+    () => decidedOnPhones(messages, approvals, phones),
+    [messages, approvals, phones],
+  );
   useFollowEnd(scroller, conversationId, messages.length, last?.content);
   return (
     <section className="messages" aria-label="Chat messages" aria-busy={busy}>
@@ -272,6 +316,12 @@ export const MessageList = memo(function MessageList({
                 Sent from {phones?.[m.phone] ?? "a phone"}. Retrying it doesn’t
                 use your files. To use them, ask here.
               </span>
+            </p>
+          )}
+          {decided.has(m.id) && (
+            <p className="no-write">
+              <Smartphone size={12} aria-hidden="true" />
+              <span>{decided.get(m.id)}</span>
             </p>
           )}
           {withoutWrite.has(m.id) && !(busy && m === last) && (
