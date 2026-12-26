@@ -903,20 +903,28 @@ fn random<const N: usize>() -> Result<[u8; N], String> {
 
 // ------------------------------------------------------- Keys for approving
 
+/// `Offer::device_key` is None, or not the phone's any more.
+const ENDED: &str = "This request can’t be allowed any more. Wait five minutes, then start again on the phone. If you didn’t start it, remove the phone and pair it again.";
+
 /// A key that a phone wants to approve with. It counts for nothing until the
 /// user has compared the digits, and then exactly this key is stored.
 struct Offer {
     key: String,
     /// Chosen after the key arrived.
     challenge: String,
-    /// The key that signed the request. A new one ends the offer.
-    device_key: String,
+    /// The key that signed the request. None once this can't be allowed any more:
+    /// the phone has another key, or a yes came to nothing. It still keeps its
+    /// place then, so nobody can ask for one challenge after another.
+    device_key: Option<String>,
     expires: (u64, u64),
     refused: bool,
 }
 impl Offer {
     fn is_over(&self, options: &Options) -> bool {
         (options.steady)() > self.expires.0 || (options.wall)() > self.expires.1
+    }
+    fn is_from(&self, device_key: &String) -> bool {
+        self.device_key.as_ref() == Some(device_key)
     }
 }
 /// What the laptop asks the user about such a key. The answer is only for the key
@@ -929,14 +937,32 @@ pub struct ApprovingQuestion {
     pub paired: String,
     /// The phone shows the same six digits.
     pub digits: String,
+    /// A yes replaces the key that this phone approves with now.
+    pub replaces: bool,
     device: String,
     key: String,
     challenge: String,
 }
+#[cfg(test)]
+impl ApprovingQuestion {
+    pub fn example(replaces: bool) -> Self {
+        Self {
+            name: "Alex's iPhone".into(),
+            login: "alex@example.com".into(),
+            paired: "3 May 2026".into(),
+            digits: "482913".into(),
+            replaces,
+            device: "phone-1".into(),
+            key: "key".into(),
+            challenge: "challenge".into(),
+        }
+    }
+}
 impl Server {
     /// Keeps the key a phone wants to approve with until the user answers. The
     /// first one waits alone: another one is refused, not put in its place, so
-    /// nobody can try one after another. The same one again gets the same answer.
+    /// nobody can try one after another. Only time or the user frees the place,
+    /// and nothing the phone does. The same key again gets the same answer.
     fn offer_key(
         &self,
         offered: &ApprovalKey,
@@ -953,6 +979,8 @@ impl Server {
         let device = Self::asking(&store, phone, needs)?;
         let allowed = allowed_key(&device);
         if allowed == Some(key) {
+            // Signing can take long, and the desktop window waits for the store.
+            drop((offers, store));
             return self.key_status(ApprovalKeyState::Allowed, allowed, None, allowed, phone);
         }
         // A key that has another use already is no proof of anything.
@@ -965,16 +993,17 @@ impl Server {
         }
         drop(store);
         offers.retain(|_, offer| !offer.is_over(&self.options));
-        let waiting = offers.get(&phone.id);
-        let waiting = waiting.filter(|o| !o.refused && o.device_key == phone.key);
+        let waiting = offers.get(&phone.id).filter(|offer| !offer.refused);
         let challenge = match waiting {
-            Some(offer) if offer.key != *key => return Err(ErrorCode::KeyWaiting),
+            Some(offer) if offer.key != *key || !offer.is_from(&phone.key) => {
+                return Err(ErrorCode::KeyWaiting)
+            }
             Some(offer) => offer.challenge.clone(),
             None => {
                 let offer = Offer {
                     key: key.clone(),
                     challenge: challenge.clone(),
-                    device_key: phone.key.clone(),
+                    device_key: Some(phone.key.clone()),
                     expires: from_now(&self.options, OFFER_MS),
                     refused: false,
                 };
@@ -996,17 +1025,24 @@ impl Server {
         let device = Self::asking(&self.host.store.lock().unwrap(), phone, needs)?;
         let allowed = allowed_key(&device);
         let offer = offers.get(&phone.id);
-        let offer = offer.filter(|o| !o.is_over(&self.options) && o.device_key == phone.key);
+        let offer = offer.filter(|o| !o.is_over(&self.options) && o.is_from(&phone.key));
         let (state, key, challenge) = match offer {
-            Some(offer) if offer.refused => (ApprovalKeyState::Refused, Some(&offer.key), None),
+            Some(offer) if offer.refused => {
+                (ApprovalKeyState::Refused, Some(offer.key.clone()), None)
+            }
             Some(offer) => {
                 let challenge = Some(offer.challenge.clone());
-                (ApprovalKeyState::Waiting, Some(&offer.key), challenge)
+                (
+                    ApprovalKeyState::Waiting,
+                    Some(offer.key.clone()),
+                    challenge,
+                )
             }
-            None if allowed.is_some() => (ApprovalKeyState::Allowed, allowed, None),
+            None if allowed.is_some() => (ApprovalKeyState::Allowed, allowed.cloned(), None),
             None => (ApprovalKeyState::None, None, None),
         };
-        self.key_status(state, key, challenge, allowed, phone)
+        drop(offers);
+        self.key_status(state, key.as_ref(), challenge, allowed, phone)
     }
     fn key_status(
         &self,
@@ -1041,14 +1077,17 @@ impl Server {
         let device = store.device_record(id)?;
         let device = device.filter(|d| d.revoked_at.is_none());
         let device = device.ok_or("This phone is not paired any more.")?;
-        let offer = offers.get(id).filter(|offer| {
-            !offer.refused && !offer.is_over(&self.options) && offer.device_key == device.public_key
-        });
+        let offer = offers.get(id);
+        let offer = offer.filter(|offer| !offer.refused && !offer.is_over(&self.options));
         let offer = offer.ok_or("This phone isn’t asking to approve notes. Start on the phone.")?;
+        if !offer.is_from(&device.public_key) {
+            return Err(ENDED.into());
+        }
         let (key, challenge) = (&offer.key, &offer.challenge);
         let digits = approval_digits(&self.host_id, id, key, challenge, &self.public_key)
             .map_err(|_| "The numbers couldn’t be made.")?;
         Ok(ApprovingQuestion {
+            replaces: approves(&device),
             name: device.name,
             login: device.login,
             paired: store.local_time(device.paired_at)?,
@@ -1069,18 +1108,20 @@ impl Server {
                 && offer.challenge == asked.challenge
         });
         let offer = offer.ok_or("The question was open for too long. Start again on the phone.")?;
-        // Whatever goes wrong below, this key doesn't count.
-        offer.refused = true;
         if answer == Answer::Refuse {
+            offer.refused = true;
             return Ok(());
         }
+        // Whatever goes wrong below, this key doesn't count, and no other takes
+        // its place before its time is up.
+        let device_key = offer.device_key.take();
         let mut store = self.host.store.lock().unwrap();
         if !store.gateway()?.enabled {
             return Err(OFF.into());
         }
         let device = store.device_record(&asked.device)?;
-        if device.is_none_or(|device| device.public_key != offer.device_key) {
-            return Err("The phone’s key has changed. Start again on the phone.".into());
+        if device.is_none_or(|device| Some(device.public_key) != device_key) {
+            return Err(ENDED.into());
         }
         store.change_device(&asked.device, |device| {
             device.capabilities.retain(|c| *c != Capability::Approve);
@@ -1986,6 +2027,7 @@ impl Server {
         let key = &change.public_key;
         let changed = KeyChanged::sign(key, &self.host_id, &phone.id, &phone.nonce, sign);
         let changed = changed.map_err(unavailable)?;
+        let mut offers = self.offers.lock().unwrap();
         let mut store = self.host.store.lock().unwrap();
         Self::still(&store, phone, &[])?;
         if phone.key != *key {
@@ -1997,6 +2039,11 @@ impl Server {
             store
                 .change_device(&phone.id, change)
                 .map_err(unavailable)?;
+            // What the old key offered can't be allowed, also if that key comes
+            // back. It keeps its place.
+            if let Some(offer) = offers.get_mut(&phone.id) {
+                offer.device_key = None;
+            }
         }
         Ok(changed)
     }
@@ -2328,8 +2375,8 @@ impl Route {
             Self::Tasks { .. } | Self::Task(_) | Self::Stream(_) => &[Capability::View],
             // These answer with the task.
             Self::Cancel(_) | Self::Deny(_) => &[Capability::View, Capability::Cancel],
-            Self::Approve(_) => &[Capability::View, Capability::Approve],
-            Self::OfferKey | Self::OfferedKey => &[Capability::View],
+            // The host asks for the right to approve, unless it is a repeat.
+            Self::Approve(_) | Self::OfferKey | Self::OfferedKey => &[Capability::View],
             Self::Submit | Self::Operation(_) => &[Capability::View, Capability::Submit],
             // Leaving and a new key need no permission. The others aren't for
             // paired phones.
@@ -2434,7 +2481,7 @@ fn explain(code: ErrorCode) -> (StatusCode, &'static str) {
         SignatureExpired => (409, "This took too long. Approve it again."),
         KeyWaiting => (
             409,
-            "The laptop is already asking about another key for approving.",
+            "The laptop already has a request to approve notes from this phone. Refuse it there, or wait five minutes. If you didn't start it, remove this phone on the laptop and pair it again.",
         ),
         PairingUsed => (
             409,

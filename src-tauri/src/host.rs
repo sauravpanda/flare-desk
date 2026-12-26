@@ -59,6 +59,7 @@ fn decided_by(device: &str, operation: &str) -> Result<DecidedBy, ErrorCode> {
     Ok(DecidedBy {
         device: device.into(),
         operation: operation.into(),
+        request: None,
     })
 }
 /// Why a task wasn't started: in words for the user here, and as a code for a
@@ -734,7 +735,9 @@ impl Host {
     /// about what a phone may approve is checked here, under the locks that the
     /// decision is stored under, so nothing it depends on can change in between.
     /// `allowed` is asked first, under the same locks. `recent` says whether
-    /// something signed at a time still counts.
+    /// something signed at a time still counts. An exact repeat of the request that
+    /// was accepted needs only `allowed`: what changed since then can't make a
+    /// note that was written look refused.
     #[cfg_attr(any(mobile, not(debug_assertions)), allow(dead_code))] // For the gateway.
     pub fn approve_remote(
         self: &Arc<Self>,
@@ -745,14 +748,18 @@ impl Host {
         recent: impl FnOnce(u64) -> bool,
     ) -> Result<String, ErrorCode> {
         let unavailable = |_: String| ErrorCode::Unavailable;
-        let by = decided_by(device, &request.operation_id)?;
+        let mut by = decided_by(device, &request.operation_id)?;
+        by.request = Some(request.hash());
         let mut cancel = self.cancel.lock().unwrap();
         let mut store = self.store.lock().unwrap();
         allowed(&store)?;
+        let (open, approval, task) = Self::open_approval(&store, approval_id, &by, true)?;
+        if open == Open::Repeated {
+            return Ok(task.id);
+        }
         let phone = store.device_record(device).map_err(unavailable)?;
         let phone = phone.filter(|phone| phone.may(Capability::Approve));
         let phone = phone.ok_or(ErrorCode::Forbidden)?;
-        let (open, approval, task) = Self::open_approval(&store, approval_id, &by, true)?;
         let grant = task.grant_id.as_ref().map(|id| store.grant(id));
         let grant = grant.transpose().map_err(unavailable)?;
         // There is no other key that could do instead.
@@ -763,10 +770,7 @@ impl Host {
             ..ViewContext::default()
         };
         let stored = approval_view(&approval, &task, context);
-        // What was decided before is not offered any more, but its repeat still
-        // has to say the same thing, signed by the same user.
-        let offered = open == Open::Repeated || stored.laptop_only.is_none();
-        let (true, Some(key), Some(grant)) = (offered, key, &grant) else {
+        let (None, Some(key), Some(grant)) = (stored.laptop_only, key, &grant) else {
             return Err(ErrorCode::Forbidden);
         };
         if request.binding != approval.binding {
@@ -776,9 +780,6 @@ impl Host {
         request
             .verify(&store.device, device, &folder, &stored, &key)
             .map_err(|_| ErrorCode::Invalid)?;
-        if open == Open::Repeated {
-            return Ok(task.id);
-        }
         // Whoever kept a signature can't use it later.
         if !recent(request.time) {
             return Err(ErrorCode::SignatureExpired);
@@ -820,7 +821,7 @@ impl Host {
     }
     /// The approval a phone wants to decide, unless it already did. A decision
     /// counts as repeated only from the same phone, with the same operation and
-    /// the same answer.
+    /// the same answer, and an approval only if the whole request is the same.
     fn open_approval(
         store: &Store,
         id: &str,

@@ -629,13 +629,14 @@ fn which_phone_decided_stays_on_the_laptop() {
     decided.decided_by = Some(DecidedBy {
         device: "phone-1".into(),
         operation: "operation-1".into(),
+        request: Some("request-hash-1".into()),
     });
     store
         .save_with_approval(&mut t, None, "approved", None, &decided)
         .unwrap();
     let mut file = export(&store).unwrap();
     let text = serde_json::to_string(&file).unwrap();
-    for private in ["phone-1", "operation-1", "decidedBy"] {
+    for private in ["phone-1", "operation-1", "request-hash-1", "decidedBy"] {
         assert!(!text.contains(private), "{private}");
     }
     // The laptop itself still knows.

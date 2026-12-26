@@ -230,6 +230,11 @@ function Phone({
           {phone.mayApprove && " · May approve notes"}
           {phone.asksToApprove && " · Asks to approve notes"}
         </small>
+        {phone.asksToApprove && (
+          <small>
+            If you didn’t start this on the phone, remove it and pair it again.
+          </small>
+        )}
       </div>
       {mode === null && (
         <div className="phones-actions">

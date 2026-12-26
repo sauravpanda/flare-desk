@@ -166,9 +166,14 @@ fn ask_approving(
     tauri::async_runtime::block_on(access.answer_approving(question, answer))
 }
 fn approving_message(question: &ApprovingQuestion) -> String {
+    let replaces = if question.replaces {
+        "This phone may approve notes already. Allowing this replaces the key it uses now.\n\n"
+    } else {
+        ""
+    };
     format!(
         "Does your phone show {}?\n\n\
-         Phone: “{}”\nTailscale login: {}\nPaired: {}\n\n\
+         Phone: “{}”\nTailscale login: {}\nPaired: {}\n\n{replaces}\
          If the numbers differ, or you didn’t just start this on the phone, don’t allow it. \
          The phone can then let a task create a new note in a folder you shared, \
          while you are away from this laptop. It shows the whole note and \
@@ -371,6 +376,16 @@ mod tests {
         });
         for part in ["482 913", "“Alex's iPhone”", "alex@example.com"] {
             assert!(text.contains(part), "{text}");
+        }
+    }
+    #[test]
+    fn the_approving_question_says_when_it_replaces_a_key() {
+        for replaces in [false, true] {
+            let text = approving_message(&ApprovingQuestion::example(replaces));
+            for part in ["482 913", "“Alex's iPhone”", "alex@example.com", "3 May"] {
+                assert!(text.contains(part), "{text}");
+            }
+            assert_eq!(text.contains("replaces the key it uses now"), replaces);
         }
     }
     #[test]

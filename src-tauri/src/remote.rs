@@ -9,7 +9,10 @@ use crate::contract::*;
 use crate::devices::shows_as_it_is;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::path::Path;
+use std::{
+    path::{Path, PathBuf},
+    sync::OnceLock,
+};
 
 /// The protocol versions this build speaks.
 pub const PROTOCOL: ProtocolRange = ProtocolRange { min: 1, max: 1 };
@@ -480,7 +483,8 @@ pub(crate) fn approval_view(
         || state != RemoteApprovalState::Pending
         || task.state != Status::WaitingForApproval
         || task.needs_review
-        // "Save as note" was asked for on the laptop, and is decided there.
+        // "Save as note" was asked for on the laptop, and only approving it stays
+        // there. A phone may refuse it like any other note: nothing is written.
         || task.direct
     {
         Some(LaptopOnly::NotOffered)
@@ -526,6 +530,16 @@ pub(crate) fn approval_view(
 /// that were ever shared, in that order, so a name doesn't change when another
 /// folder stops being shared.
 pub(crate) fn folder_label(grants: &[Grant], of: &Grant) -> String {
+    // Shared folders are stored with their real path.
+    static HOME: OnceLock<Option<PathBuf>> = OnceLock::new();
+    let home = HOME.get_or_init(|| {
+        let home = std::env::home_dir()?;
+        Some(home.canonicalize().unwrap_or(home))
+    });
+    label_beside(grants, of, home.as_deref())
+}
+/// The home folder's own name is the account's, which a phone doesn't get.
+fn label_beside(grants: &[Grant], of: &Grant, home: Option<&Path>) -> String {
     let clean = |text: &str| {
         let visible = |c: char| {
             if shows_as_it_is(c.encode_utf8(&mut [0; 4])) {
@@ -552,8 +566,13 @@ pub(crate) fn folder_label(grants: &[Grant], of: &Grant) -> String {
     let mut taken: Vec<String> = Vec::new();
     for (folder, name) in folders.iter().zip(&names) {
         let shared = names.iter().filter(|other| alike(other, name)).count() > 1;
-        let parent = Path::new(&folder.root).parent().and_then(Path::file_name);
-        let parent = parent.map(|parent| clean(&parent.to_string_lossy()));
+        let parent = Path::new(&folder.root).parent();
+        let parent = match parent {
+            Some(parent) if Some(parent) == home => Some("the home folder".into()),
+            _ => parent
+                .and_then(Path::file_name)
+                .map(|parent| clean(&parent.to_string_lossy())),
+        };
         let name = match parent.filter(|_| shared) {
             Some(parent) => format!("{name} (in {parent})"),
             None => name.clone(),
@@ -684,6 +703,11 @@ impl RemoteApprove {
             time,
             signature: hex(&sign(text.as_bytes())?),
         })
+    }
+    /// The same for two requests only if they are the same, signature included.
+    pub(crate) fn hash(&self) -> String {
+        let text = serde_json::to_vec(self).expect("strings always serialize");
+        hex(&Sha256::digest(text))
     }
     /// `folder` and `stored` are what the laptop holds.
     pub fn verify(
