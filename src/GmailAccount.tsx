@@ -3,6 +3,8 @@ import { Mail } from "lucide-react";
 import { gmail, type GmailStatus } from "./host/gmail";
 
 const POLL_MS = 1000;
+const notConfirmed =
+  "Google didn’t confirm that the access has ended. Remove Flare Desk at myaccount.google.com/connections too.";
 
 function ClientForm({
   busy,
@@ -108,20 +110,15 @@ export default function GmailAccount() {
   };
   const disconnect = () =>
     run(async () => {
-      const { revoked, cleared } = await gmail!.disconnect();
+      const { revoked, deleted, cleared } = await gmail!.disconnect();
       setAsking(false);
-      setNotice(
-        [
-          revoked
-            ? "Gmail is disconnected."
-            : "Gmail is disconnected here, but Google didn’t confirm it. Remove Flare Desk at myaccount.google.com/connections too.",
-          cleared
-            ? ""
-            : "Answers from your mail couldn’t be removed. Delete those conversations yourself.",
-        ]
-          .filter(Boolean)
-          .join(" "),
-      );
+      // What is left of a key that wasn't deleted is in the status.
+      const gone = revoked
+        ? "Gmail is disconnected. Google ended the access."
+        : `Gmail is disconnected here, but ${notConfirmed}`;
+      const kept =
+        "Answers from your mail couldn’t be removed. Delete those conversations yourself.";
+      setNotice([deleted && gone, !cleared && kept].filter(Boolean).join(" "));
     });
 
   if (!status && !error) return null;
@@ -134,12 +131,23 @@ export default function GmailAccount() {
           <div>
             <strong>{status.account}</strong>
             <small>
-              {status.expired
-                ? "Your sign-in has ended."
-                : "Connected. Flare Desk can read this mail, and nothing else."}
+              {status.leftover
+                ? "Not disconnected completely."
+                : status.expired
+                  ? "Your sign-in has ended."
+                  : "Connected. Flare Desk can read this mail, and nothing else."}
             </small>
           </div>
         </div>
+      )}
+      {status?.leftover && (
+        <p className="error-text" role="alert">
+          Flare Desk doesn’t use this mail any more, but it couldn’t delete the
+          key from your Mac’s Keychain.{" "}
+          {status.leftover.revoked
+            ? "Google ended the access, so the key no longer works."
+            : notConfirmed}
+        </p>
       )}
       {status && !status.client && !status.account && (
         <ClientForm
@@ -192,6 +200,7 @@ export default function GmailAccount() {
               </button>
             ) : (
               status.client &&
+              !status.leftover &&
               (!status.account || status.expired) && (
                 <button
                   type="button"
@@ -206,9 +215,11 @@ export default function GmailAccount() {
               <button
                 type="button"
                 disabled={busy}
-                onClick={() => setAsking(true)}
+                onClick={() =>
+                  status.leftover ? void disconnect() : setAsking(true)
+                }
               >
-                Disconnect…
+                {status.leftover ? "Delete the key" : "Disconnect…"}
               </button>
             )}
             {status.client && !status.account && !signingIn && (

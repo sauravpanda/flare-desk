@@ -2,10 +2,11 @@
 
 Status: built, in macOS debug builds only, and never tried with a real account. [Connecting your Gmail](gmail-setup.md) is the guide for users. It covers read-only Gmail in the desktop app: connecting one account, asking about its mail, and disconnecting. Calendar and other apps come later.
 
-## Questions for the user
+## Decided, and can still be changed
 
-1. **Is it acceptable to use Gmail's ordinary API after 1 February 2027?** Google's [terms for AI tools](https://workspace.google.com/terms/ai-tools), last changed on 21 December 2026, say that a tool which "is or is driven by" an AI agent or model must use Google's own MCP servers. The [quota page](https://developers.google.com/workspace/gmail/api/reference/quota) starts enforcing this on 1 February 2027. The only consequence it names for calling the API directly is the standard quota. In this design the app decides what to fetch and a model only reads the result, but the terms also mention tools that systematically fetch data for a model to query. The pages don't mention apps for one's own use. So it is unclear whether this app is covered. Recommended: go on with the API for personal use now, and settle it before any release. The fetching sits behind one small interface, so it can be replaced.
-2. **Which kind of Google project?** Recommended: **Personal**, described below. It is a choice that can't be changed later for that project.
+1. **The app uses Gmail's ordinary API** for personal use. Google's rules from 1 February 2027 may not allow that, so it has to be settled before any release. See [Google's rules for AI tools](#googles-rules-for-ai-tools). The fetching sits behind one small interface, so it can be replaced.
+2. **The guide recommends a Personal project**, with Testing as the fallback. A project can't change its kind later, but the user can make another one.
+3. **Phones never see a conversation that used mail**, not even its other messages.
 
 Every other choice is made below and can be changed in review.
 
@@ -40,6 +41,38 @@ A sign-in can also end early ([refresh tokens](https://developers.google.com/ide
 
 **A public release.** `gmail.readonly` is a [restricted scope](https://developers.google.com/workspace/gmail/api/auth/scopes). A public app needs Google's [review](https://developers.google.com/identity/protocols/oauth2/production-readiness/restricted-scope-verification): a verified brand and domain, a privacy policy, a video, and a reason why less access wouldn't do. A yearly security assessment is required if mail is stored on or sent through servers. This app has none, which suggests no assessment, but Google doesn't promise that. Use of the data must also follow the [limited use rules](https://developers.google.com/terms/api-services-user-data-policy).
 
+## Google's rules for AI tools
+
+Read on 25 December 2026: the [AI tools addendum](https://workspace.google.com/terms/ai-tools) (last changed on 21 December), [usage tiers](https://developers.google.com/workspace/guides/quota-usage-tiers), [Gmail quotas](https://developers.google.com/workspace/gmail/api/reference/quota), [release notes](https://developers.google.com/workspace/gmail/release-notes) and the [data policy](https://developers.google.com/workspace/workspace-api-user-data-developer-policy). This is a reading by a developer, not legal advice.
+
+**Which way in.** From 1 February 2027, a tool that "is or is driven by" an AI model "must use a Google MCP", and so must one that "systematically retrieves user data for indexing, embedding, or querying by an AI model". The usage tiers page says the same of "external AI agents or similar access tools".
+
+- The only free choice is for _internal_ use, which means one Google Workspace organization whose administrator turns it on. A private Gmail account can't have that.
+- The release notes name one consequence: external agents that call the API directly are held to the Standard limits. The addendum itself lets Google restrict access for storing or misusing data, and names no penalty for this rule.
+- Here the app decides what to fetch, and the model only reads the result. Whether that makes it such a tool is open. The pages say nothing about a program that somebody uses only for themselves.
+
+**How much.** The Standard tier is free and needs no billing account. Its limits are enforced from 1 April 2027.
+
+| Limit                         | Ordinary API | Google's MCP server |
+| ----------------------------- | ------------ | ------------------- |
+| Requests a day, for a project | None named   | 5,000               |
+| Units a minute, for a user    | 6,000        | 15,000              |
+
+One question makes at most 21 requests: a search, ten messages' headers and ten conversations, for _"What needs a reply?"_. Any other makes at most 16: two searches, ten headers, one conversation and three full messages. When Google is busy, each request is tried up to three times. So even a limit of 5,000 a day would leave room for more than 200 questions. Google's MCP tools count differently, so that would have to be worked out again.
+
+**Keeping data.**
+
+| Rule                                                                                                                                                                | This design                                                                                           |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| No permanent copies of user data, and none kept longer than Google's cache header allows (data policy)                                                              | The text of an email is never stored. Its sender, subject, date and IDs are, with the conversation    |
+| Nothing kept after disconnecting (addendum, 2d)                                                                                                                     | Records and answers are cleared. Backups, and an answer the user copied elsewhere, are out of reach   |
+| "Google Technical Information" is deleted after 30 days (addendum, 2b). It means things like embeddings, indexes and findings, and "does not include any user data" | The app makes no index or embeddings. Whether an answer counts as a "finding" or as user data is open |
+| No training or evaluation with user data (addendum, 2f)                                                                                                             | The app does neither. Its measurements use made-up mail                                               |
+
+Answers and records stay until the user deletes the conversation or disconnects. For one person's own mail on their own Mac, that seems reasonable, but the rules make no exception for it.
+
+**To settle before a release:** whether the app has to use Google's MCP server, and whether the records and answers need an end date, such as 30 days.
+
 ## Signing in
 
 1. The user enters the client ID and secret in Settings. The page passes them to the host and forgets them. The host stores them in the Keychain and never gives them back.
@@ -48,9 +81,11 @@ A sign-in can also end early ([refresh tokens](https://developers.google.com/ide
 4. The host trades the code and the verifier for tokens, checks that `gmail.readonly` and nothing more was granted, asks Gmail for the account's address, and stores the refresh token in the Keychain.
 5. The browser shows "You can close this window". It holds no detail of the account.
 
-One sign-in at a time. It ends after five minutes, or when the user cancels. Google's addresses are constants in the code, so nothing the user pastes can send a secret elsewhere. Requests to Google use HTTPS only and follow no redirect.
+One sign-in at a time. It ends after five minutes, or when the user cancels. Cancelling also deletes a key that was just stored and ends access that Google just gave. Only then can another sign-in start, because ending the old access late would end the new one too. If Google doesn't confirm it, the app says so. Google's addresses are constants in the code, so nothing the user pastes can send a secret elsewhere. Requests to Google use HTTPS only and follow no redirect.
 
 The page can ask for a sign-in, a cancel and a disconnect, and read the state: the address, whether it works, and an error in plain words. It never sees a token, a code or the secret again.
+
+In the Keychain, the app always deletes an item and makes a new one. It never changes one that is there, because another program could have made it and let others read it.
 
 ## What is kept where
 
@@ -66,7 +101,11 @@ The page can ask for a sign-in, a cancel and a disconnect, and read the state: t
 
 A follow-up fetches the same emails again by their IDs, also after a restart. Deleting a conversation that used mail compacts the database too.
 
-**Disconnect** revokes the token at Google first. If Google can't be reached, everything here is still deleted, and the app says that the access has to be removed on Google's [connections page](https://myaccount.google.com/connections). Then it clears, from every conversation that used mail, the records and every answer from the first use of mail on, because later answers may repeat it. The user's own questions stay. Finally the database is compacted, so the old text isn't left in its free space. Backups are outside its reach, and the app says so. Answers from such a conversation can't be saved as notes, because those would be out of reach as well.
+**Disconnect** revokes the token at Google first. If Google can't be reached, everything here is still deleted. The app always says whether Google ended the access, and if not, that it has to be removed on Google's [connections page](https://myaccount.google.com/connections). If the Keychain doesn't give out the key, the access token in memory is used to revoke, and the key is deleted without reading it.
+
+If the key can't be deleted, the account is shown as not disconnected completely, also after a restart. A small file in the app's data folder remembers that, and nothing about the account. The key isn't used any more, and the user can try again.
+
+Then it clears, from every conversation that used mail, the records and every answer from the first use of mail on, because later answers may repeat it. The user's own questions stay. Finally the database is compacted, so the old text isn't left in its free space. Backups are outside its reach, and the app says so. Answers from such a conversation can't be saved as notes, because those would be out of reach as well.
 
 **An expired sign-in** deletes no conversations: with a project in Testing that would happen every week. Settings offers to sign in again. Signing in with another account means disconnecting first.
 
@@ -110,17 +149,19 @@ Search costs 5 units of Google's quota, a message's headers 20 and a full messag
 
 ## Threats
 
-| Threat                       | Response                                                                                                                                                                                                                                     | What remains                                                                                                                |
-| ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| **Orders planted in a mail** | The step that has mail text has no tools, nor does its follow-up. A call the model makes anyway ends the task and runs nothing. The text is marked as data, and chat markers in it are defused. No folder is reachable from such a question. | The model can still be fooled into a false answer, and Fast was. The sources let the user check, and the app tells them to. |
-| **Mail text sent out**       | The host talks to Google only, at fixed addresses. The answer loads no images and follows no links.                                                                                                                                          | A link the model repeats can be clicked by the user.                                                                        |
-| **A stolen token**           | It is in the Keychain and in memory only. It allows reading and nothing else, and disconnecting revokes it. Errors are written from fixed texts, never from Google's answer.                                                                 | A program running as the user may ask for the Keychain item. macOS asks the user first.                                     |
-| **A forged redirect**        | The `state` has to match, and a code works only with the verifier that never leaves memory. The listener is on loopback only and ends with the sign-in.                                                                                      | None known.                                                                                                                 |
-| **The wrong account**        | Settings shows the address, and it is the one Gmail reports, not one from the redirect.                                                                                                                                                      | A user who doesn't look.                                                                                                    |
-| **Look-alike senders**       | The address is always shown beside the name. A name that itself contains another address is marked, and so are addresses with characters outside plain Latin.                                                                                | Similar plain spellings, such as `rn` for `m`. The app doesn't judge whether mail is genuine.                               |
-| **A hostile message body**   | Limits on size, parts and depth. No HTML reaches the page: the text is shown to the model only. Broken encodings lose characters, not the task.                                                                                              | Cleaning can drop something that mattered.                                                                                  |
-| **A compromised page**       | It can start a sign-in or a disconnect, and ask questions. It can't read a token or fetch mail by itself.                                                                                                                                    | It can read answers, as with everything else today.                                                                         |
-| **A copied database**        | It holds no token and no email text.                                                                                                                                                                                                         | It holds the records and answers. History isn't encrypted today.                                                            |
+| Threat                       | Response                                                                                                                                                                                                                                     | What remains                                                                                                                                     |
+| ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Orders planted in a mail** | The step that has mail text has no tools, nor does its follow-up. A call the model makes anyway ends the task and runs nothing. The text is marked as data, and chat markers in it are defused. No folder is reachable from such a question. | The model can still be fooled into a false answer, and Fast was. The sources let the user check, and the app tells them to.                      |
+| **Mail text sent out**       | The host talks to Google only, at fixed addresses. The answer loads no images and follows no links.                                                                                                                                          | A link the model repeats can be clicked by the user.                                                                                             |
+| **A stolen token**           | It is in the Keychain and in memory only. It allows reading and nothing else, and disconnecting revokes it. Errors are written from fixed texts, never from Google's answer.                                                                 | A program running as the user may ask for the Keychain item. macOS asks the user first.                                                          |
+| **A forged redirect**        | The `state` has to match, and a code works only with the verifier that never leaves memory. The listener is on loopback only and ends with the sign-in.                                                                                      | Another program on this Mac can hold up a sign-in with 16 silent connections or a request over 8 KB. It gains no access.                         |
+| **The wrong account**        | Settings shows the address, and it is the one Gmail reports, not one from the redirect.                                                                                                                                                      | A user who doesn't look. Somebody who can read the sign-in address could finish it with their own account. The address in Settings shows that.   |
+| **Look-alike senders**       | The address is always shown beside the name. A name that itself contains another address is marked, and so are addresses with characters outside plain Latin.                                                                                | Similar plain spellings, such as `rn` for `m`. The app doesn't judge whether mail is genuine.                                                    |
+| **A hostile message body**   | Limits on size, parts and depth. No HTML reaches the page: the text is shown to the model only. Broken encodings lose characters, not the task.                                                                                              | Cleaning can drop something that mattered.                                                                                                       |
+| **A compromised page**       | It can start a sign-in or a disconnect, and ask questions. It can't read a token or fetch mail by itself.                                                                                                                                    | It can read answers, as with everything else today. It can open Google's page again and again, or replace the client while nothing is connected. |
+| **A copied database**        | It holds no token and no email text.                                                                                                                                                                                                         | It holds the records and answers. History isn't encrypted today.                                                                                 |
+
+To do later: limit how often the browser opens, and make the listener harder to hold up.
 
 ## Paired phones
 

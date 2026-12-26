@@ -220,7 +220,9 @@ export default function App() {
     if (!showSettings)
       gmail
         ?.status()
-        .then((status) => setMailAccount(status.account))
+        .then((status) =>
+          setMailAccount(status.leftover ? null : status.account),
+        )
         .catch(() => setMailAccount(null));
   }, [showSettings]);
   const [pickedMail, setPickedMail] = useState<boolean | null>(null);

@@ -32,6 +32,7 @@ class Host {
   /** Commands that fail, and what they say. */
   refuse: Record<string, string> = {};
   revoked = true;
+  deleted = true;
   cleared = true;
   conversations: any[] = [];
   tasks: any[] = [];
@@ -42,6 +43,7 @@ class Host {
     expired: false,
     signingIn: false,
     problem: null as string | null,
+    leftover: null as { revoked: boolean } | null,
   };
   constructor(private page: Page) {}
   count(command: string) {
@@ -86,8 +88,17 @@ class Host {
         this.status.signingIn = false;
         return;
       case "gmail_disconnect":
-        Object.assign(this.status, { account: null, expired: false });
-        return { revoked: this.revoked, cleared: this.cleared };
+        Object.assign(
+          this.status,
+          this.deleted
+            ? { account: null, expired: false, leftover: null }
+            : { leftover: { revoked: this.revoked } },
+        );
+        return {
+          revoked: this.revoked,
+          deleted: this.deleted,
+          cleared: this.cleared,
+        };
       case "gmail_ask":
       case "desk_submit":
         return this.answer(args.input, command === "gmail_ask");
@@ -188,7 +199,9 @@ test("connects with the user's own client and disconnects", async ({
   await expect(gmail.getByRole("button", { name: "Keep it" })).toBeFocused();
   expect(host.count("gmail_disconnect")).toBe(0);
   await gmail.getByRole("button", { name: "Disconnect", exact: true }).click();
-  await expect(gmail.getByRole("status")).toHaveText("Gmail is disconnected.");
+  await expect(gmail.getByRole("status")).toHaveText(
+    "Gmail is disconnected. Google ended the access.",
+  );
   await expect(connect).toBeVisible();
 });
 
@@ -325,6 +338,11 @@ test("offers no mail before an account is connected", async ({ page }) => {
   host.status.account = "alex@example.com";
   await page.getByRole("button", { name: "Close settings" }).click();
   await expect(toggle).toBeVisible();
+  // And goes with a disconnect, even one that left the key behind.
+  await page.getByRole("button", { name: "Settings v0.1" }).click();
+  host.status.leftover = { revoked: true };
+  await page.getByRole("button", { name: "Close settings" }).click();
+  await expect(toggle).toHaveCount(0);
 });
 
 test("says what disconnecting removes, and what it couldn't", async ({
@@ -342,4 +360,31 @@ test("says what disconnecting removes, and what it couldn't", async ({
   await expect(gmail.getByRole("status")).toContainText(
     "Delete those conversations yourself.",
   );
+});
+
+test("says when the key is still on the Mac, and tries again", async ({
+  page,
+}) => {
+  const host = new Host(page);
+  Object.assign(host.status, { client: true, account: "alex@example.com" });
+  Object.assign(host, { deleted: false, revoked: false });
+  await host.open();
+  const gmail = section(page);
+  await gmail.getByRole("button", { name: "Disconnect…" }).click();
+  await gmail.getByRole("button", { name: "Disconnect", exact: true }).click();
+  await expect(gmail.getByText("Not disconnected completely.")).toBeVisible();
+  const alert = gmail.getByRole("alert");
+  await expect(alert).toContainText("couldn’t delete the key");
+  await expect(alert).toContainText("myaccount.google.com/connections");
+  await expect(
+    gmail.getByRole("button", { name: /Sign in|Connect/ }),
+  ).toHaveCount(0);
+  host.revoked = true;
+  const again = gmail.getByRole("button", { name: "Delete the key" });
+  await again.click();
+  await expect(alert).toContainText("Google ended the access");
+  host.deleted = true;
+  await again.click();
+  await expect(gmail.getByRole("status")).toContainText("is disconnected");
+  await expect(alert).toHaveCount(0);
 });
