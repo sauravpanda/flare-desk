@@ -482,7 +482,7 @@ async fn after_a_crash_both_removals_work_in_either_order() {
         let id = laptop.answers_from_folder(&phone, &shared).await.summary.id;
         laptop.says(&["420 euros, wallaby.", END]);
         laptop.asks_about_mail(laptop.conversation_of(&id)).await;
-        laptop.quietly_takes_folders(&phone);
+        laptop.quietly_takes_folders(&phone).await;
 
         // As if the phone had asked last, and the app was quit while it
         // answered. No phone can do that. The file could still say so.
@@ -572,7 +572,7 @@ async fn an_error_is_kept_from_the_phone_and_never_repeats_mail() {
         laptop.said_in(&task).pop().unwrap().content == "Alex leads"
     })
     .await;
-    laptop.quietly_takes_folders(&phone);
+    laptop.quietly_takes_folders(&phone).await;
     laptop.says(&["fail http://localhost:1/x said wombat"]);
     laptop.ended().await;
     assert_eq!(error(&task), None);

@@ -374,8 +374,13 @@ const WAYS: [Loses; 5] = [
     Loses::ByReset,
 ];
 impl Laptop {
-    /// Without telling the host that anything changed.
-    fn quietly_takes_folders(&self, phone: &Phone) {
+    /// Without telling the host that anything changed. A running task has to wait
+    /// for the model first: it still looks at the last change after storing it.
+    async fn quietly_takes_folders(&self, phone: &Phone) {
+        eventually("the host waits for the model", || {
+            !self.host.busy() || self.waits.load(Ordering::SeqCst)
+        })
+        .await;
         let store = self.store();
         let mut device = store.device_record(&phone.id).unwrap().unwrap();
         device.folders.clear();
@@ -449,7 +454,7 @@ async fn what_was_said_already_is_hidden_from_the_moment_of_the_change() {
     .await;
     let server = laptop.server();
     assert_eq!(Server::cut_reply(&laptop.store(), &task), Ok(false));
-    laptop.quietly_takes_folders(&phone);
+    laptop.quietly_takes_folders(&phone).await;
     assert_eq!(laptop.state(&task), Status::Running);
     for phone in [&phone, &other] {
         let shown = server.view(&task, &phone.verified()).unwrap();
@@ -486,7 +491,7 @@ async fn earlier_steps_are_hidden_too() {
         text_of(&task).contains(text)
     };
     assert!(shown("Alex leads") && shown("plan.md"));
-    laptop.quietly_takes_folders(&phone);
+    laptop.quietly_takes_folders(&phone).await;
     assert!(!shown("Alex leads") && !shown("plan.md"));
     assert!(shown("Who leads?"));
     laptop.says(&["So"]);
@@ -577,7 +582,7 @@ async fn a_stopped_answer_does_not_say_what_was_read() {
     let named = |text: String| text.matches("notes.md").count();
     // In the question, in the app's own line and in the sources.
     assert_eq!(named(shown()), 3);
-    laptop.quietly_takes_folders(&phone);
+    laptop.quietly_takes_folders(&phone).await;
     assert_eq!(named(shown()), 1);
     laptop.says(&["."]);
     laptop.ended().await;
@@ -597,7 +602,7 @@ async fn no_file_is_opened_after_the_folder_was_taken_away() {
         laptop.said_in(&task).pop().unwrap().tool_calls.is_some()
     })
     .await;
-    laptop.quietly_takes_folders(&phone);
+    laptop.quietly_takes_folders(&phone).await;
     laptop.says(&[END]);
     laptop.ended().await;
     let stored = laptop.said_in(&task);

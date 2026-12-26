@@ -27,6 +27,8 @@ struct Dictated {
     /// What it was asked, and with which tools.
     seen: Arc<Mutex<Vec<(Vec<Message>, Vec<String>)>>>,
     tools: Arc<AtomicBool>,
+    /// Whether it waits for the test, and the host has dealt with all it said.
+    waits: Arc<AtomicBool>,
 }
 const END: &str = "\u{4}";
 impl Runtime for Dictated {
@@ -51,12 +53,24 @@ impl Runtime for Dictated {
         tools: Option<ToolContext>,
         tx: mpsc::Sender<GenerationEvent>,
     ) -> RuntimeFuture {
-        let words = self.words.clone();
+        let (words, waits) = (self.words.clone(), self.waits.clone());
         let tools = tools.map(|t| t.tools).unwrap_or_default();
         let tools = tools.into_iter().map(|t| t.name).collect();
         self.seen.lock().unwrap().push((messages, tools));
         Box::pin(async move {
-            while let Some(text) = words.lock().await.recv().await {
+            let mut words = words.lock().await;
+            // The host asks for more only once it has stored what it took, and
+            // has looked at what changed since.
+            let mut next = async || {
+                std::future::poll_fn(|cx| {
+                    let next = words.poll_recv(cx);
+                    let taken = tx.capacity() == tx.max_capacity();
+                    waits.store(next.is_pending() && taken, Ordering::SeqCst);
+                    next
+                })
+                .await
+            };
+            while let Some(text) = next().await {
                 if text == END {
                     break;
                 }
@@ -100,6 +114,7 @@ struct Laptop {
     #[allow(clippy::type_complexity)]
     seen: Arc<Mutex<Vec<(Vec<Message>, Vec<String>)>>>,
     tools: Arc<AtomicBool>,
+    waits: Arc<AtomicBool>,
     _claim: std::net::UdpSocket,
     // Last, so that the database is closed before its files go.
     _files: Files,
@@ -109,10 +124,12 @@ impl Laptop {
         let files = Files(std::env::temp_dir().join(format!("desk-gateway-{}.sqlite", id())));
         let (say, words) = mpsc::unbounded_channel();
         let (seen, tools) = (Arc::default(), Arc::new(AtomicBool::new(true)));
+        let waits = Arc::new(AtomicBool::new(false));
         let runtime = Arc::new(Dictated {
             words: Arc::new(AsyncMutex::new(words)),
             seen: Arc::clone(&seen),
             tools: tools.clone(),
+            waits: waits.clone(),
         });
         let host = Host::new(Store::open(&files.0).unwrap(), runtime).unwrap();
         let (wall, steady) = (Arc::new(AtomicI64::new(0)), Arc::new(AtomicU64::new(0)));
@@ -137,6 +154,7 @@ impl Laptop {
             say: Some(say),
             seen,
             tools,
+            waits,
             _claim: claim,
             _files: files,
         }
