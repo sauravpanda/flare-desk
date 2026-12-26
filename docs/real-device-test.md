@@ -300,10 +300,9 @@ Copy this, fill it in, and check it for names, addresses and logins before it go
 
 These need code that isn't finished, or a second iPhone. They stay open on the [task list](device-pairing.md#tasks).
 
-- **Setting up approving, and approving a note** (the phone's part of task 10).
 - **Renewing the key** (the phone's part of task 9), and again with the answer lost.
 - **F2 once more,** when the phone checks the laptop's signature before it deletes anything.
 - **Leftover keys** (the phone's part of task 9): whether iOS keeps the key when the app is deleted, and that the next start removes it.
 - **The key is refused while the phone is locked.** The app stops asking as soon as it leaves the screen, so nobody can see this by hand. It needs a small test in debug builds that signs shortly after locking and shows the result later.
 - **The key doesn't survive a restore to another phone.** This needs a second iPhone that can be erased.
-- **Approving with Face ID** (task 10) and **folders** (task 11).
+- **Setting up approving, and approving with Face ID** (the phone's part of task 10), and **folders** (task 11).

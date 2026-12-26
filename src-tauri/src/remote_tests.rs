@@ -1123,3 +1123,16 @@ fn no_two_folders_have_the_same_name_on_the_phone() {
     assert_eq!(folder_label(&grants, &again), "Notes");
     assert_eq!(folder_label(&[], &again), "Notes");
 }
+/// Comparing the digits proves nothing about a value that isn't in them.
+#[test]
+fn the_digits_for_an_approval_key_depend_on_everything_they_stand_for() {
+    let fields = ["host", "phone", "key", "challenge", "laptop-key"];
+    let digits = |f: [&str; 5]| approval_digits(f[0], f[1], f[2], f[3], f[4]).unwrap();
+    let right = digits(fields);
+    assert_eq!((right.len(), digits(fields)), (6, right.clone()));
+    for changed in 0..fields.len() {
+        let mut other = fields;
+        other[changed] = "another";
+        assert_ne!(digits(other), right, "{}", fields[changed]);
+    }
+}
