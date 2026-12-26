@@ -110,15 +110,16 @@ export function readPageContext(
   }
 }
 
+// Chrome doesn't say which page it is until the toolbar icon was clicked there,
+// and for its own pages not even then.
+const noAccess =
+  "Flare can’t see this page yet. Click the Flare toolbar icon while on this tab, then try again. Chrome’s own pages can’t be attached.";
 export async function captureContext(
   kind: "page" | "selection",
 ): Promise<PageContext> {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   if (tab?.id === undefined) throw new Error("No active page is available.");
-  if (!tab.url)
-    throw new Error(
-      "Click the Flare toolbar icon on this tab to grant page access, then try again.",
-    );
+  if (!tab.url) throw new Error(noAccess);
   const url = new URL(tab.url);
   if (
     !["http:", "https:"].includes(url.protocol) ||
@@ -152,9 +153,7 @@ export async function captureContext(
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     if (/Cannot access|permission|host permission/i.test(message))
-      throw new Error(
-        "Click the Flare toolbar icon on this tab to grant page access, then try again.",
-      );
+      throw new Error(noAccess);
     throw error;
   }
 }

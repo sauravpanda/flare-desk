@@ -191,6 +191,18 @@ describe("a server that can't be used", () => {
       expect(await checkServer(defaults.endpoint)).toEqual(["flare-local"]);
     }
   });
+  it("is explained when it goes away during an answer, unlike a stop", async () => {
+    const broken = (error: unknown) =>
+      vi.stubGlobal("fetch", async () => {
+        const body = new ReadableStream({ pull: (c) => c.error(error) });
+        const headers = { "Content-Type": "text/event-stream" };
+        return new Response(body, { headers });
+      });
+    broken(new TypeError("network error"));
+    await expect(ask()).rejects.toThrow("The response ended unexpectedly.");
+    broken(new DOMException("aborted", "AbortError"));
+    await expect(ask()).rejects.toThrow("aborted");
+  });
   it("is explained when it can't be reached or is too slow", async () => {
     vi.stubGlobal("fetch", () => Promise.reject(new TypeError("fetch failed")));
     await expect(ask()).rejects.toThrow("Could not reach Flare.");
