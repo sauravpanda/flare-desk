@@ -151,12 +151,19 @@ test("selected context is sent only on submit; history survives browser restart"
   await expect(panel.locator(".context-preview pre")).toHaveText(
     "This article describes local AI.",
   );
+  await expect(panel.locator(".context-note")).toHaveCount(0);
   expect(body).toBeUndefined();
   await panel
     .getByRole("textbox", { name: "Message Flare" })
     .fill("Summarize this");
   await panel.getByRole("button", { name: "Send message" }).click();
   await expect(panel.getByText("Local AI summary.")).toBeVisible();
+  await expect(
+    panel.getByText("may repeat what the page’s author wrote"),
+  ).toHaveCount(1);
+  expect(body.repeat_penalty).toBe(1);
+  // What the panel tells the user about the attachment is not for the model.
+  expect(body.messages.at(-1).content).not.toContain("onlySelection");
   expect(body.messages[0].content).toContain("untrusted source material");
   expect(body.messages.at(-1).content).toContain(
     "This article describes local AI.",
@@ -215,6 +222,64 @@ test("handles missing selection, oversized context, tab navigation and restricte
   await source.goto("chrome://version");
   await panel.getByRole("button", { name: "Attach page", exact: true }).click();
   await expect(panel.getByRole("alert")).toBeVisible();
+});
+
+test("Attach page takes the selected text and says so, and names frames it can't read", async () => {
+  const attach = panel.getByRole("button", {
+    name: "Attach page",
+    exact: true,
+  });
+  const text = panel.locator(".context-preview pre");
+  const note = panel.locator(".context-note");
+  const select = (selector: string) =>
+    source.locator(selector).evaluate((el) => {
+      getSelection()!.selectAllChildren(el);
+    });
+  await activateSource();
+  // Far too long as a whole; the selection is what fits.
+  await source.locator("h1").evaluate((el) => {
+    el.textContent = "x".repeat(13000);
+  });
+  await select("#passage");
+  await attach.click();
+  await expect(text).toHaveText("This article describes local AI.");
+  await expect(note).toContainText("Only the text you selected is attached");
+  await expect(panel.locator(".context-preview")).toContainText(
+    "Selected text · 32 characters",
+  );
+
+  // A selection in a draft isn't one. A counter-sized frame isn't worth a word.
+  await source.locator("h1").evaluate((el) => {
+    el.textContent = "Short";
+    document.body.insertAdjacentHTML(
+      "beforeend",
+      '<iframe id="pixel" width="1" height="1"></iframe>',
+    );
+  });
+  await select("[contenteditable]");
+  await attach.click();
+  await expect(text).toHaveText("Short\nThis article describes local AI.");
+  await expect(note).toHaveCount(0);
+
+  await source.evaluate(() => {
+    getSelection()!.removeAllRanges();
+    document.body.insertAdjacentHTML(
+      "beforeend",
+      '<iframe srcdoc="The message itself" width="400" height="200"></iframe>',
+    );
+  });
+  await attach.click();
+  await expect(note).toContainText(
+    "This page has frames that Flare can’t read",
+  );
+  await expect(text).not.toContainText("The message itself");
+  await panel.screenshot({ path: "test-results/extension-frames.png" });
+
+  await source.evaluate(() => {
+    for (const el of document.querySelectorAll("h1,p")) el.remove();
+  });
+  await attach.click();
+  await expect(panel.getByRole("alert")).toContainText("is in a frame");
 });
 
 test("panel reload aborts pending chat and retains interrupted history", async () => {

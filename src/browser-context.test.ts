@@ -40,9 +40,10 @@ describe("attached page text", () => {
     );
   });
 });
+const captured = { context, onlySelection: false, unreadFrames: false };
 function mockChrome(
   tab: { id: number; url?: string },
-  result: unknown = context,
+  result: unknown = captured,
 ) {
   const query = vi.fn().mockResolvedValue([tab]);
   const executeScript = vi.fn().mockResolvedValue([{ result }]);
@@ -81,7 +82,7 @@ describe("browser context boundary", () => {
   });
   it("captures only the active main frame and propagates useful extraction errors", async () => {
     const { executeScript } = mockChrome({ id: 1, url: context.url });
-    expect(await captureContext("selection")).toEqual(context);
+    expect(await captureContext("selection")).toEqual(captured);
     expect(executeScript.mock.calls[0][0].target).toEqual({ tabId: 1 });
     mockChrome(
       { id: 1, url: context.url },

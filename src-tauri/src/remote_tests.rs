@@ -630,6 +630,7 @@ fn approval() -> Approval {
         without_reading: true,
         read_files: vec!["team.md".into()],
         unrequested: true,
+        cut_off: false,
     }
 }
 fn conversation() -> Conversation {

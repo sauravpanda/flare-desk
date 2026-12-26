@@ -1861,6 +1861,7 @@ async fn nothing_private_leaves_through_any_endpoint() {
             without_reading: false,
             read_files: Vec::new(),
             unrequested: false,
+            cut_off: false,
         };
         store
             .save_with_approval(&mut waiting, Some(&conversation), "test", None, &approval)
