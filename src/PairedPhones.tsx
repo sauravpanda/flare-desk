@@ -230,7 +230,13 @@ function Phone({
           {phone.mayApprove && " · May approve notes"}
           {phone.asksToApprove && " · Asks to approve notes"}
         </small>
-        {phone.asksToApprove && (
+        {phone.requestEnded && (
+          <small>
+            Its request to approve notes has ended, for example because the
+            phone’s key was renewed. Dismiss it and start again on the phone.
+          </small>
+        )}
+        {(phone.asksToApprove || phone.requestEnded) && (
           <small>
             If you didn’t start this on the phone, remove it and pair it again.
           </small>
@@ -251,6 +257,20 @@ function Phone({
               }
             >
               Compare numbers…
+            </button>
+          )}
+          {phone.requestEnded && (
+            <button
+              type="button"
+              aria-label={`Dismiss the request from ${phone.name}`}
+              disabled={busy !== null}
+              onClick={() =>
+                void run("approving", () =>
+                  pairedPhones!.dismissRequest(phone.id),
+                )
+              }
+            >
+              Dismiss
             </button>
           )}
           {phone.mayApprove && (

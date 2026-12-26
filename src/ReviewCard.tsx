@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { AlertTriangle, Check, X } from "lucide-react";
+import { decision } from "./MessageList";
 import { desk } from "./host/client";
 import type {
   ActionCheck,
@@ -22,6 +23,7 @@ const when = (time: number) =>
 export function ReviewCard({
   task,
   approval,
+  phones,
   folder,
   sharedFolders,
   busy,
@@ -31,6 +33,8 @@ export function ReviewCard({
   task: Task;
   /** What was approved; missing only in damaged records. */
   approval?: Approval;
+  /** The names of paired phones, by ID. */
+  phones?: Record<string, string>;
   folder: string;
   /** Changes when a folder is shared or not, which changes what can be checked. */
   sharedFolders: string;
@@ -70,9 +74,10 @@ export function ReviewCard({
             {approval && (
               <>
                 {" "}
-                You approved: {approval.expectedVersion
-                  ? "replace"
-                  : "create"}{" "}
+                {approval.decidedBy
+                  ? decision(approval, phones)
+                  : "You approved"}
+                : {approval.expectedVersion ? "replace" : "create"}{" "}
                 {approval.target} in {folder}
                 {approval.decidedAt ? `, ${when(approval.decidedAt)}` : ""}.
               </>

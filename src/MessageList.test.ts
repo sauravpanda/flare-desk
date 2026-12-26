@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
+  decidedOnPhones,
   endsWithoutWrite,
   isNearBottom,
   sameMessage,
   stickThreshold,
 } from "./MessageList";
+import type { Approval } from "./host/contract";
 import type { Message } from "./types";
 
 const message = (overrides: Partial<Message> = {}): Message => ({
@@ -12,6 +14,64 @@ const message = (overrides: Partial<Message> = {}): Message => ({
   role: "assistant",
   content: "Hello",
   ...overrides,
+});
+
+describe("decidedOnPhones", () => {
+  const call = (id: string, content: string) =>
+    message({
+      id: `ask-${content}`,
+      toolCalls: [{ id, name: "write_note", arguments: { content } }],
+    });
+  const result = (id: string, content: string) =>
+    message({ id: `result-${content}`, role: "tool", toolCallId: id });
+  const approval = (
+    toolCallId: string,
+    content: string,
+    state: Approval["state"],
+    device?: string,
+  ) =>
+    ({
+      toolCallId,
+      state,
+      arguments: { path: "a.md", content },
+      decidedAt: state === "pending" ? null : 1,
+      ...(device && { decidedBy: { device, operation: "o" } }),
+    }) as Partial<Approval> as Approval;
+  const phones = { p1: "Alex's iPhone" };
+
+  it("names the phone, and nobody for what was decided here", () => {
+    const names = decidedOnPhones(
+      ["A", "B", "C", "D"].flatMap((text) => [
+        call(text, text),
+        result(text, text),
+      ]),
+      [
+        approval("A", "A", "applied", "p1"),
+        approval("B", "B", "denied", "p1"),
+        approval("C", "C", "applied"),
+        // Its record is gone.
+        approval("D", "D", "failed", "p2"),
+      ],
+      phones,
+    );
+    expect([...names]).toEqual([
+      ["result-A", "Approved on Alex's iPhone"],
+      ["result-B", "Denied on Alex's iPhone"],
+      ["result-D", "Approved on a phone"],
+    ]);
+  });
+  it("keeps notes apart whose calls have the same ID", () => {
+    const texts = ["refused by the host", "mine", "theirs"];
+    const names = decidedOnPhones(
+      texts.flatMap((text) => [call("call_0", text), result("call_0", text)]),
+      [
+        approval("call_0", "mine", "applied"),
+        approval("call_0", "theirs", "applied", "p1"),
+      ],
+      phones,
+    );
+    expect([...names.keys()]).toEqual(["result-theirs"]);
+  });
 });
 
 describe("sameMessage", () => {

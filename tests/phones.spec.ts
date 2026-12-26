@@ -13,6 +13,7 @@ const phone = (id: string, name: string, more = {}) => ({
   name,
   login: "alex@example.com",
   mayApprove: false,
+  requestEnded: false,
   pairedAt: 1,
   lastSeen: null,
   revokedAt: null,
@@ -113,6 +114,9 @@ class Laptop {
         return;
       case "phones_stop_approving":
         find(args.id).mayApprove = false;
+        return;
+      case "phones_dismiss_request":
+        find(args.id).requestEnded = false;
         return;
       case "phones_reset":
         for (const p of this.status.phones) p.revokedAt ??= 5;
@@ -276,6 +280,23 @@ test("only the laptop's own question lets a phone approve notes", async ({
   await button(page, "Stop Alex's iPhone from approving notes").click();
   await expect(row).not.toContainText("May approve notes");
   expect(laptop.count("phones_ask_approving")).toBe(2);
+});
+
+test("a request that has ended can only be dismissed", async ({ page }) => {
+  const laptop = new Laptop(page).on(
+    phone("a", "Alex's iPhone", { requestEnded: true }),
+  );
+  await laptop.open();
+  const row = section(page).getByRole("listitem");
+  await expect(row).toContainText("Its request to approve notes has ended");
+  await expect(row).toContainText("If you didn’t start this on the phone");
+  await expect(
+    button(page, "Compare the numbers with Alex's iPhone"),
+  ).toHaveCount(0);
+  await button(page, "Dismiss the request from Alex's iPhone").click();
+  await expect(row).not.toContainText("has ended");
+  expect(laptop.count("phones_dismiss_request")).toBe(1);
+  expect(laptop.count("phones_ask_approving")).toBe(0);
 });
 
 test("an expired code can be replaced, and closing Settings ends a pairing", async ({
