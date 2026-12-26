@@ -228,10 +228,45 @@ function Phone({
             ? `Last seen ${date(phone.lastSeen)}`
             : "Not seen since pairing"}
           {phone.mayApprove && " · May approve notes"}
+          {phone.asksToApprove && " · Asks to approve notes"}
         </small>
+        {phone.asksToApprove && (
+          <small>
+            If you didn’t start this on the phone, remove it and pair it again.
+          </small>
+        )}
       </div>
       {mode === null && (
         <div className="phones-actions">
+          {/* The laptop's own dialog shows the numbers and takes the answer. */}
+          {phone.asksToApprove && (
+            <button
+              type="button"
+              aria-label={`Compare the numbers with ${phone.name}`}
+              disabled={busy !== null}
+              onClick={() =>
+                void run("approving", () =>
+                  pairedPhones!.askApproving(phone.id),
+                )
+              }
+            >
+              Compare numbers…
+            </button>
+          )}
+          {phone.mayApprove && (
+            <button
+              type="button"
+              aria-label={`Stop ${phone.name} from approving notes`}
+              disabled={busy !== null}
+              onClick={() =>
+                void run("approving", () =>
+                  pairedPhones!.stopApproving(phone.id),
+                )
+              }
+            >
+              Stop approving
+            </button>
+          )}
           <button
             type="button"
             aria-label={`Rename ${phone.name}`}

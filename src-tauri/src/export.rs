@@ -100,6 +100,8 @@ pub fn export(store: &Store) -> Result<Export, String> {
     conversations.iter_mut().for_each(detach_messages);
     let mut tasks = snapshot.tasks;
     tasks.iter_mut().for_each(detach);
+    let mut approvals = snapshot.approvals;
+    approvals.iter_mut().for_each(|a| a.decided_by = None);
     let file = Export {
         format: FORMAT.into(),
         version: EXPORT_VERSION,
@@ -109,7 +111,7 @@ pub fn export(store: &Store) -> Result<Export, String> {
         conversations,
         tasks,
         events,
-        approvals: snapshot.approvals,
+        approvals,
         tombstones,
     };
     // Never hand over a backup that this version would refuse to restore.
@@ -316,6 +318,7 @@ pub fn import(store: &mut Store, file: Export) -> Result<ImportReport, String> {
             return Err(damaged("an approval belongs to another task here"));
         }
         let mut approval = approval.clone();
+        approval.decided_by = None;
         // An open decision must not carry over: nothing here may still run.
         if matches!(&*approval.state, "pending" | "approved") {
             approval.state = "expired".into();

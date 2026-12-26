@@ -141,7 +141,7 @@ If the laptop no longer knows the pairing when the phone asks for the result, it
 - **Laptop key.** "Reset phone access" makes a new host key under a new name, revokes every phone and turns phone access off, all in one transaction, and then deletes the old key. If that is cut short, the next start deletes the laptop's other keys, but only after it has found the recorded one. Each phone has to pair again. It can't check a `revoked` answer that the new key signed, so it deletes nothing by itself and its user removes the laptop there. The reset is also the way out when the key is missing. This is for a laptop that may have been copied, and for one whose data was restored from a backup: the restored database again lists phones that were removed since the backup. The guide for users should say so.
 - **Address.** The user can edit the address on the phone when the laptop or tailnet is renamed. The phone accepts it only if the machine there proves it holds the pinned host key, so changing the address needs no new pairing.
 
-- **Approval key.** The laptop accepts the first one from a phone that was given `approve`. Replacing it needs a confirmation on the laptop, so a stolen device key can't add its own approver.
+- **Approval key.** Setting it up and replacing it work the same way, and neither can happen without the user at the laptop. See "Setting up approving".
 
 There is no scheduled rotation. The keys can't be exported, so a timer would add failure cases without removing a known risk.
 
@@ -219,21 +219,23 @@ It could not make the laptop do anything. Tasks 9 and 10 add what is needed befo
 
 ### Endpoints, version 1
 
-| Endpoint                          | Needs            | Maps to                                                                                  |
-| --------------------------------- | ---------------- | ---------------------------------------------------------------------------------------- |
-| `POST /v1/hello`                  | no key           | The laptop signs the phone's nonce, and returns its time, app version and protocol range |
-| `POST /v1/pairings/{id}`          | HMAC             | Step 4 of pairing. Exists only while a code is showing                                   |
-| `GET /v1/pairings/{id}`           | device key       | Step 6: waiting, allowed, refused or expired                                             |
-| `GET /v1/tasks?before=`           | `view`           | A page of up to 50 task summaries, newest first, and whether the laptop is busy          |
-| `GET /v1/tasks/{id}`              | `view`           | The task and its conversation as a `RemoteTask`                                          |
-| `GET /v1/tasks/{id}/stream`       | `view`           | The same, live. See below                                                                |
-| `POST /v1/tasks`                  | `view`, `submit` | `Host::submit_remote`, then the task as it now is                                        |
-| `POST /v1/tasks/{id}/cancel`      | `view`, `cancel` | `Host::cancel`, then the task as it now is                                               |
-| `GET /v1/operations/{id}`         | `view`, `submit` | "Did my request arrive?" Returns the task, 404, or `410 deleted`                         |
-| `POST /v1/approvals/{id}/approve` | `approve`        | New `Host::approve_remote`                                                               |
-| `POST /v1/approvals/{id}/deny`    | `cancel`         | `Host::deny`, recording which device decided                                             |
-| `POST /v1/device/keys`            | device key       | Rotation, and adding the approval key                                                    |
-| `DELETE /v1/device`               | device key       | The phone revokes itself                                                                 |
+| Endpoint                          | Needs             | Maps to                                                                                  |
+| --------------------------------- | ----------------- | ---------------------------------------------------------------------------------------- |
+| `POST /v1/hello`                  | no key            | The laptop signs the phone's nonce, and returns its time, app version and protocol range |
+| `POST /v1/pairings/{id}`          | HMAC              | Step 4 of pairing. Exists only while a code is showing                                   |
+| `GET /v1/pairings/{id}`           | device key        | Step 6: waiting, allowed, refused or expired                                             |
+| `GET /v1/tasks?before=`           | `view`            | A page of up to 50 task summaries, newest first, and whether the laptop is busy          |
+| `GET /v1/tasks/{id}`              | `view`            | The task and its conversation as a `RemoteTask`                                          |
+| `GET /v1/tasks/{id}/stream`       | `view`            | The same, live. See below                                                                |
+| `POST /v1/tasks`                  | `view`, `submit`  | `Host::submit_remote`, then the task as it now is                                        |
+| `POST /v1/tasks/{id}/cancel`      | `view`, `cancel`  | `Host::cancel`, then the task as it now is                                               |
+| `GET /v1/operations/{id}`         | `view`, `submit`  | "Did my request arrive?" Returns the task, 404, or `410 deleted`                         |
+| `POST /v1/approvals/{id}/approve` | `view`, `approve` | `Host::approve_remote`, then the task as it now is. An exact repeat needs only `view`    |
+| `POST /v1/approvals/{id}/deny`    | `view`, `cancel`  | `Host::deny_remote`, then the task as it now is                                          |
+| `POST /v1/device/keys`            | device key        | Rotation                                                                                 |
+| `POST /v1/device/approval-key`    | `view`            | Offers an approval key, see "Setting up approving"                                       |
+| `GET /v1/device/approval-key`     | `view`            | Whether that key waits, counts or was refused                                            |
+| `DELETE /v1/device`               | device key        | The phone revokes itself                                                                 |
 
 There is no endpoint for settings, models, files, folders to share, deletion, export or other phones. Unknown paths and methods get an empty 404.
 
@@ -280,11 +282,11 @@ Task 11 decides whether the `folders` capability lifts this for the files of the
 
 ### Idempotency
 
-| Request         | What makes a repeat safe                                                                                                                                                                              |
-| --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Submit          | `idempotencyKey` becomes `remote:<operationId>`, which is already unique. The task also stores the phone and a hash of the request, and the same ID with other contents gets `409 operation-mismatch` |
-| Cancel          | Cancelling a finished or cancelling task changes nothing                                                                                                                                              |
-| Approve or deny | The approval stores the deciding device and operation in the same commit as the decision. A repeat returns the current task; a different decision gets `409 already-decided`                          |
+| Request         | What makes a repeat safe                                                                                                                                                                                                                                                                                                                |
+| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Submit          | `idempotencyKey` becomes `remote:<operationId>`, which is already unique. The task also stores the phone and a hash of the request, and the same ID with other contents gets `409 operation-mismatch`                                                                                                                                   |
+| Cancel          | Cancelling a finished or cancelling task changes nothing                                                                                                                                                                                                                                                                                |
+| Approve or deny | The approval stores the deciding device and operation in the same commit as the decision. A repeat from the same phone, with the same operation, the same answer and the same binding, returns the current task. A repeated approval is checked for its signature too, which may be a new one; anything else gets `409 already-decided` |
 
 The phone's own ID isn't part of the key. A phone that pairs again gets a new ID, and must still find what it sent before, or sending it again would start a second task. The laptop doesn't know that it is the same phone, since its key is new too, and doesn't have to. Asking about an operation takes the `view` and `submit` rights, and every phone with `view` can already read every task, whoever asked for it. An operation's ID is random and no answer contains it, so another phone has none to ask about. If two phones did send the same ID, the second would get the task it can already read if the contents are the same, and `409 operation-mismatch` if they aren't. If tasks are ever hidden from some phones, this lookup must hide them too.
 
@@ -364,28 +366,57 @@ It has an effect only once the default allow-all rule is removed, which affects 
 
 Each paired phone has a set of capabilities, kept on its row and checked on the laptop.
 
-| Capability | Allows                                                           | Default                                    |
-| ---------- | ---------------------------------------------------------------- | ------------------------------------------ |
-| `view`     | List and watch tasks and their conversations                     | On                                         |
-| `submit`   | Start a task without folder tools                                | On                                         |
-| `cancel`   | Stop a task, or deny an approval                                 | On                                         |
-| `approve`  | Approve the kind of action below                                 | Off. Asked on its own, once task 10 exists |
-| `folders`  | Start a task that can read a folder already shared on the laptop | Off. A switch on the laptop                |
+| Capability | Allows                                                           | Default                               |
+| ---------- | ---------------------------------------------------------------- | ------------------------------------- |
+| `view`     | List and watch tasks and their conversations                     | On                                    |
+| `submit`   | Start a task without folder tools                                | On                                    |
+| `cancel`   | Stop a task, or deny an approval                                 | On                                    |
+| `approve`  | Approve the kind of action below                                 | Off. Set up from the phone, see below |
+| `folders`  | Start a task that can read a folder already shared on the laptop | Off. A switch on the laptop           |
 
 A capability is widened only on the laptop, through a native dialog.
 
-The pairing dialog doesn't offer `approve`. Nothing uses it before task 10. Also, a system dialog has at most three buttons, and `tauri-plugin-dialog` reports one that was closed without a press as its third button. That place must therefore always refuse, and so must the first, which Return presses. That leaves one button that can allow something. The dialog is attached to Desk's window. Without a window, macOS shows it from another process, and it stays on the screen after Desk has quit.
+Every dialog about phones has the same three buttons. A system dialog has no more than that, and `tauri-plugin-dialog` reports one that was closed without a press as its third button. That place must therefore always refuse, and so must the first, which Return presses. That leaves one button that can allow something, and one question per dialog. "Allow" is in the same place each time. So only one dialog is open at a time, whatever it is about, with a pause of 1.5 seconds after each, and a double click can't press two. A pairing waits for its turn. A question that the page asks for is refused while another is open. The dialogs are attached to Desk's window. Without a window, macOS shows them from another process, and they stay on the screen after Desk has quit.
+
+### Setting up approving
+
+Pairing doesn't ask about approving. The user starts it on the phone, and the laptop stores the right to approve and the phone's approval key together, or neither. A right without a key would let whoever holds the phone's device key bring the first key to arrive.
+
+1. The phone makes its approval key and sends `POST /v1/device/approval-key` with `{publicKey, proof}`. The device key signs the request, and the approval key signs `proof` over the host ID, the device ID and itself, under a purpose of its own. Any paired phone may send this, because it gives no rights.
+2. The laptop keeps the key in memory for five minutes and picks a random challenge **after** it has the key. It answers with `{state, publicKey, challenge, allowedKey, signature}`, signed over those fields, the host ID, the device ID and the request's nonce.
+3. The phone checks the signature and that the key is its own, and shows six digits. They come from a hash of the host ID, the device ID, the approval key, the challenge and the laptop's public key.
+4. In Settings → Phones, the laptop says that this phone asks to approve notes. The user chooses **Compare numbers…**, and the system dialog shows the same six digits, the phone's name, its Tailscale login and when it was paired. The page can open this dialog, but never sees the digits or gives the answer. A phone can't make it appear.
+5. Only **Allow** stores the right and the key that these digits belong to. If the question took longer than five minutes, or the phone was removed or changed its device key meanwhile, nothing is stored. When the phone has an approval key that counts already, the dialog says that a yes replaces it.
+6. The phone asks `GET /v1/device/approval-key` how it went. The state is `none`, `waiting`, `allowed` or `refused`, in the same signed form. `allowedKey` is the key that counts now, whatever became of the last request. Without one, the phone can delete a key that counted before.
+
+While a key waits, another one from the same phone is refused with `409 key-waiting` and doesn't take its place. Only the user's no, **Stop approving** or the end of the five minutes frees the place. Nothing the phone sends does. So nobody can try keys or challenges until the digits fit, and a key that is offered while the dialog is open is never the one that gets stored. The same key again gets the same answer while it waits.
+
+If the phone's device key changes, the waiting key can't be allowed any more, also if the old device key comes back. It still keeps its place until its time is up, and every offer gets `key-waiting`, the same key included. Otherwise whoever has the device key could switch between two of them and get a new challenge each time, until the digits are the ones on the real phone. The same holds after an **Allow** that couldn't be stored. The laptop then says that this request can't be allowed any more, and `GET` answers as if nothing waited.
+
+**Someone else has the device key.** They can offer a key before the phone does. The digits on the laptop are then not on the phone, and the user refuses. They can also be first again after every no and every five minutes, and so keep the real phone from setting up approving. That gives them no right to approve, but they can already do everything else the phone may do. So Settings → Phones and the text for `key-waiting` tell the user what to do: if you didn't start this, remove the phone and pair it again.
+
+A phone that may already approve can offer a new key. The old one counts until the user allows the new one. **Stop approving** in Settings → Phones deletes the key and needs no question. The laptop can't check that a key is in a Secure Enclave or needs Face ID. That depends on the phone's app, as for the device key.
 
 ### Approving from the phone
 
 All of these must hold, and the laptop checks each one:
 
-- the phone has `approve`;
+- the phone has `approve` and an approval key, from the setup above;
 - the tool is `write_note`, on an explicit list, so a tool added later is refused until someone adds it;
+- a model proposed the note. Approving a "Save as note" stays on the laptop, where it was asked for. The phone may refuse one, because nothing is written then;
 - the note is a **new file**: `expectedVersion` is empty;
 - the folder grant is live, the approval is pending, and the task isn't `needsReview`;
 - the request repeats the `binding` of the approval the phone displayed;
-- the **approval key** has signed the approval ID, the binding and the operation ID. iOS asks for Face ID or the passcode for that one signature, with text from the phone's host: "Create team-lead.md in Project on Studio".
+- the **approval key** has signed what the phone showed. iOS asks for Face ID or the passcode for that one signature, with text from the phone's host: "Create team-lead.md in Project on Studio";
+- it signed at most 60 seconds ago by the gateway's time, which is part of what it signs.
+
+`Host::approve_remote` checks all of them under the locks that the decision is stored under, so nothing they depend on can change in between. `laptop_only` in the view and the check are the same function. So what the phone offers and what the laptop accepts can't drift apart. There is no fallback to the device key in any build. Until a phone's app can make an approval key, which comes with the phone's part of task 10, no phone can approve anything.
+
+**What the approval key signs.** One text, under `flare-desk-approve-v1`: the host ID, the device ID, the operation ID, the gateway's time, the approval ID, the binding, the kind of action, and hashes of the folder's label, the file's name and the whole note, then whether it replaces a file, was written without reading, or wasn't asked for, and a hash of the files the model had read. The phone builds it from what is on its screen, never from a new answer. The laptop builds it from what it stored. The binding alone would not be enough: it doesn't cover the folder or the warnings, and a forged view could show one note and carry the real binding of another. The phone doesn't have to notice that. The signature then fits nothing on the laptop, and the answer is `invalid`.
+
+**Bodies and answers.** Approving sends `{operationId, binding, time, signature}` and denying `{operationId, binding}`. Denying needs no approval key, because nothing is written, and is possible for a note that would replace a file too. Both answer with the task as it now is. `approval-changed` means that the binding isn't the stored one, `busy` that nothing was decided and the user can try again, `signature-expired` that Face ID is needed again, and `forbidden` that one of the rules doesn't hold. An exact repeat of an approval that was stored gets its answer. The laptop keeps the hash of the request it accepted and compares only that, before every other rule. So it doesn't matter that the signature is old, that the folder has another label by now, or that the phone may no longer approve: the note was written, and the phone must not hear that it was refused. The phone must still be paired and have `view`. The same operation with anything else in it, a new signature included, gets `already-decided`. Like the phone that decided, the hash is left out of exports. The request's time is checked again under the lock. So an approval that is still pending after 75 seconds was never decided by that request.
+
+**Folder labels.** Two shared folders can have the same name. The phone then gets "Project (in Work)" and "Project (in Home)", and a number is added if that isn't enough. It never gets a whole path, and a folder directly in the home folder is "Project (in the home folder)", because that folder's name is the account's. This label is shown, signed and checked. It counts every folder that was ever shared, so it stays the same when another one is no longer shared. If a second folder of that name is shared while the phone shows a note, the signature no longer fits and the phone has to show the note again.
 
 The write then takes the existing path, with its check of the file's version just before writing. A note marked `withoutReading` or `unrequested` carries the same warning on the phone, and `readFiles` names the files the model had read.
 
@@ -634,11 +665,27 @@ Each is one PR. Tasks 1 to 7 are the thin slice: pair, list tasks, watch one, ca
 
 **10. Approve from the phone.** Files: `host.rs`, `keys.rs`, `gateway.rs`, `companion.rs`, `contract.rs`, `export.rs`, `src/Companion.tsx`, `project.yml`, `Info.plist`.
 
-- [ ] The laptop asks whether a phone may approve notes in a native dialog of its own, after pairing, and the default is no.
-- [ ] Approve and deny both record the deciding device, and repeating either is safe.
-- [ ] What the user approves is bound to the text the phone shows. Otherwise a forged view could show one note and carry the real binding of another approval.
-- [ ] Every rule under "Approving from the phone" has a test that breaks only that rule.
-- [ ] Deciding on both devices at once gives one decision and at most one write.
+The laptop's part:
+
+- [x] The laptop asks whether a phone may approve notes in a native dialog of its own, with six digits that the phone shows too, and the default is no.
+- [x] Approve and deny both record the deciding device, and repeating either is safe.
+- [x] What the user approves is bound to the text, the file, the folder and the warnings the phone shows. Otherwise a forged view could show one note and carry the real binding of another approval.
+- [x] Every rule under "Approving from the phone" has a test that breaks only that rule.
+- [x] Deciding on both devices at once gives one decision and at most one write.
+- [x] Only the key whose digits the user compared is stored, together with the right to approve. A key that comes first, or while the dialog is open, gains nothing.
+- [x] An approval's signature is refused after 60 seconds, but an exact repeat of a stored decision still gets its answer.
+- [x] Shared folders with the same name have different labels on the phone and in what it signs.
+- [x] Changing the device key, however often, brings no new challenge while a key waits.
+- [ ] Names that only look alike are told apart or refused, for folder labels and note paths together: Unicode forms, joiners, extra spaces, U+3164 and similar.
+- [x] One dialog is open at a time, with a pause after each.
+- [ ] The laptop's card says which phone decided: "Approved on Alex's iPhone".
+
+The phone's part:
+
+- [ ] Setting up approving: the phone shows the digits only for its own key, and says what to do when another key waits.
+- [ ] The approval key is in the Secure Enclave and needs Face ID or the passcode for each use. No build has another way to approve.
+- [ ] The phone signs what is on its screen, and asks for nothing again before signing.
+- [ ] After a lost answer, a refusal doesn't count as "not decided". The task's own state does.
 - [ ] Checked on a real iPhone: Face ID each time, with the file, folder and laptop named.
 
 **11. Folder use from the phone.** Files: `gateway.rs`, `remote.rs`, `companion.rs`, `src/Companion.tsx`, `src/PairedPhones.tsx`.
@@ -651,7 +698,7 @@ Each is one PR. Tasks 1 to 7 are the thin slice: pair, list tasks, watch one, ca
 
 - [ ] The real-device checklist is complete and dated.
 - [ ] Slow uploads through the real Tailscale Serve are checked: whether Serve passes a message on as it arrives or holds it until it is complete, and that the 10-second limit and cutting off stalled requests still work.
-- [ ] The pairing dialog is checked by hand: a real press of Return on macOS refuses, and on Windows and Linux only "Allow" allows. Esc, the close button and Return refuse there.
+- [ ] The dialogs for pairing and approving are checked by hand: a real press of Return on macOS refuses, a double click on "Allow" doesn't answer a dialog that waits behind it, and on Windows and Linux only "Allow" allows. Esc, the close button and Return refuse there.
 - [ ] A separate security review of tasks 2 to 11 has no open serious finding.
 - [ ] Local-only use and the extension behave as before.
 

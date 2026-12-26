@@ -536,6 +536,10 @@ pub fn run() {
             phones::phones_pair,
             #[cfg(all(desktop, debug_assertions))]
             phones::phones_end_pairing,
+            #[cfg(all(desktop, debug_assertions))]
+            phones::phones_ask_approving,
+            #[cfg(all(desktop, debug_assertions))]
+            phones::phones_stop_approving,
             #[cfg(all(mobile, debug_assertions))]
             laptop::commands::companion_status,
             #[cfg(all(mobile, debug_assertions))]

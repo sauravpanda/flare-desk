@@ -9,6 +9,8 @@ export type PairedPhone = {
   /** The Tailscale login it was paired with. */
   login: string;
   mayApprove: boolean;
+  /** It wants to approve notes, and the laptop has to compare the numbers. */
+  asksToApprove: boolean;
   pairedAt: number;
   lastSeen: number | null;
   revokedAt: number | null;
@@ -65,6 +67,11 @@ export const pairedPhones = desktopTools
       rename: (id: string, name: string) =>
         invoke<void>("phones_rename", { id, name }),
       remove: (id: string) => invoke<void>("phones_remove", { id }),
+      /** Opens the laptop's question. The answer shows in the status. */
+      askApproving: (id: string) =>
+        invoke<void>("phones_ask_approving", { id }),
+      stopApproving: (id: string) =>
+        invoke<void>("phones_stop_approving", { id }),
       /** Removes every phone and gives this laptop a new key. */
       reset: () => invoke<void>("phones_reset"),
     }
