@@ -634,10 +634,17 @@ pub mod commands {
     pub async fn companion_approve(app: AppHandle, review: String) -> Result<(), Reason> {
         let laptops = laptops(&app)?;
         const TITLE: &str = "Approve this note?";
-        let ask = |question: &str| confirm(&app, TITLE, "Approve", question);
+        let mut asked = false;
+        let ask = |question: &str| {
+            asked = true;
+            confirm(&app, TITLE, "Approve", question)
+        };
         let approved = laptops.approve(&review, ask).await;
-        #[cfg(target_os = "ios")]
-        close_question(&app, TITLE);
+        // A call that was refused at once must not close another one's dialog.
+        if asked {
+            #[cfg(target_os = "ios")]
+            close_question(&app, TITLE);
+        }
         approved
     }
     #[tauri::command]
