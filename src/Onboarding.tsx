@@ -29,9 +29,11 @@ import {
   modelBytes,
   modelStore,
   networkHint,
+  partlyDownloaded,
   useModels,
   type ModelEntry,
 } from "./models";
+import { mobileOS } from "./NativeModel";
 import type { Settings } from "./types";
 
 type Step = "welcome" | "choose" | "download" | "ready";
@@ -66,6 +68,7 @@ export default function Onboarding({
   const models = view?.models ?? [];
   const chosen =
     models.find((m) => m.id === chosenId) ??
+    models.find((m) => partlyDownloaded(m) > 0) ??
     models.find((m) => m.recommended) ??
     models[0];
   const status = chosen ? entryStatus(chosen) : "available";
@@ -92,6 +95,8 @@ export default function Onboarding({
 
   async function startDownload(entry: ModelEntry) {
     setError("");
+    // The one being downloaded stays chosen once it is no longer partial.
+    setChosenId(entry.id);
     setStep("download");
     setAttempt((n) => n + 1);
     if (entryStatus(entry) === "installed") return;
@@ -258,6 +263,12 @@ export default function Onboarding({
                     {entryStatus(m) === "installed" && (
                       <span className="model-state">
                         <Check size={14} /> On this device
+                      </span>
+                    )}
+                    {partlyDownloaded(m) > 0 && (
+                      <span className="model-state">
+                        <Pause size={14} /> {formatBytes(partlyDownloaded(m))}{" "}
+                        already downloaded
                       </span>
                     )}
                   </label>
@@ -486,7 +497,9 @@ function DownloadScreen({
         : status === "paused"
           ? (entry.download?.message ??
             "Resume whenever you are ready. Nothing is lost.")
-          : "Keep Flare open while it downloads. If you switch apps, it pauses and picks up again when you return.";
+          : mobileOS
+            ? "Keep Flare open while it downloads. If you switch apps, it pauses and picks up again when you return."
+            : "Keep Flare open while it downloads. You can use other apps in the meantime.";
   return (
     <>
       <div className="onboarding-body onboarding-download">

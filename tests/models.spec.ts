@@ -227,3 +227,21 @@ test("deleting a model keeps the user's own file selected", async ({
   expect(host.settings).toMatchObject(own);
   expect(host.calls).not.toContain("desk_settings");
 });
+
+test("saving Settings keeps the model's name", async ({ page }) => {
+  const host = new FakeHost(page);
+  await host.open();
+  const save = page.getByRole("button", { name: "Save settings" });
+  await save.click();
+  await expect.poll(() => host.calls).toContain("desk_settings");
+  expect(host.settings.model).toBe("Qwen3 0.6B");
+
+  // A file of the user's own has no other name than its own.
+  host.settings = { ...host.settings, modelPath: "/Users/test/own.gguf" };
+  host.calls = [];
+  await page.reload();
+  await page.getByRole("button", { name: "Settings v0.1" }).click();
+  await save.click();
+  await expect.poll(() => host.calls).toContain("desk_settings");
+  expect(host.settings.model).toBe("own");
+});

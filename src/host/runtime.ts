@@ -20,6 +20,7 @@ export class FlareHttpRuntime implements Runtime {
       signal,
       (text) => emit({ type: "text", text }),
       (request) => emit({ type: "tool-request", request }),
+      () => emit({ type: "cut-off" }),
     );
   }
 }

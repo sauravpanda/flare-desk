@@ -124,6 +124,8 @@ export type RemoteMessage = {
   unreadFile?: string;
   /** The model didn't get earlier files and pages, because a phone asked. */
   withheld?: boolean;
+  /** The reply stopped at its length limit. */
+  cutOff?: boolean;
   page?: { title: string; url: string };
 };
 export type RemoteApproval = {
@@ -377,6 +379,8 @@ export type LockReport = {
 export const lockTest = {
   report: () => invoke<LockReport | null>("lock_test_report").catch(() => null),
   start: () => invoke<void>("lock_test_start"),
+  /** Makes an approval key, asks the user, signs once, and deletes the key. */
+  approvalKey: () => invoke<void>("approval_key_test"),
 };
 
 /** The camera, for the pairing code. Only the iOS app has it. */

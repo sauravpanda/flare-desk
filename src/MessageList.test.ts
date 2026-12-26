@@ -91,6 +91,7 @@ describe("sameMessage", () => {
     expect(sameMessage(message(), message({ id: "m2" }))).toBe(false);
     expect(sameMessage(message(), message({ unreadFile: "a.md" }))).toBe(false);
     expect(sameMessage(message(), message({ partlyRead: "a.md" }))).toBe(false);
+    expect(sameMessage(message(), message({ cutOff: true }))).toBe(false);
     const call = { id: "c1", name: "read_file", arguments: { path: "a.md" } };
     expect(sameMessage(message(), message({ toolCalls: [call] }))).toBe(false);
     expect(
