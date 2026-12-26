@@ -1,4 +1,5 @@
 use crate::contract::*;
+use crate::phone_folders::stop_answer;
 use crate::remote::{conversation_of, REMOTE_KEY};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
@@ -432,7 +433,15 @@ impl Store {
                     }
                     .into(),
                 );
-                self.save(&mut task, None, "recovered")?;
+                // It ended before the host could stop it.
+                let stopped = if self.has_lost_folder(&task)? {
+                    let mut c = self.conversation(&task.conversation_id)?;
+                    stop_answer(&mut task, &mut c);
+                    Some(c)
+                } else {
+                    None
+                };
+                self.save(&mut task, stopped.as_ref(), "recovered")?;
             }
         }
         Ok(())

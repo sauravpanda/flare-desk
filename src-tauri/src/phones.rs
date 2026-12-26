@@ -223,9 +223,10 @@ fn folder_message(question: &FolderQuestion) -> String {
     format!(
         "Phone: “{}”\nTailscale login: {}\n\n\
          Folder: “{}”\nWhere: {}\n\n\
-         The phone can then ask about any file in this folder while you are away \
-         from this laptop, without Face ID. The answers can quote the files. \
-         They stay in your conversations, and all your paired phones can read them. \
+         Until you stop it, the phone can ask about any file in this folder and its \
+         subfolders, also while you are away and without Face ID. The answers can \
+         quote the files. They stay in your conversations, and all your paired \
+         phones can read them, also ones you pair later. \
          Hidden files stay out, and it can’t change anything in the folder.",
         question.name, question.login, question.folder, question.path
     )
@@ -303,6 +304,28 @@ fn answer(pressed: &MessageDialogResult) -> Answer {
 mod tests {
     use super::*;
 
+    /// What the user agreed that this dialog has to say.
+    #[test]
+    fn the_folder_dialog_says_what_is_allowed() {
+        let said = folder_message(&FolderQuestion {
+            device: "phone-1".into(),
+            grant: "folder-1".into(),
+            name: "Alex's iPhone".into(),
+            login: "alex@example.com".into(),
+            folder: "Garden".into(),
+            path: "/Users/alex/Garden".into(),
+        });
+        for part in [
+            "Alex's iPhone",
+            "/Users/alex/Garden",
+            "Until you stop it",
+            "and its subfolders",
+            "without Face ID",
+            "also ones you pair later",
+        ] {
+            assert!(said.contains(part), "{part}");
+        }
+    }
     /// What `tauri-plugin-dialog` reports for a dialog with these buttons.
     /// Systems that don't give labels say yes, no or cancel, and cancel is also
     /// what a dialog that ended without a press gives. The plugin turns each

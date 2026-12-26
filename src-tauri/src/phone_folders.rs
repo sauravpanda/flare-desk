@@ -2,9 +2,9 @@
 //! for one phone, in the laptop's own dialog. Sharing a folder allows it for no
 //! phone.
 use crate::{
-    contract::{Grant, Task},
+    contract::{Conversation, Grant, Message, Task, HOST_NOTE},
     devices::{shows_as_it_is, Capability, Device},
-    remote::{folder_label, home},
+    remote::{folder_label, home, same_folder},
     store::Store,
 };
 use serde::Serialize;
@@ -31,16 +31,55 @@ pub struct PhoneFolder {
     pub path: String,
 }
 
+/// Takes the place of an answer, so it stays in the conversation.
+const FOLDER_TAKEN: &str =
+    "This answer was stopped, because the phone that asked may not use the folder any more.";
+/// Takes out all that the model has said since the last question. What the app
+/// itself said there stays, and so do the files' contents, which no phone gets.
+pub fn unsay(c: &mut Conversation) {
+    let asked = |m: &Message| m.role == "user" && !m.is_host_note();
+    let from = c.messages.iter().rposition(asked).unwrap_or(0);
+    for m in &mut c.messages[from..] {
+        if m.role == "assistant" && m.name.as_deref() != Some(HOST_NOTE) {
+            m.content.clear();
+        }
+    }
+}
+/// Ends the answer of a task that lost its folder: a line that says so takes the
+/// place of everything that the model said for it.
+pub fn stop_answer(task: &mut Task, c: &mut Conversation) {
+    unsay(c);
+    let unfinished = |m: &Message| m.role == "assistant" && m.name.is_none();
+    if !c.messages.last().is_some_and(unfinished) {
+        c.messages.push(Message::new("assistant", String::new()));
+    }
+    let last = c.messages.last_mut().unwrap();
+    last.content = FOLDER_TAKEN.into();
+    last.interrupted = true;
+    last.tool_calls = None;
+    task.assistant_id = last.id.clone();
+}
+
 const GONE: &str = "This folder isn’t shared any more.";
 /// Why no phone may have this folder, if so.
 fn refusal(grant: &Grant, home: Option<&Path>) -> Option<&'static str> {
     let root = Path::new(&grant.root);
     let hidden = |part: Component| part.as_os_str().as_encoded_bytes().starts_with(b".");
-    match home {
-        // Without knowing the home folder, none can be told from it.
-        None => Some("Flare Desk can’t tell where your home folder is."),
-        Some(home) if home.starts_with(root) => {
+    // Without knowing the home folder, none can be told from it.
+    let Some(home) = home else {
+        return Some("Flare Desk can’t tell where your home folder is.");
+    };
+    // macOS has the home folder at a second path too, with folders around it that
+    // aren't on the first. So folders are compared by what they are.
+    let second = Path::new("/System/Volumes/Data").join(home.strip_prefix("/").unwrap_or(home));
+    let mut around = home.ancestors().chain(second.ancestors());
+    let library = home.join("Library");
+    match () {
+        _ if around.any(|folder| same_folder(root, folder)) => {
             Some("Your home folder, or one that contains it, can’t be used from a phone. Share a folder in it.")
+        }
+        _ if root.ancestors().any(|folder| same_folder(folder, &library)) => {
+            Some("Your Library folder holds the data of your apps, so nothing in it can be used from a phone.")
         }
         _ if root.components().any(hidden) => Some("A hidden folder can’t be used from a phone."),
         // The dialog shows this path, so it has to look like what it is.
@@ -51,24 +90,32 @@ fn refusal(grant: &Grant, home: Option<&Path>) -> Option<&'static str> {
     }
 }
 impl Store {
-    /// The folders that are shared on this laptop now and that a phone may have.
-    fn folders_for_phones(&self) -> Result<Vec<Grant>, String> {
+    fn shared_now(&self) -> Result<Vec<Grant>, String> {
         let mut grants = self.grants()?;
-        grants.retain(|grant| {
-            grant.device == self.device
-                && grant.revoked_at.is_none()
-                && refusal(grant, home()).is_none()
-        });
+        grants.retain(|grant| grant.device == self.device && grant.revoked_at.is_none());
         Ok(grants)
     }
-    /// The folders that this phone may ask about now. The one place that says so:
-    /// for the list it gets, and for every use of a folder.
-    pub fn folders_of(&self, device: &Device) -> Result<Vec<Grant>, String> {
+    /// The folders that are shared on this laptop now and that a phone may have.
+    fn folders_for_phones(&self) -> Result<Vec<Grant>, String> {
+        let mut grants = self.shared_now()?;
+        grants.retain(|grant| refusal(grant, home()).is_none());
+        Ok(grants)
+    }
+    /// What the user allowed for this phone and hasn't taken away. It never looks
+    /// at the disk: it is asked for every word that is stored.
+    fn allowed(&self, device: &Device) -> Result<Vec<Grant>, String> {
         if !device.may(Capability::Submit) {
             return Ok(Vec::new());
         }
-        let mut grants = self.folders_for_phones()?;
+        let mut grants = self.shared_now()?;
         grants.retain(|grant| device.folders.contains(&grant.id));
+        Ok(grants)
+    }
+    /// The folders that this phone may ask about now: for the list it gets, and
+    /// for every message it sends.
+    pub fn folders_of(&self, device: &Device) -> Result<Vec<Grant>, String> {
+        let mut grants = self.allowed(device)?;
+        grants.retain(|grant| refusal(grant, home()).is_none());
         Ok(grants)
     }
     fn shown(&self, folders: Vec<Grant>) -> Result<Vec<PhoneFolder>, String> {
@@ -97,7 +144,7 @@ impl Store {
             Some(origin) => self.device_record(&origin.device)?,
             None => None,
         };
-        let folders = device.map(|device| self.folders_of(&device)).transpose()?;
+        let folders = device.map(|device| self.allowed(&device)).transpose()?;
         Ok(!folders.is_some_and(|folders| folders.iter().any(|g| g.id == *grant)))
     }
     pub(crate) fn folder_question(

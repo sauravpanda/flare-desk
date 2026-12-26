@@ -2,17 +2,18 @@ use crate::{
     contract::*,
     devices::Capability,
     note_request::asks_for_note,
+    phone_folders::stop_answer,
     remote::{
         approval_view, conversation_of, folder_label, is_id, operation_key, unhex, withhold,
         ErrorCode, RemoteApprove, RemoteDeny, RemoteSubmit, ViewContext, WITHHELD,
     },
     runtime::Runtime,
     store::{defaults, validate_conversation, Store, OUTCOME_UNKNOWN},
-    tools::{self, Action, Folder},
+    tools::{self, Action, Folder, Stop},
 };
 use std::{
     collections::HashSet,
-    sync::{Arc, Mutex},
+    sync::{atomic::Ordering, Arc, Mutex},
 };
 use tokio::sync::{mpsc, watch};
 
@@ -87,9 +88,6 @@ enum Flow {
     Done,
 }
 const TOOLS_DISABLED: &str = "Unknown or unauthorized tool rejected; tools are disabled for this task. Share a folder to enable them.";
-/// Takes the place of an answer, so it stays in the conversation.
-const FOLDER_TAKEN: &str =
-    "This answer was stopped, because the phone that asked may not use the folder any more.";
 /// Told to the model.
 const READ_ONLY: &str = "Notes can't be proposed for this message. Answer in plain text instead.";
 const STILL_WRITING: &str = "Flare Desk is still trying to write a note. Try again in a moment. If this doesn't change, quit and reopen Flare Desk.";
@@ -996,8 +994,8 @@ impl Host {
             return Ok(());
         }
         // So does a folder that was taken away from the phone. Nothing that the
-        // model says after that is stored.
-        if task.state != Status::Cancelling && store.has_lost_folder(task)? {
+        // model says or reads after that is stored: `settle_cancel` ends it.
+        if store.has_lost_folder(task)? {
             task.state = Status::Cancelling;
             return Ok(());
         }
@@ -1054,27 +1052,26 @@ impl Host {
         let reason = self.interrupt_reason.lock().unwrap().take();
         let interrupted = reason.is_some();
         task.error = reason;
-        let lost = self.store.lock().unwrap().has_lost_folder(task)?;
-        if let Some(last) = c.messages.last_mut() {
+        // Looked up and stored under one lock, so that the folder can't be taken
+        // away in between.
+        let mut store = self.store.lock().unwrap();
+        task.sequence = store.task(&task.id)?.sequence;
+        if store.has_lost_folder(task)? {
+            // Without what was said or read since the last time it was stored.
+            *c = store.conversation(&task.conversation_id)?;
+            stop_answer(task, c);
+        } else if let Some(last) = c.messages.last_mut() {
             if last.role == "assistant" {
                 last.interrupted = true;
-                if lost {
-                    // What it said so far must not reach a phone any more.
-                    last.content = FOLDER_TAKEN.into();
-                    last.tool_calls = None;
-                }
             }
         }
-        self.persist(
-            task,
-            c,
-            Some(if confirmed && !interrupted {
-                Status::Cancelled
-            } else {
-                Status::Interrupted
-            }),
-            "cancel-finished",
-        )
+        let ended = if confirmed && !interrupted {
+            Status::Cancelled
+        } else {
+            Status::Interrupted
+        };
+        transition(task, ended)?;
+        store.save(task, Some(c), "cancel-finished")
     }
     async fn run(
         &self,
@@ -1201,9 +1198,13 @@ impl Host {
             return Ok(());
         };
         let text = asked.to_string();
-        let named = in_time(move || Ok(Folder::open(&grant)?.named_files(&text)))
-            .await
-            .unwrap_or_default();
+        let limited = task.limited;
+        let named = in_time(move |stop| {
+            let folder = Folder::open(&grant)?.for_phone(limited).until(stop);
+            Ok(folder.named_files(&text))
+        })
+        .await
+        .unwrap_or_default();
         let wanted = |file: &String| !asks_for_note(asked, file);
         let mut before = Vec::new();
         let mut partly = None;
@@ -1216,8 +1217,9 @@ impl Host {
             let grant = self.store.lock().unwrap().grant(grant_id)?;
             let path = file.clone();
             let said = typed.map(String::from);
-            let read = in_time(move || {
+            let read = in_time(move |stop| {
                 let folder = Folder::open(&grant)?.asked(said.as_deref());
+                let folder = folder.for_phone(limited).until(stop);
                 folder.read(&path, 0, limit)
             })
             .await;
@@ -1345,16 +1347,12 @@ impl Host {
             store.grant(task.grant_id.as_ref()?).ok()?
         };
         let text = c.messages[asked].content.clone();
-        let file = tokio::time::timeout(
-            std::time::Duration::from_millis(tools::TOOL_TIMEOUT_MS),
-            tokio::task::spawn_blocking(move || {
-                let named = Folder::open(&grant).ok()?.named_files(&text);
-                named.files.into_iter().next()
-            }),
-        )
-        .await
-        .ok()?
-        .ok()??;
+        let limited = task.limited;
+        let named = in_time(move |stop| {
+            let folder = Folder::open(&grant)?.for_phone(limited).until(stop);
+            Ok(folder.named_files(&text))
+        });
+        let file = named.await.ok()?.files.into_iter().next()?;
         let known = c.messages.iter().any(|m| m.sources.contains(&file));
         (!known).then_some(file)
     }
@@ -1466,16 +1464,19 @@ impl Host {
             read => {
                 // A phone's words open no hidden file, and neither does a file.
                 let typed = typed_question(c).filter(|_| !task.limited);
-                let folder = folder.asked(typed);
+                let folder = folder.asked(typed).for_phone(task.limited);
                 let limit = match &read {
                     Action::Read { path, .. } => self.part_limit(task, c, path),
                     _ => None,
                 };
-                let result = in_time(move || match read {
-                    Action::List { path } => folder.list(&path),
-                    Action::Search { query, path } => folder.search(&query, &path),
-                    Action::Read { path, offset } => folder.read(&path, offset, limit),
-                    Action::WriteNote { .. } => unreachable!("handled above"),
+                let result = in_time(move |stop| {
+                    let folder = folder.until(stop);
+                    match read {
+                        Action::List { path } => folder.list(&path),
+                        Action::Search { query, path } => folder.search(&query, &path),
+                        Action::Read { path, offset } => folder.read(&path, offset, limit),
+                        Action::WriteNote { .. } => unreachable!("handled above"),
+                    }
                 })
                 .await;
                 let (text, is_error) = tools::render(&result);
@@ -1632,8 +1633,13 @@ impl Host {
             }
             _ => None,
         };
-        let mut changes = self.store.lock().unwrap().changes();
         let reads_for_phone = task.limited && task.grant_id.is_some();
+        // First the subscription, then the look: a change is in one or the other.
+        let mut changes = self.store.lock().unwrap().changes();
+        if self.store.lock().unwrap().has_lost_folder(task)? {
+            self.settle_cancel(task, c)?;
+            return Ok(Flow::Done);
+        }
         let (tx, mut rx) = mpsc::channel(8);
         let future = self.runtime.generate(settings, messages, tools, tx);
         tokio::pin!(future);
@@ -1704,10 +1710,20 @@ impl Host {
         }
     }
 }
-/// Runs file work off the async threads, for as long as a tool may take.
+/// Runs file work off the async threads, for as long as a tool may take. The work
+/// gets a flag that is set when nobody waits for it any more.
 async fn in_time<T: Send + 'static>(
-    work: impl FnOnce() -> Result<T, String> + Send + 'static,
+    work: impl FnOnce(Stop) -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
+    struct Waiting(Stop);
+    impl Drop for Waiting {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+    let waiting = Waiting(Stop::default());
+    let stop = waiting.0.clone();
+    let work = move || work(stop);
     let limit = std::time::Duration::from_millis(tools::TOOL_TIMEOUT_MS);
     match tokio::time::timeout(limit, tokio::task::spawn_blocking(work)).await {
         Err(_) => Err("The tool took too long and was abandoned.".into()),
@@ -1768,21 +1784,30 @@ fn forget_opened(messages: &mut [Message]) {
         }
     }
 }
+/// What tools gave back in this conversation, except to a phone's messages: the
+/// user hasn't asked for those files, so no note of theirs rests on them.
+fn results(c: &Conversation) -> Vec<&Message> {
+    let mut for_phone = false;
+    let counts = |m: &&Message| {
+        if m.role == "user" && !m.is_host_note() {
+            for_phone = m.phone.is_some();
+        }
+        m.role == "tool" && !m.is_error && !for_phone
+    };
+    c.messages.iter().filter(counts).collect()
+}
 /// Whether any file has really been read anywhere in the conversation (a
 /// note in a later turn may rest on what an earlier turn read): a result
 /// with recorded sources, so a listing or an empty search does not count.
 fn has_read(c: &Conversation) -> bool {
-    c.messages
-        .iter()
-        .any(|m| m.role == "tool" && !m.is_error && !m.sources.is_empty())
+    results(c).iter().any(|m| !m.sources.is_empty())
 }
 /// The files whose text the model has seen in this conversation, newest first.
 /// Earlier turns count too: what a file said there is still in front of it, or
 /// at least the answer it gave from that file.
 fn files_read(c: &Conversation) -> Vec<String> {
     let mut files: Vec<String> = Vec::new();
-    let results = c.messages.iter().rev();
-    for message in results.filter(|m| m.role == "tool" && !m.is_error) {
+    for message in results(c).into_iter().rev() {
         for file in &message.sources {
             if !files.contains(file) {
                 files.push(file.clone());

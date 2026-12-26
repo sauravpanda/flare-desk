@@ -9,7 +9,7 @@
 //! added to without passing those checks.
 //!
 //! Nothing here writes a log.
-use crate::phone_folders::{FolderQuestion, PhoneFolder};
+use crate::phone_folders::{unsay, FolderQuestion, PhoneFolder};
 use crate::remote::{RemoteFolder, RemoteFolders};
 use crate::{
     contract::{id, Approval, Conversation, Grant, Task},
@@ -2264,10 +2264,8 @@ impl Server {
         let task: Task = parse(task.first().ok_or(ErrorCode::NotFound)?)?;
         let conversation = conversation.first().ok_or(ErrorCode::NotFound)?;
         let mut conversation: Conversation = parse(conversation)?;
-        for reply in conversation.messages.iter_mut() {
-            if Some(&reply.id) == cut.as_ref() {
-                reply.content.clear();
-            }
+        if cut {
+            unsay(&mut conversation);
         }
         let approvals = approvals.iter().map(|text| parse::<Approval>(text));
         let approvals = approvals.collect::<Result<Vec<_>, _>>()?;
@@ -2285,20 +2283,19 @@ impl Server {
         Ok(view(&task, &conversation, &approvals, context))
     }
 
-    /// The reply that is being written in this task's conversation, if the phone
-    /// that asked for it may not use the folder any more. The host stops it, but
-    /// until it has, no phone gets what is there already.
-    fn cut_reply(store: &Store, id: &str) -> Result<Option<String>, ErrorCode> {
+    /// Whether an answer is being written in this task's conversation, and the
+    /// phone that asked for it may not use the folder any more. The host stops it,
+    /// but until it has, no phone gets what is there already.
+    fn cut_reply(store: &Store, id: &str) -> Result<bool, ErrorCode> {
         let sql = "SELECT data FROM tasks WHERE json_extract(data,'$.conversationId')=
              (SELECT json_extract(data,'$.conversationId') FROM tasks WHERE id=?1)
              ORDER BY rowid DESC LIMIT 1";
         let newest = texts(store, sql, [id]).map_err(unavailable)?;
         let Some(newest) = newest.first() else {
-            return Ok(None);
+            return Ok(false);
         };
         let newest: Task = parse(newest)?;
-        let lost = newest.state.active() && store.has_lost_folder(&newest).map_err(unavailable)?;
-        Ok(lost.then_some(newest.assistant_id))
+        Ok(newest.state.active() && store.has_lost_folder(&newest).map_err(unavailable)?)
     }
 
     // --------------------------------------------------------------- Streams

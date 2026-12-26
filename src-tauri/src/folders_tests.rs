@@ -208,7 +208,7 @@ async fn a_phones_task_reads_its_folder_and_the_phone_gets_only_the_answer() {
     let failed: Vec<_> = results.iter().map(|m| m.is_error).collect();
     assert_eq!(failed, [false, true, true, false, true]);
     assert!(results[0].content.contains(NOTES));
-    assert!(results[1].content.contains("is hidden"));
+    assert!(results[1].content.contains("was not found"));
     assert!(laptop.host.snapshot().unwrap().approvals.is_empty());
     assert!(!garden.0.join("Garden/new.md").exists());
     {
@@ -446,7 +446,7 @@ async fn what_was_said_already_is_hidden_from_the_moment_of_the_change() {
     })
     .await;
     let server = laptop.server();
-    assert_eq!(Server::cut_reply(&laptop.store(), &task), Ok(None));
+    assert_eq!(Server::cut_reply(&laptop.store(), &task), Ok(false));
     laptop.quietly_takes_folders(&phone);
     assert_eq!(laptop.state(&task), Status::Running);
     for phone in [&phone, &other] {
@@ -464,6 +464,56 @@ async fn what_was_said_already_is_hidden_from_the_moment_of_the_change() {
     drop(store);
     let last = laptop.said_in(&task).pop().unwrap();
     assert!(last.content.starts_with("This answer was stopped"));
+}
+/// Also the words before a call, and also while a file is being read.
+#[tokio::test]
+async fn earlier_steps_are_hidden_too() {
+    let (garden, laptop) = (Garden::new(), Laptop::on().await);
+    let phone = laptop.phone();
+    let shared = laptop.shares(&garden, "Garden");
+    laptop.allows_folder(&phone, &shared).await;
+    laptop.says(&["Alex leads", "call read_file plan.md", END]);
+    let task = laptop.asks(&phone, "Who leads?", &shared).await.summary.id;
+    eventually("the second step begins", || {
+        laptop.said_in(&task).len() == 4
+    })
+    .await;
+    let server = laptop.server();
+    let shown = |text| {
+        let task = server.view(&task, &phone.verified()).unwrap();
+        text_of(&task).contains(text)
+    };
+    assert!(shown("Alex leads"));
+    laptop.quietly_takes_folders(&phone);
+    assert!(!shown("Alex leads"));
+    assert!(shown("Who leads?"));
+    laptop.says(&["So"]);
+    laptop.ended().await;
+    assert!(!shown("Alex leads") && shown("This answer was stopped"));
+}
+/// "There is no file" is the answer for a hidden one too, and for a link to one.
+#[tokio::test]
+async fn a_phone_is_never_told_that_a_hidden_file_exists() {
+    let (garden, laptop) = (Garden::new(), Laptop::on().await);
+    let phone = laptop.phone();
+    let shared = laptop.shares(&garden, "Garden");
+    std::fs::write(garden.0.join("Garden/.secret.md"), "TOKEN").unwrap();
+    laptop.allows_folder(&phone, &shared).await;
+    let mut shown = Vec::new();
+    for name in [".secret.md", ".absent.md"] {
+        laptop.says(&["Hm.", END]);
+        let text = format!("What does {name} say?");
+        let task = laptop.asks(&phone, &text, &shared).await.summary.id;
+        laptop.ended().await;
+        let task = laptop.on_phone(&phone, &task).await;
+        let said = task.messages.iter().map(|m| {
+            let unread = m.unread_file.is_some();
+            (m.role, m.text.replace(name, "X"), unread)
+        });
+        shown.push(said.collect::<Vec<_>>());
+    }
+    assert!(text_of(&shown[0]).contains("There is no file called"));
+    assert_eq!(shown[0], shown[1]);
 }
 /// The last look before a file is opened, when nothing else has noticed.
 #[tokio::test]

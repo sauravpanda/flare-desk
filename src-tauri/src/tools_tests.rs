@@ -973,3 +973,30 @@ fn a_named_file_is_found_through_the_same_path_checks_as_a_call() {
         );
     }
 }
+/// A phone can name thousands of files in one message.
+#[test]
+fn only_a_few_names_in_a_message_are_looked_for() {
+    let shared = Fixture::new();
+    let folder = shared.folder();
+    let many = |n: usize| -> String { (0..n).map(|i| format!("gone{i}.md ")).collect() };
+    let named = folder.named_files(&many(8));
+    assert_eq!((named.missing.len(), named.unclear), (8, false));
+    let named = folder.named_files(&many(5000));
+    assert_eq!((named.missing.len(), named.unclear), (8, true));
+}
+#[test]
+fn abandoned_work_ends() {
+    let shared = Fixture::new();
+    let stop = Stop::default();
+    let folder = shared.folder().until(stop.clone());
+    assert!(folder.search("a", ".").is_ok() && folder.all_names().is_some());
+    let file = folder.root.join("notes/a.md");
+    assert!(folder.bytes_of(&file).is_ok());
+    stop.store(true, Ordering::Relaxed);
+    assert_eq!(folder.search("a", ".").unwrap_err(), ABANDONED);
+    assert!(folder.all_names().is_none());
+    assert!(folder.bytes_of(&file).is_err());
+    assert!(folder.named_files("gone.md").is_empty());
+    let listed = folder.list(".").unwrap();
+    assert_eq!(listed["entries"].as_array().unwrap().len(), 0);
+}
