@@ -2,7 +2,7 @@ use crate::{
     contract::*,
     devices::Capability,
     note_request::asks_for_note,
-    phone_folders::{stop_answer, FOLDER_TAKEN},
+    phone_folders::stop_answer,
     remote::{
         approval_view, conversation_of, folder_label, is_id, operation_key, unhex, withhold,
         ErrorCode, RemoteApprove, RemoteDeny, RemoteSubmit, ViewContext, WITHHELD,
@@ -191,6 +191,11 @@ impl Host {
         // A phone may send many of these, so the whole history is never read,
         // and nothing of it before the answers that need only a look.
         if let Some(existing) = store.task_by_key(&key).map_err(unavailable)? {
+            // The user has asked for their mail there since. To a phone, that is
+            // the same as if they had deleted it.
+            if hidden(&store, &existing).map_err(unavailable)? {
+                return Err(ErrorCode::Deleted);
+            }
             // Whichever phone it is now: the one that asked may have paired again.
             let asked = existing.remote.as_ref().map(|r| &r.request_hash);
             return if asked == Some(&origin.request_hash) {
@@ -428,6 +433,7 @@ impl Host {
             remote,
             limited,
             mail,
+            cleared: Vec::new(),
         };
         conversation.messages.push(assistant);
         store.save(&mut task, Some(&conversation), "submitted")?;
@@ -673,6 +679,7 @@ impl Host {
             remote: None,
             limited: false,
             mail: false,
+            cleared: Vec::new(),
         };
         // Validated before anything is stored: a bad path or a changed file
         // is an error to the user, not a task.
@@ -899,6 +906,9 @@ impl Host {
         let approval = store.find_approval(id).map_err(unavailable)?;
         let approval = approval.ok_or(ErrorCode::NotFound)?;
         let task = store.task(&approval.task_id).map_err(unavailable)?;
+        if hidden(store, &task).map_err(unavailable)? {
+            return Err(ErrorCode::NotFound);
+        }
         if approval.state == "pending" {
             return Ok((Open::Pending, approval, task));
         }
@@ -1834,6 +1844,14 @@ impl Host {
         Ok(false)
     }
 }
+/// Whether this task's conversation isn't there for a phone.
+fn hidden(store: &Store, task: &Task) -> Result<bool, String> {
+    let conversation = &task.conversation_id;
+    Ok(uses_mail(
+        &store.snapshot_of(conversation)?.tasks,
+        conversation,
+    ))
+}
 /// Whether the user ever asked for their mail in this conversation.
 pub fn uses_mail(tasks: &[Task], conversation: &str) -> bool {
     tasks
@@ -1952,24 +1970,15 @@ fn files_read(c: &Conversation) -> Vec<String> {
 fn keep_authors(c: &mut Conversation, snapshot: &Snapshot) {
     let stored = snapshot.conversations.iter().find(|s| s.id == c.id);
     let stored = stored.map_or(&[][..], |s| &s.messages);
-    let mut cleared = HashSet::new();
-    let mut asked = 0;
-    for (i, m) in stored.iter().enumerate() {
-        if m.role == "user" && !m.is_host_note() {
-            asked = i;
-        }
-        if m.content == crate::store::MAIL_FORGOTTEN {
-            cleared.insert(&m.id);
-        }
-        // With all that was said before it for the same question.
-        if m.content == FOLDER_TAKEN {
-            cleared.extend(stored[asked..=i].iter().map(|m| &m.id));
-        }
-    }
     let stored: std::collections::HashMap<_, _> = stored.iter().map(|m| (&m.id, m)).collect();
+    let tasks = snapshot.tasks.iter().filter(|t| t.conversation_id == c.id);
+    let cleared: HashSet<_> = tasks.flat_map(|t| &t.cleared).collect();
+    // A page that is behind must not bring back what was cleared, also if an
+    // even older one has dropped the line that says so.
+    c.messages
+        .retain(|m| stored.contains_key(&m.id) || !cleared.contains(&m.id));
     for m in &mut c.messages {
         let known = stored.get(&m.id);
-        // A page that is behind must not bring back what was cleared.
         if let Some(known) = known.filter(|k| cleared.contains(&k.id)) {
             *m = (*known).clone();
             continue;

@@ -594,15 +594,28 @@ impl Store {
         } = self.snapshot()?;
         let tx = self.db.transaction().map_err(err)?;
         for mut c in conversations {
+            let said: Vec<_> = c.messages.iter().map(|m| m.id.clone()).collect();
             if !forget_mail(&mut c, &tasks) {
                 continue;
             }
+            let kept = c.messages.iter().filter(|m| m.content != MAIL_FORGOTTEN);
+            let kept: std::collections::HashSet<_> = kept.map(|m| &m.id).collect();
+            let mut gone: Vec<_> = said.into_iter().filter(|id| !kept.contains(id)).collect();
+            // Also answers that a page which is behind has dropped already.
+            let here = tasks.iter().filter(|t| t.conversation_id == c.id);
+            let since = here.skip_while(|t| !t.mail);
+            gone.extend(since.map(|t| t.assistant_id.clone()));
             let data = serde_json::to_string(&c).map_err(err)?;
             let sql = "UPDATE conversations SET data=?2 WHERE id=?1";
             tx.execute(sql, params![c.id, data]).map_err(err)?;
             for task in tasks.iter().filter(|t| t.conversation_id == c.id) {
                 let mut task = task.clone();
                 forget_error(&mut task);
+                if task.mail {
+                    task.cleared.append(&mut gone);
+                    task.cleared.sort();
+                    task.cleared.dedup();
+                }
                 let data = serde_json::to_string(&task).map_err(err)?;
                 let sql = "UPDATE tasks SET data=?2 WHERE id=?1";
                 tx.execute(sql, params![task.id, data]).map_err(err)?;

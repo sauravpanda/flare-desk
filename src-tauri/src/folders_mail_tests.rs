@@ -3,6 +3,7 @@ use super::*;
 use crate::{
     gmail::tests::{letter, Desk},
     host::mail::Mailbox,
+    remote::RemoteDeny,
     store::MAIL_FORGOTTEN,
 };
 
@@ -97,12 +98,94 @@ async fn a_folder_does_not_tell_a_phone_that_a_conversation_used_mail() {
             assert_eq!(answers[0], answers[1]);
         }
     }
-    // Its own message from before, sent again. This one was stored, so the phone
-    // must not take the answer to mean that it wasn't.
-    let again = laptop.submits(&phone, &first).await;
-    assert_eq!(again.error(), ErrorCode::Unavailable);
+    // Its own message from before did arrive, so it looks deleted, whether it is
+    // sent again, with other words too, or asked about.
+    let other = RemoteSubmit {
+        text: "Something else".into(),
+        ..first.clone()
+    };
+    let asked = format!("/v1/operations/{}", first.operation_id);
+    let hidden = [
+        laptop.submits(&phone, &first).await,
+        laptop.submits(&phone, &other).await,
+        laptop.ask(&phone, "GET", &asked).await,
+    ];
     assert_eq!(laptop.history(), before);
     assert_eq!(laptop.seen.lock().unwrap().len(), steps);
+    let id = laptop.conversation_of(task).id;
+    laptop.store().delete(&id).unwrap();
+    let deleted = [
+        laptop.submits(&phone, &first).await,
+        laptop.submits(&phone, &other).await,
+        laptop.ask(&phone, "GET", &asked).await,
+    ];
+    for (hidden, deleted) in hidden.iter().zip(&deleted) {
+        assert_eq!(hidden.error(), ErrorCode::Deleted);
+        assert_eq!(
+            (hidden.status, &hidden.body),
+            (deleted.status, &deleted.body)
+        );
+    }
+}
+/// Neither shorter pages, nor whether there are more, nor the place where a page
+/// begins say that something is hidden.
+#[tokio::test]
+async fn a_list_does_not_show_that_tasks_are_left_out() {
+    let laptop = Laptop::on().await;
+    let phone = laptop.phone();
+    let first = laptop.submit("first").id;
+    laptop.stop(&first).await;
+    let like = laptop.store().task(&first).unwrap();
+    let c = laptop.conversation_of(&first);
+    let add = |name: &str, count: usize, mail: bool| {
+        let mut store = laptop.store();
+        let c = Conversation {
+            id: format!("about-{name}"),
+            ..c.clone()
+        };
+        let ids: Vec<_> = (0..count).map(|n| format!("{name}-{n}")).collect();
+        for (n, id) in ids.iter().enumerate() {
+            let mut task = Task {
+                id: id.clone(),
+                idempotency_key: id.clone(),
+                conversation_id: c.id.clone(),
+                sequence: 0,
+                // Later questions there aren't about mail.
+                mail: mail && n == 0,
+                ..like.clone()
+            };
+            store.save(&mut task, Some(&c), "test").unwrap();
+        }
+        ids
+    };
+    let list = |before: Option<String>| {
+        let target = before.map_or("/v1/tasks".into(), |id| format!("/v1/tasks?before={id}"));
+        let (laptop, phone) = (&laptop, &phone);
+        async move { laptop.ask(phone, "GET", &target).await }
+    };
+    let ids = |page: &RemoteTasks| -> Vec<_> { page.tasks.iter().map(|t| t.id.clone()).collect() };
+
+    let hidden = add("hidden", PAGE + 10, true);
+    let page: RemoteTasks = list(None).await.read();
+    assert_eq!((ids(&page), page.more), (vec![first.clone()], false));
+
+    // Among others: whole pages, and the rest of them.
+    let mut shown = add("shown", PAGE, false);
+    add("later", PAGE + 10, true);
+    shown.push(add("last", 1, false).remove(0));
+    shown.insert(0, first);
+    shown.reverse();
+    let page: RemoteTasks = list(None).await.read();
+    assert_eq!((ids(&page), page.more), (shown[..PAGE].to_vec(), true));
+    let page: RemoteTasks = list(page.tasks.last().map(|t| t.id.clone())).await.read();
+    assert_eq!((ids(&page), page.more), (shown[PAGE..].to_vec(), false));
+
+    let unknown = list(Some("task-999".into())).await;
+    assert_eq!(unknown.error(), ErrorCode::NotFound);
+    for id in [&hidden[0], &hidden[PAGE]] {
+        let reply = list(Some(id.clone())).await;
+        assert_eq!((reply.status, &reply.body), (404, &unknown.body));
+    }
 }
 
 #[tokio::test]
@@ -263,7 +346,7 @@ async fn an_answer_that_lost_its_folder_and_one_from_mail_both_stay_removed() {
     }
     assert!(said.contains(STOPPED) && said.contains(MAIL_FORGOTTEN));
     // Nor from a page that is behind both.
-    let mut behind = with_mail;
+    let mut behind = with_mail.clone();
     for (m, old) in behind.messages.iter_mut().zip(&stale.messages) {
         *m = old.clone();
     }
@@ -276,6 +359,91 @@ async fn an_answer_that_lost_its_folder_and_one_from_mail_both_stay_removed() {
         assert!(!said.contains(gone), "{gone}");
     }
     assert!(said.contains(STOPPED) && said.contains(MAIL_FORGOTTEN));
+
+    // A page from before all of it drops the lines that say so. A copy that
+    // comes after that and still has the answers doesn't bring them back.
+    let mut oldest = stale.clone();
+    oldest.messages.truncate(1);
+    for copy in [oldest, stale, with_mail] {
+        laptop.says(&["Fine.", END]);
+        let next = laptop.typed(copy, "Go on");
+        let next = laptop.host.submit(next).unwrap();
+        laptop.ended().await;
+        assert_eq!(laptop.state(&next.id), Status::Completed);
+        let said = text_of(&laptop.said_in(&mail.id));
+        for gone in ["Alex, maybe", "Alex, yes", "wallaby", "Invoice 88"] {
+            assert!(!said.contains(gone), "{gone}");
+        }
+        assert!(!said.contains(STOPPED) && !said.contains(MAIL_FORGOTTEN));
+        assert!(said.contains("Who leads?"));
+    }
+}
+/// The answer wasn't there when mail was cleared, but another page has it.
+#[tokio::test]
+async fn an_answer_that_a_page_had_dropped_is_cleared_too() {
+    let laptop = Laptop::on().await;
+    let _desk = laptop.gets_mail().await;
+    laptop.says(&["Hello.", END]);
+    let first = laptop.submit("Hi").id;
+    laptop.ended().await;
+    let before = laptop.conversation_of(&first);
+    laptop.says(&["420 euros, wallaby.", END]);
+    laptop.asks_about_mail(before.clone()).await;
+    let with_mail = laptop.conversation_of(&first);
+    for (copy, last) in [(before, true), (with_mail, false)] {
+        laptop.says(&["Fine.", END]);
+        let next = laptop.typed(copy, "Go on");
+        laptop.host.submit(next).unwrap();
+        laptop.ended().await;
+        assert!(!text_of(&laptop.said_in(&first)).contains("wallaby"));
+        if last {
+            assert!(laptop.host.disconnect_mail().await.unwrap().cleared);
+        }
+    }
+    assert!(text_of(&laptop.said_in(&first)).contains("Hello."));
+}
+/// A decision that the phone repeats, about a note in a conversation that has
+/// used mail since.
+#[tokio::test]
+async fn an_approval_is_not_there_once_its_conversation_used_mail() {
+    let laptop = Laptop::on().await;
+    let task = laptop.submit("Hi").id;
+    laptop.stop(&task).await;
+    let approval = Approval {
+        id: "approval".into(),
+        task_id: task.clone(),
+        tool_call_id: "call".into(),
+        device: laptop.host_id(),
+        tool: "write_note".into(),
+        arguments: serde_json::json!({}),
+        target: "note.md".into(),
+        expected_version: None,
+        binding: String::new(),
+        state: "denied".into(),
+        created_at: 1,
+        decided_at: Some(2),
+        decided_by: None,
+        without_reading: false,
+        read_files: Vec::new(),
+        unrequested: false,
+        cut_off: false,
+    };
+    let mut store = laptop.store();
+    let mut task = store.task(&task).unwrap();
+    store
+        .save_with_approval(&mut task, None, "test", None, &approval)
+        .unwrap();
+    drop(store);
+    let request = RemoteDeny {
+        operation_id: id(),
+        binding: String::new(),
+    };
+    let deny = |id| laptop.host.deny_remote("phone", id, &request, |_| Ok(()));
+    assert_eq!(deny("approval"), Err(ErrorCode::AlreadyDecided));
+    task.mail = true;
+    laptop.store().save(&mut task, None, "test").unwrap();
+    assert_eq!(deny("approval"), Err(ErrorCode::NotFound));
+    assert_eq!(deny("unknown"), Err(ErrorCode::NotFound));
 }
 
 /// The clearing of mail is due at the same start, or was done just before.

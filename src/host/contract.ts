@@ -44,6 +44,8 @@ export type Task = {
   grantId?: string | null;
   /** It was about the user's mail, so its conversation never gets a folder. */
   mail?: boolean;
+  /** Messages whose text was taken away. The host doesn't take them back. */
+  cleared?: string[];
   modelStepsUsed?: number;
   toolCallsUsed?: number;
   /** A host-prepared action the user asked for ("Save as note"); no model step runs. */

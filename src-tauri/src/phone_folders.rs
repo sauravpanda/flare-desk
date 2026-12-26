@@ -32,16 +32,19 @@ pub struct PhoneFolder {
 }
 
 /// Takes the place of an answer, so it stays in the conversation.
-pub const FOLDER_TAKEN: &str =
+const FOLDER_TAKEN: &str =
     "This answer was stopped, because the phone that asked may not use the folder any more.";
 /// In place of the line that names the file which the app opened.
 const FILE_OPENED: &str = "Flare Desk read a file, because your message names it.";
+fn last_question(c: &Conversation) -> usize {
+    let asked = |m: &Message| m.role == "user" && !m.is_host_note();
+    c.messages.iter().rposition(asked).unwrap_or(0)
+}
 /// Takes out all that the model has said since the last question, and which files
 /// were read for it. What else the app itself said there stays, and so do the
 /// files' contents, which no phone gets.
 pub fn unsay(c: &mut Conversation) {
-    let asked = |m: &Message| m.role == "user" && !m.is_host_note();
-    let from = c.messages.iter().rposition(asked).unwrap_or(0);
+    let from = last_question(c);
     for m in &mut c.messages[from..] {
         m.sources.clear();
         if m.role != "assistant" {
@@ -58,6 +61,7 @@ pub fn unsay(c: &mut Conversation) {
 /// Ends the answer of a task that lost its folder: a line that says so takes the
 /// place of everything that the model said for it.
 pub fn stop_answer(task: &mut Task, c: &mut Conversation) {
+    let from = last_question(c);
     unsay(c);
     let unfinished = |m: &Message| m.role == "assistant" && m.name.is_none();
     if !c.messages.last().is_some_and(unfinished) {
@@ -68,6 +72,8 @@ pub fn stop_answer(task: &mut Task, c: &mut Conversation) {
     last.interrupted = true;
     last.tool_calls = None;
     task.assistant_id = last.id.clone();
+    let said = c.messages[from..].iter().filter(|m| m.role != "user");
+    task.cleared = said.map(|m| m.id.clone()).collect();
 }
 
 const GONE: &str = "This folder isn’t shared any more.";

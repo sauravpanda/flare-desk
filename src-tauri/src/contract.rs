@@ -328,6 +328,11 @@ pub struct Task {
     /// a phone, never gets a folder, and loses its answers on a disconnect.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mail: bool,
+    /// The messages of the conversation whose text was taken away, as this task
+    /// lost its folder or the user disconnected Gmail. A page that is behind
+    /// must not bring them back.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cleared: Vec<String>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

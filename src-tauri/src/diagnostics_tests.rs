@@ -95,6 +95,7 @@ fn planted() -> (Store, std::path::PathBuf) {
             remote: None,
             limited: false,
             mail: false,
+            cleared: Vec::new(),
         };
         let approval = Approval {
             id: secret(&format!("approval {i}")),
