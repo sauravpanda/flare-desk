@@ -732,6 +732,11 @@ test("sets up approving by comparing digits on both devices", async ({
   phone.refuse.companion_set_up_approving = "cancelled";
   await button(page, "Set up approving").click();
   await expect(section.getByRole("alert")).toHaveText(/You didn’t confirm/);
+  phone.refuse.companion_set_up_approving = "key-waiting";
+  await button(page, "Set up approving").click();
+  await expect(section.getByRole("alert")).toHaveText(
+    /Refuse or dismiss it there.* or wait five minutes/,
+  );
   delete phone.refuse.companion_set_up_approving;
   await button(page, "Set up approving").click();
   await phone.change(

@@ -87,7 +87,7 @@ function explain(error: unknown, laptop = "the laptop") {
     busy: `${laptop} is working on another task, or this conversation waits for an answer there. Send it when that is done.`,
     "conversation-changed": `This conversation has changed on ${laptop}. Read it, then send again.`,
     "too-large": "This is too long to send.",
-    "key-waiting": `A request to approve notes still waits on ${name}. Choose “Don’t Allow” there, or wait five minutes. If you didn’t start it, remove this phone there and pair it again.`,
+    "key-waiting": `${name} already has a request to approve notes from this phone. Refuse or dismiss it there, in Settings → Phones, or wait five minutes. If you didn’t start it, remove this phone there and pair it again.`,
     "approval-waiting": `First answer the request to approve notes on ${name}. A new key would end it.`,
     "busy-deciding": `${name} is working on another task. Nothing was decided. Try again when that is done.`,
     "signature-expired":
