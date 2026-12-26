@@ -9,7 +9,7 @@ use crate::{
 use futures_util::{stream, StreamExt, TryStreamExt};
 use reqwest::{StatusCode, Url};
 use serde_json::Value;
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 /// Results looked at in one search.
 pub const MAX_RESULTS: usize = 10;
@@ -30,10 +30,17 @@ const HEADERS: [&str; 6] = [
     "Precedence",
 ];
 
+/// What a request for several messages gave.
+#[derive(Default)]
+pub struct Fetched {
+    pub mail: Vec<Mail>,
+    /// How many of them are gone or couldn't be read.
+    pub missing: usize,
+}
 impl Gmail {
     /// The newest messages that a Gmail search finds, with headers and Gmail's
     /// short preview.
-    pub async fn search(&self, query: &str) -> Result<Vec<Mail>, String> {
+    pub async fn search(self: &Arc<Self>, query: &str) -> Result<Fetched, String> {
         if query.trim().is_empty() || query.len() > MAX_QUERY {
             return Err("That search can’t be used.".into());
         }
@@ -49,11 +56,11 @@ impl Gmail {
         self.fetch(&ids, false).await
     }
     /// Messages with their text, in the order asked for. At most `MAX_READ`.
-    pub async fn read(&self, ids: &[String]) -> Result<Vec<Mail>, String> {
+    pub async fn read(self: &Arc<Self>, ids: &[String]) -> Result<Fetched, String> {
         self.fetch(&ids[..ids.len().min(MAX_READ)], true).await
     }
     /// The headers of a conversation's messages, oldest first.
-    pub async fn thread(&self, id: &str) -> Result<Vec<Mail>, String> {
+    pub async fn thread(self: &Arc<Self>, id: &str) -> Result<Vec<Mail>, String> {
         if !is_id(id) {
             return Err(Problem::Unexpected.to_string());
         }
@@ -61,7 +68,7 @@ impl Gmail {
         let messages = thread["messages"].as_array().into_iter().flatten();
         Ok(messages.filter_map(mail).collect())
     }
-    async fn fetch(&self, ids: &[String], full: bool) -> Result<Vec<Mail>, String> {
+    async fn fetch(self: &Arc<Self>, ids: &[String], full: bool) -> Result<Fetched, String> {
         let each = ids.iter().map(|id| async move {
             if !is_id(id) {
                 return Ok(None);
@@ -73,24 +80,34 @@ impl Gmail {
             };
             match self.request(&format!("messages/{id}"), &query).await {
                 Ok(message) => Ok(mail(&message).filter(|mail| mail.id == *id)),
-                // Deleted since the search, or far too large: go on without it.
-                Err(Failed::Gone | Failed::TooLarge) => Ok(None),
+                // Deleted since the search, far too large, or made to be
+                // unreadable: go on without it.
+                Err(Failed::Gone | Failed::TooLarge | Failed::Unreadable) => Ok(None),
                 Err(Failed::Said(error)) => Err(error),
             }
         });
         let found: Vec<Option<Mail>> = stream::iter(each).buffered(AT_ONCE).try_collect().await?;
-        Ok(found.into_iter().flatten().collect())
+        let missing = found.iter().filter(|mail| mail.is_none()).count();
+        Ok(Fetched {
+            mail: found.into_iter().flatten().collect(),
+            missing,
+        })
     }
-    async fn get(&self, path: &str, query: &[(&str, &str)]) -> Result<Value, String> {
+    async fn get(self: &Arc<Self>, path: &str, query: &[(&str, &str)]) -> Result<Value, String> {
         self.request(path, query)
             .await
             .map_err(|failed| match failed {
                 Failed::Gone => "That email isn’t in Gmail any more.".into(),
                 Failed::TooLarge => "Gmail’s answer is too large to read.".into(),
+                Failed::Unreadable => Problem::Unexpected.to_string(),
                 Failed::Said(error) => error,
             })
     }
-    async fn request(&self, path: &str, query: &[(&str, &str)]) -> Result<Value, Failed> {
+    async fn request(
+        self: &Arc<Self>,
+        path: &str,
+        query: &[(&str, &str)],
+    ) -> Result<Value, Failed> {
         let said = |problem: Problem| Failed::Said(problem.to_string());
         let url = format!("{}/gmail/v1/users/me/{path}", self.google.api);
         let url = Url::parse_with_params(&url, query).map_err(|_| said(Problem::Unexpected))?;
@@ -110,7 +127,7 @@ impl Gmail {
                 body => body.map_err(said)?,
             };
             if status.is_success() {
-                return serde_json::from_slice(&body).map_err(|_| said(Problem::Unexpected));
+                return serde_json::from_slice(&body).map_err(|_| Failed::Unreadable);
             }
             let body: Value = serde_json::from_slice(&body).unwrap_or_default();
             match refused(status, &body) {
@@ -124,7 +141,12 @@ impl Gmail {
                     tokio::time::sleep(self.pause * 2u32.pow(tries)).await;
                     tries += 1;
                 }
-                problem => return Err(said(problem)),
+                problem => {
+                    if problem == Problem::Expired {
+                        self.expire(&access);
+                    }
+                    return Err(said(problem));
+                }
             }
         }
     }
@@ -134,6 +156,8 @@ pub const PAUSE: Duration = Duration::from_secs(1);
 enum Failed {
     Gone,
     TooLarge,
+    /// Not JSON, or nested too deep.
+    Unreadable,
     /// In words for the user.
     Said(String),
 }

@@ -43,6 +43,9 @@ mod approval_key_test;
 mod lock_test;
 #[cfg(all(target_os = "macos", any(test, debug_assertions)))]
 #[allow(dead_code)] // The same.
+mod mail_html;
+#[cfg(all(target_os = "macos", any(test, debug_assertions)))]
+#[allow(dead_code)] // The same.
 mod mail_text;
 mod models;
 mod note_request;

@@ -470,7 +470,16 @@ impl Gmail {
         }
     }
     /// A token for the Gmail API, fetched again when the old one runs out.
-    pub async fn access(&self) -> Result<Secret, String> {
+    /// It goes on when the caller has given up: Google may just have replaced the
+    /// key, and a disconnect has to wait until the new one is stored.
+    pub async fn access(self: &Arc<Self>) -> Result<Secret, String> {
+        let gmail = self.clone();
+        let access = tokio::spawn(async move { gmail.current_access().await });
+        access
+            .await
+            .unwrap_or_else(|_| Err(Problem::Unexpected.to_string()))
+    }
+    async fn current_access(&self) -> Result<Secret, String> {
         self.load().await?;
         let _changing = self.changing.lock().await;
         let account = {
@@ -534,6 +543,16 @@ impl Gmail {
         let same = |(kept, _): &(Secret, Instant)| kept.expose() == token.expose();
         if state.access.as_ref().is_some_and(same) {
             state.access = None;
+        }
+    }
+    /// Google took neither the last access token nor this new one, so the user
+    /// has to sign in again.
+    pub(crate) fn expire(&self, token: &Secret) {
+        let mut state = self.state.lock().unwrap();
+        let same = |(kept, _): &(Secret, Instant)| kept.expose() == token.expose();
+        if state.access.as_ref().is_some_and(same) {
+            state.access = None;
+            state.expired = true;
         }
     }
     /// Ends the access at Google and deletes the key. What is here is deleted

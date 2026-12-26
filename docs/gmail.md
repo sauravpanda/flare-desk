@@ -122,7 +122,11 @@ The user turns on **Gmail** in the message box, next to the shared folder. It is
 
 The user sees the search that was used. Words from the question are always quoted, so they can't become other search operators. If nothing is found, one wider search is tried, and the app says so. If nothing is found then, the app says that itself, and no model is asked. A search covers one year unless the question says otherwise.
 
-**The app cleans the text.** It prefers the plain-text part, and otherwise turns HTML into text without loading anything. It leaves out hidden text, quoted replies, signatures, tracking pixels and long link addresses. Attachments are named, never opened.
+**The app cleans the text.** If a mail comes as plain text and as HTML, it reads the HTML, because that is what Gmail shows and the two can say different things. The parser follows the same rules as browsers, and nothing is loaded. The app leaves out earlier mails quoted below the message, tracking pixels and long link addresses. Of a link it shows the site that a browser would open. Attachments are named, never opened.
+
+**Only some hidden text is removed:** what the usual styles on an element itself hide. Style sheets aren't looked at, and white text on white isn't noticed. So a mail can still tell the model something that the user doesn't see.
+
+**A mail is marked as read only in part** when the app dropped or couldn't read something that the user can see. That includes a part in an unknown encoding, a quote without a line such as "On Monday, Sam wrote:", and a mail that is only a picture. Earlier mails that are introduced that way are left out without a mark. A message that can't be read at all doesn't stop the others, and is counted.
 
 **The model reads.** With 2,048 tokens there is room for about 1,000 tokens of mail. The text is shared out among at most three messages, or a list of up to ten with sender, subject and first line for _"What needs a reply?"_. When something was left out, the answer says so.
 
@@ -130,15 +134,16 @@ The user sees the search that was used. Words from the question are always quote
 
 ### Limits
 
-| Limit                                | Value                |
-| ------------------------------------ | -------------------- |
-| Results looked at in one search      | 10                   |
-| Messages read in full                | 3                    |
-| One response from Google             | 5 MB                 |
-| Parts in one message, and nesting    | 100, and 10 deep     |
-| Text kept from one message           | 20,000 characters    |
-| Time for everything before the model | 30 seconds           |
-| Tries when Google is busy            | 3, one second and up |
+| Limit                                | Value                                 |
+| ------------------------------------ | ------------------------------------- |
+| Results looked at in one search      | 10                                    |
+| Messages read in full                | 3                                     |
+| One response from Google             | 5 MB                                  |
+| Parts in one message, and nesting    | 100, and 10 deep                      |
+| HTML of one part                     | 100,000 elements, 500 deep, 3 seconds |
+| Text kept from one message           | 20,000 characters                     |
+| Time for everything before the model | 30 seconds                            |
+| Tries when Google is busy            | 3, one second and up                  |
 
 Search costs 5 units of Google's quota, a message's headers 20 and a full message 60, so one question stays under 400 of the 6,000 units allowed per minute.
 
@@ -152,7 +157,7 @@ Search costs 5 units of Google's quota, a message's headers 20 and a full messag
 | **A forged redirect**        | The `state` has to match, and a code works only with the verifier that never leaves memory. The listener is on loopback only and ends with the sign-in.                                                                                      | Another program on this Mac can hold up a sign-in with 16 silent connections or a request over 8 KB. It gains no access.                         |
 | **The wrong account**        | Settings shows the address, and it is the one Gmail reports, not one from the redirect.                                                                                                                                                      | A user who doesn't look. Somebody who can read the sign-in address could finish it with their own account. The address in Settings shows that.   |
 | **Look-alike senders**       | The address is always shown beside the name. A name that itself contains another address is marked, and so are addresses with characters outside plain Latin.                                                                                | Similar plain spellings, such as `rn` for `m`. The app doesn't judge whether mail is genuine.                                                    |
-| **A hostile message body**   | Limits on size, parts and depth. No HTML reaches the page: the text is shown to the model only. Broken encodings lose characters, not the task.                                                                                              | Cleaning can drop something that mattered.                                                                                                       |
+| **A hostile message body**   | Limits on size, parts, depth and time. No HTML reaches the page: the text is shown to the model only. Letters that can't be read are marked, so that £500 doesn't become 500.                                                                | Cleaning can drop something that mattered, and leave some hidden text in.                                                                        |
 | **A compromised page**       | It can start a sign-in or a disconnect, and ask questions. It can't read a token or fetch mail by itself.                                                                                                                                    | It can read answers, as with everything else today. It can open Google's page again and again, or replace the client while nothing is connected. |
 | **A copied database**        | It holds no token and no email text.                                                                                                                                                                                                         | It holds the records and answers. History isn't encrypted today.                                                                                 |
 
@@ -173,7 +178,7 @@ The app only accepts a model server at an address on this computer. But such an 
 | Part          | What it adds                                                                                                                |
 | ------------- | --------------------------------------------------------------------------------------------------------------------------- |
 | 1. Signing in | `gmail.rs` and `gmail_auth.rs`: the client, the listener, the tokens, the Keychain, disconnect, and the section in Settings |
-| 2. Fetching   | `gmail_api.rs` and `mail_text.rs`: requests, retries, and turning a message into text                                       |
+| 2. Fetching   | `gmail_api.rs`, `mail_text.rs` and `mail_html.rs`: requests, retries, and turning a message into text                       |
 | 3. Asking     | `mail_question.rs`, the host's step, the phone rule, clearing on disconnect, and the screen                                 |
 
 Everything is compiled only into macOS debug builds, and into tests. Release builds contain no command for it. A calendar could later reuse the sign-in with another permission; no framework is built for that now.
