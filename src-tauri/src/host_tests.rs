@@ -3666,6 +3666,7 @@ async fn cut_short(
     };
     let mut first = Message::new("assistant", "Alex leads. I look further.".into());
     first.tool_calls = Some(vec![wanted.clone()]);
+    first.cut_off = true;
     let result = Message::tool_result(&wanted, "the first file".into(), false);
     c.messages.extend([first, result]);
     task.state = state;
@@ -3680,6 +3681,7 @@ async fn cut_short(
 fn is_cut_short(c: &Conversation, task: &Task) {
     let all = serde_json::to_string(c).unwrap();
     assert!(!all.contains("Alex leads"), "{all}");
+    assert!(c.messages.iter().all(|m| !m.cut_off));
     let last = c.messages.last().unwrap();
     assert!(last.content.starts_with("This answer was stopped"));
     assert!(last.interrupted && last.role == "assistant");
@@ -3737,6 +3739,18 @@ async fn a_step_looks_once_more_before_it_starts() {
     // The model got nothing.
     assert!(runtime.seen.lock().unwrap().is_empty());
 }
+/// It isn't only that the result isn't stored: nothing is read.
+#[tokio::test]
+async fn a_call_after_losing_the_folder_reads_nothing() {
+    let (shared, db) = (Shared::new(), Database::new());
+    let cut = cut_short(&shared, &db, Status::Running, idle());
+    let (host, mut task, mut c) = cut.await;
+    let call = c.messages[1].tool_calls.clone().unwrap().remove(0);
+    let flow = host.handle_call(&mut task, &mut c, &call).await.unwrap();
+    assert!(matches!(flow, Flow::Continue));
+    assert_eq!(task.state, Status::Cancelling);
+    assert_eq!(c.messages.len(), 3);
+}
 /// The user hasn't asked for what a phone's task read.
 #[test]
 fn a_phones_reading_doesnt_count_for_a_note() {
@@ -3770,10 +3784,14 @@ fn a_phones_reading_doesnt_count_for_a_note() {
 async fn file_work_is_told_when_nobody_waits() {
     let (ended, end) = std::sync::mpsc::channel();
     let work = in_time(move |stop| {
-        while !stop.load(Ordering::Relaxed) {
+        // Not for ever, or a flag that is never set would hang the test.
+        for _ in 0..5_000 {
+            if stop.load(Ordering::Relaxed) {
+                ended.send(()).unwrap();
+                break;
+            }
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
-        ended.send(()).unwrap();
         Ok(())
     });
     let soon = std::time::Duration::from_millis(20);

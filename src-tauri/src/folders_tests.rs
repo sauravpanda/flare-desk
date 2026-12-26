@@ -209,6 +209,8 @@ async fn a_phones_task_reads_its_folder_and_the_phone_gets_only_the_answer() {
     assert_eq!(failed, [false, true, true, false, true]);
     assert!(results[0].content.contains(NOTES));
     assert!(results[1].content.contains("was not found"));
+    // Refused because a phone asked, not because nothing was read before.
+    assert!(results[4].content.starts_with("Notes can't be proposed"));
     assert!(laptop.host.snapshot().unwrap().approvals.is_empty());
     assert!(!garden.0.join("Garden/new.md").exists());
     {

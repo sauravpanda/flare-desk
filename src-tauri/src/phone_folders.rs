@@ -42,6 +42,7 @@ pub fn unsay(c: &mut Conversation) {
     for m in &mut c.messages[from..] {
         if m.role == "assistant" && m.name.as_deref() != Some(HOST_NOTE) {
             m.content.clear();
+            m.cut_off = false;
         }
     }
 }
