@@ -25,6 +25,8 @@ class Laptop {
   /** Commands that fail, and what they say. */
   refuse: Record<string, string> = {};
   moved = false;
+  /** What the user answers in the laptop's own dialog. */
+  allows = false;
   /** Commands that answer only once this is resolved. */
   hold: Record<string, Promise<void>> = {};
   /** The status doesn't mention a new code yet. */
@@ -101,6 +103,13 @@ class Laptop {
         find(args.id).revokedAt = 5;
         if (this.status.phones.every((p: any) => p.revokedAt))
           Object.assign(this.status, { enabled: false, listening: false });
+        return;
+      case "phones_ask_approving":
+        // The user answers in the laptop's own dialog.
+        find(args.id).mayApprove = this.allows;
+        return;
+      case "phones_stop_approving":
+        find(args.id).mayApprove = false;
         return;
       case "phones_reset":
         for (const p of this.status.phones) p.revokedAt ??= 5;
@@ -235,6 +244,29 @@ test("pairs a phone, and leaves the decision to the laptop's own dialog", async 
   await expect(row).toContainText("May approve notes");
   await button(page, "Done").click();
   await expect(button(page, "Pair a phone")).toBeVisible();
+});
+
+test("only the laptop's own question lets a phone approve notes", async ({
+  page,
+}) => {
+  const laptop = new Laptop(page).on(phone("a", "Alex's iPhone"));
+  await laptop.open();
+  const row = section(page).getByRole("listitem");
+  const allow = button(page, "Let Alex's iPhone approve notes");
+  await expect(row).not.toContainText("May approve notes");
+  // The user says no there, and nothing here claims otherwise.
+  await allow.click();
+  await expect.poll(() => laptop.count("phones_ask_approving")).toBe(1);
+  await expect(allow).toBeEnabled();
+  await expect(row).not.toContainText("May approve notes");
+
+  laptop.allows = true;
+  await allow.click();
+  await expect(row).toContainText("May approve notes");
+  await button(page, "Stop Alex's iPhone from approving notes").click();
+  await expect(row).not.toContainText("May approve notes");
+  await expect(allow).toBeVisible();
+  expect(laptop.count("phones_ask_approving")).toBe(2);
 });
 
 test("an expired code can be replaced, and closing Settings ends a pairing", async ({

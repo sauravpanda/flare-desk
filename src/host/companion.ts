@@ -65,6 +65,11 @@ export const pairedPhones = desktopTools
       rename: (id: string, name: string) =>
         invoke<void>("phones_rename", { id, name }),
       remove: (id: string) => invoke<void>("phones_remove", { id }),
+      /** Opens the laptop's question. The answer shows in the status. */
+      askApproving: (id: string) =>
+        invoke<void>("phones_ask_approving", { id }),
+      stopApproving: (id: string) =>
+        invoke<void>("phones_stop_approving", { id }),
       /** Removes every phone and gives this laptop a new key. */
       reset: () => invoke<void>("phones_reset"),
     }
@@ -129,6 +134,8 @@ export type RemoteApproval = {
   /** Why it has to be approved on the laptop. */
   laptopOnly:
     | "not-allowed"
+    /** It may, but the laptop has no approval key from it yet. */
+    | "needs-key"
     | "replaces-file"
     | "folder-not-shared"
     | "not-offered"

@@ -16,9 +16,10 @@ use crate::{
     keys::{Consent, KeyError, KeyId, KeyRole, KeyStore},
     remote::{
         conversation_of, hex, is_id, operation_key, serve_address, summary, unhex, view,
-        Authorization, ErrorCode, Hello, HelloRequest, KeyChange, KeyChanged, PairingAnswer,
-        PairingCode, PairingRequest, PairingState, PairingStatus, RemoteChanged, RemoteError,
-        RemoteRevoked, RemoteSubmit, RemoteTask, RemoteTasks, RemoteUpdate, Request, ViewContext,
+        ApprovalKey, ApprovalKeySet, Authorization, ErrorCode, Hello, HelloRequest, KeyChange,
+        KeyChanged, PairingAnswer, PairingCode, PairingRequest, PairingState, PairingStatus,
+        RemoteChanged, RemoteError, RemoteRevoked, RemoteSubmit, RemoteTask, RemoteTasks,
+        RemoteUpdate, Request, ViewContext,
     },
     store::{err, Store},
 };
@@ -526,6 +527,46 @@ impl PhoneAccess {
         .await??;
         Ok(())
     }
+    /// The name of a phone that could be allowed to approve notes, for the
+    /// question to the user.
+    pub async fn may_be_asked_about(&self, id: &str) -> Result<String, String> {
+        let (host, id) = (self.host.clone(), id.to_string());
+        blocking(move || {
+            let device = host.store.lock().unwrap().device_record(&id)?;
+            let device = device.filter(|d| d.revoked_at.is_none());
+            let device = device.ok_or("This phone is not paired any more.")?;
+            if device.may(Capability::Approve) {
+                return Err("This phone may already approve notes.".into());
+            }
+            Ok(device.name)
+        })
+        .await?
+    }
+    /// Lets a phone approve new notes. Only for the answer of a system dialog
+    /// that a page can't press. The phone then registers its approval key, and
+    /// the first one counts.
+    pub async fn allow_approving(&self, id: &str) -> Result<(), String> {
+        self.change_approving(id, true).await
+    }
+    /// Takes that right away, and with it the approval key. Allowing it again
+    /// lets the phone register a new key, which is how one is replaced.
+    pub async fn stop_approving(&self, id: &str) -> Result<(), String> {
+        self.change_approving(id, false).await
+    }
+    async fn change_approving(&self, id: &str, allow: bool) -> Result<(), String> {
+        let (host, id) = (self.host.clone(), id.to_string());
+        blocking(move || {
+            let mut store = host.store.lock().unwrap();
+            store.change_device(&id, |device| {
+                device.capabilities.retain(|c| *c != Capability::Approve);
+                if allow {
+                    device.capabilities.push(Capability::Approve);
+                }
+            })
+        })
+        .await??;
+        Ok(())
+    }
     /// Removes a phone. Its streams close, and with the last phone gone
     /// nothing listens any more.
     pub async fn remove_phone(&self, id: &str) -> Result<(), String> {
@@ -616,6 +657,8 @@ async fn blocking<T: Send + 'static>(
 #[derive(Clone, Debug, PartialEq)]
 pub struct PairingQuestion {
     pub pairing: String,
+    /// The phone's ID, for the question that follows once it is paired.
+    pub device: String,
     pub name: String,
     pub login: String,
     /// The phone shows the same six digits.
@@ -624,10 +667,9 @@ pub struct PairingQuestion {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Answer {
     Refuse,
-    Allow {
-        /// The user also chose to let this phone approve notes.
-        may_approve: bool,
-    },
+    /// Pairs the phone, with the rights every phone gets. Approving notes is a
+    /// question of its own.
+    Allow,
 }
 struct Pairing {
     id: String,
@@ -749,7 +791,7 @@ impl Server {
                 Err(ErrorCode::PairingUsed)
             };
         }
-        let device = new_device(&request, &login, 0, false);
+        let device = new_device(&request, &login, 0);
         let store = self.host.store.lock().unwrap();
         let taken = store.device_record(&request.device).map_err(unavailable)?;
         drop(store);
@@ -766,6 +808,7 @@ impl Server {
             .map_err(|_| ErrorCode::Invalid)?;
         let question = PairingQuestion {
             pairing: pairing.id.clone(),
+            device: request.device.clone(),
             name: request.name.clone(),
             login: login.clone(),
             digits,
@@ -792,9 +835,9 @@ impl Server {
         };
         // Whatever goes wrong below, the phone is not paired.
         *pairing = PairingState::Refused;
-        if let Answer::Allow { may_approve } = answer {
+        if answer == Answer::Allow {
             let now = (self.options.wall)();
-            let device = new_device(&claim.request, &claim.login, now, may_approve);
+            let device = new_device(&claim.request, &claim.login, now);
             let mut store = self.host.store.lock().unwrap();
             if !store.gateway()?.enabled {
                 return Err(OFF.into());
@@ -829,17 +872,13 @@ impl Server {
         })
     }
 }
-fn new_device(request: &PairingRequest, login: &str, now: u64, may_approve: bool) -> Device {
-    let mut capabilities = Capability::DEFAULT.to_vec();
-    if may_approve {
-        capabilities.push(Capability::Approve);
-    }
+fn new_device(request: &PairingRequest, login: &str, now: u64) -> Device {
     Device {
         id: request.device.clone(),
         name: request.name.clone(),
         public_key: request.public_key.clone(),
         approval_key: None,
-        capabilities,
+        capabilities: Capability::DEFAULT.to_vec(),
         login: login.into(),
         paired_at: now,
         last_seen: None,
@@ -1297,7 +1336,7 @@ impl Server {
 
         let limit = match route {
             Route::Submit => MAX_SUBMISSION,
-            Route::Key => MAX_BODY,
+            Route::Key | Route::ApprovalKey | Route::Approve(_) | Route::Deny(_) => MAX_BODY,
             _ => 0,
         };
         if limit == 0 && !body.is_end_stream() {
@@ -1522,6 +1561,10 @@ impl Server {
     /// read or the change it is for, so removing a phone, replacing its key or
     /// turning phone access off can't come in between.
     fn still(store: &Store, phone: &Verified, needs: &[Capability]) -> Result<(), ErrorCode> {
+        Self::asking(store, phone, needs).map(|_| ())
+    }
+    /// The same, with the phone's record as it is now.
+    fn asking(store: &Store, phone: &Verified, needs: &[Capability]) -> Result<Device, ErrorCode> {
         if !store.gateway().map_err(unavailable)?.enabled {
             return Err(ErrorCode::Unavailable);
         }
@@ -1535,7 +1578,7 @@ impl Server {
         if !needs.iter().all(|capability| device.may(*capability)) {
             return Err(ErrorCode::Forbidden);
         }
-        Ok(())
+        Ok(device)
     }
     /// The time, the nonce and the request rate, for a signature that is good.
     fn admit(&self, authorization: &Authorization) -> Result<(), ErrorCode> {
@@ -1634,6 +1677,24 @@ impl Server {
                 Ok(Json(server.view(&task, &phone)?).into_response())
             }
             Route::Key => Ok(Json(server.change_key(&json(&body)?, &phone)?).into_response()),
+            Route::ApprovalKey => {
+                let set = server.set_approval_key(&json(&body)?, &phone, needs)?;
+                Ok(Json(set).into_response())
+            }
+            Route::Approve(id) => {
+                let allowed = |store: &Store| server.in_time(store, &phone, needs, until);
+                let request = json(&body)?;
+                let task = server
+                    .host
+                    .approve_remote(&phone.id, &id, &request, allowed)?;
+                server.decided(&task, &phone)
+            }
+            Route::Deny(id) => {
+                let allowed = |store: &Store| server.in_time(store, &phone, needs, until);
+                let request = json(&body)?;
+                let task = server.host.deny_remote(&phone.id, &id, &request, allowed)?;
+                server.decided(&task, &phone)
+            }
             Route::Leave => {
                 let still = |store: &Store| Self::still(store, &phone, needs);
                 server.remove(&phone.id, |store| still(store).map_err(Refused))?;
@@ -1647,6 +1708,28 @@ impl Server {
         .await
         .map_err(unavailable)?
     }
+    /// Whether the phone may still do this and its request isn't out of date. It
+    /// may have waited for the store since its time was checked.
+    fn in_time(
+        &self,
+        store: &Store,
+        phone: &Verified,
+        needs: &[Capability],
+        until: u64,
+    ) -> Result<(), ErrorCode> {
+        Self::still(store, phone, needs)?;
+        if self.now() > until {
+            return Err(ErrorCode::ClockSkew);
+        }
+        Ok(())
+    }
+    /// The answer after something was stored. The phone takes most refusals to
+    /// mean that nothing was, so a failure now has to be `Unavailable`.
+    fn decided(&self, task: &str, phone: &Verified) -> Result<Response, ErrorCode> {
+        let view = self.view(task, phone);
+        let view = view.map_err(|_| ErrorCode::Unavailable)?;
+        Ok(Json(view).into_response())
+    }
     /// Starts the task, unless the request is out of date by then. The phone
     /// takes most refusals to mean that nothing was stored, so a failure after
     /// that has to be `Unavailable`, which leaves it open.
@@ -1658,20 +1741,9 @@ impl Server {
         until: u64,
     ) -> Result<Response, ErrorCode> {
         let still = |store: &Store| Self::still(store, phone, needs);
-        let in_time = |store: &Store| {
-            still(store)?;
-            // It may have waited for the store since its time was checked.
-            if self.now() > until {
-                return Err(ErrorCode::ClockSkew);
-            }
-            Ok(())
-        };
+        let in_time = |store: &Store| self.in_time(store, phone, needs, until);
         let refused = match self.host.submit_remote(&phone.id, request, in_time) {
-            Ok(task) => {
-                let view = self.view(&task.id, phone);
-                let view = view.map_err(|_| ErrorCode::Unavailable)?;
-                return Ok(Json(view).into_response());
-            }
+            Ok(task) => return self.decided(&task.id, phone),
             Err(refused) => refused,
         };
         let (ErrorCode::ConversationChanged, Some(conversation)) =
@@ -1723,6 +1795,44 @@ impl Server {
                 .map_err(unavailable)?;
         }
         Ok(changed)
+    }
+    /// Registers the key this phone approves with. The first one counts: a
+    /// second one is refused until the user has taken the right away and given
+    /// it again, here on the laptop.
+    fn set_approval_key(
+        &self,
+        key: &ApprovalKey,
+        phone: &Verified,
+        needs: &[Capability],
+    ) -> Result<ApprovalKeySet, ErrorCode> {
+        if !valid_key(&key.public_key) || key.verify(&self.host_id, &phone.id).is_err() {
+            return Err(ErrorCode::Invalid);
+        }
+        // Signed first: a laptop that can't answer must not take the key.
+        let sign = |text: &[u8]| self.sign(text);
+        let public = &key.public_key;
+        let set = ApprovalKeySet::sign(public, &self.host_id, &phone.id, &phone.nonce, sign);
+        let set = set.map_err(unavailable)?;
+        let mut store = self.host.store.lock().unwrap();
+        let device = Self::asking(&store, phone, needs)?;
+        match &device.approval_key {
+            Some(known) if known == public => return Ok(set),
+            Some(_) => return Err(ErrorCode::KeyExists),
+            None => {}
+        }
+        // A key that has another use already is no proof of anything.
+        let devices = store.devices().map_err(unavailable)?;
+        if devices
+            .iter()
+            .any(|d| d.public_key == *public || d.approval_key.as_ref() == Some(public))
+        {
+            return Err(ErrorCode::Invalid);
+        }
+        let change = |device: &mut Device| device.approval_key = Some(public.clone());
+        store
+            .change_device(&phone.id, change)
+            .map_err(unavailable)?;
+        Ok(set)
     }
     /// The task that an operation started. The answer is final once the request
     /// that carried the operation is out of date: starting the task asks for
@@ -1815,9 +1925,9 @@ impl Server {
     /// The task as this phone may see it now.
     fn view(&self, id: &str, phone: &Verified) -> Result<RemoteTask, ErrorCode> {
         self.host.healthy().map_err(unavailable)?;
-        let ([task, conversation, approvals, grant], names) = {
+        let ([task, conversation, approvals, grant], names, device) = {
             let store = self.host.store.lock().unwrap();
-            Self::still(&store, phone, &[Capability::View])?;
+            let device = Self::asking(&store, phone, &[Capability::View])?;
             let read = |sql| texts(&store, sql, [id]).map_err(unavailable);
             let texts = [
                 read("SELECT data FROM tasks WHERE id=?1")?,
@@ -1831,7 +1941,7 @@ impl Server {
                      (SELECT json_extract(data,'$.grantId') FROM tasks WHERE id=?1)",
                 )?,
             ];
-            (texts, Self::names(&store)?)
+            (texts, Self::names(&store)?, device)
         };
         let task: Task = parse(task.first().ok_or(ErrorCode::NotFound)?)?;
         let conversation = conversation.first().ok_or(ErrorCode::NotFound)?;
@@ -1842,9 +1952,8 @@ impl Server {
         let context = ViewContext {
             grant: grant.as_ref(),
             requested_by: requested_by(&task, &names),
-            // Approving from a phone comes with its own endpoint. Until then
-            // no phone is told that it may.
-            may_approve: false,
+            may_approve: device.may(Capability::Approve),
+            has_approval_key: device.approval_key.is_some(),
         };
         Ok(view(&task, &conversation, &approvals, context))
     }
@@ -2000,6 +2109,11 @@ enum Route {
     Operation(String),
     /// The phone replaces its key.
     Key,
+    /// The phone registers the key it approves with.
+    ApprovalKey,
+    /// The phone decides about a note, by the approval's ID.
+    Approve(String),
+    Deny(String),
     /// The phone removes itself.
     Leave,
 }
@@ -2029,6 +2143,9 @@ impl Route {
             ("POST", ["tasks"]) => Self::Submit,
             ("GET", ["operations", operation]) => Self::Operation(id(operation)?),
             ("POST", ["device", "keys"]) => Self::Key,
+            ("POST", ["device", "approval-key"]) => Self::ApprovalKey,
+            ("POST", ["approvals", approval, "approve"]) => Self::Approve(id(approval)?),
+            ("POST", ["approvals", approval, "deny"]) => Self::Deny(id(approval)?),
             ("DELETE", ["device"]) => Self::Leave,
             _ => return None,
         })
@@ -2038,7 +2155,9 @@ impl Route {
         match self {
             Self::Tasks { .. } | Self::Task(_) | Self::Stream(_) => &[Capability::View],
             // These answer with the task.
-            Self::Cancel(_) => &[Capability::View, Capability::Cancel],
+            Self::Cancel(_) | Self::Deny(_) => &[Capability::View, Capability::Cancel],
+            Self::Approve(_) => &[Capability::View, Capability::Approve],
+            Self::ApprovalKey => &[Capability::Approve],
             Self::Submit | Self::Operation(_) => &[Capability::View, Capability::Submit],
             // Leaving and a new key need no permission. The others aren't for
             // paired phones.
@@ -2138,6 +2257,12 @@ fn explain(code: ErrorCode) -> (StatusCode, &'static str) {
             "This conversation has changed. Read it, then send again.",
         ),
         OperationMismatch => (409, "This message was already sent with other contents."),
+        AlreadyDecided => (409, "This was already decided."),
+        ApprovalChanged => (409, "This isn't what the laptop is asking about."),
+        KeyExists => (
+            409,
+            "Another key for approving is registered. Allow approving again on the laptop first.",
+        ),
         PairingUsed => (
             409,
             "This code was already used. Make a new one on the laptop.",

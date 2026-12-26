@@ -279,6 +279,7 @@ fn a_phone_is_added_changed_and_removed() {
     assert_eq!(changed.last_seen, Some(300));
     assert_eq!(changed.revoked_at, None);
     assert!(changed.may(Capability::Approve) && !changed.may(Capability::Folders));
+    assert!(changed.approval_key.is_some());
 
     drop(store);
     let mut store = database.open();
@@ -307,7 +308,10 @@ fn a_key_belongs_to_one_phone_and_one_purpose() {
     let mut store = database.open();
     store.add_device(&device(1)).unwrap();
     store
-        .change_device("device-1", |d| d.approval_key = Some(key(11)))
+        .change_device("device-1", |d| {
+            d.capabilities.push(Capability::Approve);
+            d.approval_key = Some(key(11));
+        })
         .unwrap();
     store.add_device(&device(2)).unwrap();
     store.revoke_device("device-1", 1).unwrap();
@@ -662,4 +666,24 @@ fn a_laptops_record_without_a_next_key_still_loads() {
     let mut old = serde_json::to_value(laptop()).unwrap();
     old.as_object_mut().unwrap().remove("nextKeyName").unwrap();
     assert_eq!(serde_json::from_value::<Laptop>(old).unwrap(), laptop());
+}
+/// Otherwise the key would count again as soon as the right is given back.
+#[test]
+fn an_approval_key_goes_with_the_right_to_approve() {
+    let database = Database::new();
+    let mut store = database.open();
+    store.add_device(&device(1)).unwrap();
+    let alone = store.change_device("device-1", |d| d.approval_key = Some(key(11)));
+    assert_eq!(alone.unwrap().approval_key, None);
+    let both = store.change_device("device-1", |d| {
+        d.capabilities.push(Capability::Approve);
+        d.approval_key = Some(key(11));
+    });
+    assert_eq!(both.unwrap().approval_key, Some(key(11)));
+    let taken = store.change_device("device-1", |d| {
+        d.capabilities.retain(|c| *c != Capability::Approve)
+    });
+    assert_eq!(taken.unwrap().approval_key, None);
+    let again = store.change_device("device-1", |d| d.capabilities.push(Capability::Approve));
+    assert_eq!(again.unwrap().approval_key, None);
 }

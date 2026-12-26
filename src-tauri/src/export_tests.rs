@@ -81,6 +81,7 @@ fn approval(task: &Task, state: &str) -> Approval {
         state: state.into(),
         created_at: 1,
         decided_at: None,
+        decided_by: None,
         without_reading: false,
         read_files: Vec::new(),
         unrequested: false,
@@ -615,4 +616,34 @@ fn which_phone_asked_for_a_task_stays_on_the_laptop() {
         assert_eq!(tasks[0].remote, None);
         assert!(!tasks[0].idempotency_key.starts_with(REMOTE_KEY));
     }
+}
+#[test]
+fn which_phone_decided_stays_on_the_laptop() {
+    let (from, to) = (Dir::new(), Dir::new());
+    let mut store = from.store();
+    let c = conversation("A note");
+    let mut t = task(&c, Status::Completed);
+    store.save(&mut t, Some(&c), "submitted").unwrap();
+    let mut decided = approval(&t, "applied");
+    decided.decided_at = Some(7);
+    decided.decided_by = Some(DecidedBy {
+        device: "phone-1".into(),
+        operation: "operation-1".into(),
+    });
+    store
+        .save_with_approval(&mut t, None, "approved", None, &decided)
+        .unwrap();
+    let mut file = export(&store).unwrap();
+    let text = serde_json::to_string(&file).unwrap();
+    for private in ["phone-1", "operation-1", "decidedBy"] {
+        assert!(!text.contains(private), "{private}");
+    }
+    // The laptop itself still knows.
+    let kept = store.approval(&decided.id).unwrap();
+    assert_eq!(kept.decided_by, decided.decided_by);
+    // Nor does a crafted file say that a phone paired here decided something.
+    file.approvals[0].decided_by = decided.decided_by;
+    let mut store = to.store();
+    import(&mut store, file).unwrap();
+    assert_eq!(store.approval(&decided.id).unwrap().decided_by, None);
 }

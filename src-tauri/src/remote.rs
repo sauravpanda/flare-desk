@@ -174,6 +174,8 @@ pub enum RemoteApprovalKind {
 pub enum LaptopOnly {
     /// The laptop did not allow this phone to approve.
     NotAllowed,
+    /// It did, but the phone hasn't registered its approval key yet.
+    NeedsKey,
     /// The note would replace a file, which the phone can't show.
     ReplacesFile,
     /// The folder is no longer shared.
@@ -353,6 +355,8 @@ pub struct ViewContext<'a> {
     pub requested_by: Option<&'a str>,
     /// The phone was given the right to approve.
     pub may_approve: bool,
+    /// It has registered the key that approving needs.
+    pub has_approval_key: bool,
 }
 pub fn summary(task: &Task, title: &str, context: ViewContext) -> RemoteSummary {
     RemoteSummary {
@@ -447,7 +451,15 @@ pub(crate) fn withhold(messages: &mut Vec<Message>) -> bool {
 }
 /// What the model is told then. Short, because a small context has to hold it.
 pub(crate) const WITHHELD: &str = "The contents of files and web pages from earlier in this conversation are not available for this message. If the answer needs them, say so. Never guess what they contain.";
-fn approval_view(approval: &Approval, task: &Task, context: ViewContext) -> RemoteApproval {
+/// The approval as a phone may see it. `laptop_only` is also what decides whether
+/// the phone may approve it, so what it offers and what the laptop accepts can't
+/// drift apart.
+pub(crate) fn approval_view(
+    approval: &Approval,
+    task: &Task,
+    context: ViewContext,
+) -> RemoteApproval {
+    // A tool added later isn't a phone's to approve until it is named here.
     let kind = match approval.tool.as_str() {
         "write_note" => RemoteApprovalKind::WriteNote,
         _ => RemoteApprovalKind::Unknown,
@@ -476,6 +488,8 @@ fn approval_view(approval: &Approval, task: &Task, context: ViewContext) -> Remo
         Some(LaptopOnly::FolderNotShared)
     } else if !context.may_approve {
         Some(LaptopOnly::NotAllowed)
+    } else if !context.has_approval_key {
+        Some(LaptopOnly::NeedsKey)
     } else {
         None
     };
@@ -587,6 +601,89 @@ impl RemoteSubmit {
         hex(&Sha256::digest(text))
     }
 }
+/// The phone approves a new note. Its approval key signs what the phone showed,
+/// not only the approval's ID: a forged view could show one note and carry the
+/// ID and the binding of another.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RemoteApprove {
+    pub operation_id: String,
+    pub binding: String,
+    pub signature: String,
+}
+impl RemoteApprove {
+    /// `folder` and `shown` are what is on the phone's screen. They must not be
+    /// asked for again between showing and signing.
+    pub fn sign<E: From<AuthError>>(
+        host: &str,
+        device: &str,
+        operation: &str,
+        folder: &str,
+        shown: &RemoteApproval,
+        sign: impl FnOnce(&[u8]) -> Result<Vec<u8>, E>,
+    ) -> Result<Self, E> {
+        let text = approval_text(host, device, operation, folder, shown)?;
+        Ok(Self {
+            operation_id: operation.into(),
+            binding: shown.binding.clone(),
+            signature: hex(&sign(text.as_bytes())?),
+        })
+    }
+    /// `folder` and `stored` are what the laptop holds.
+    pub fn verify(
+        &self,
+        host: &str,
+        device: &str,
+        folder: &str,
+        stored: &RemoteApproval,
+        approval_key: &[u8],
+    ) -> Result<(), AuthError> {
+        let signature = unhex(&self.signature).ok_or(AuthError::Malformed)?;
+        let text = approval_text(host, device, &self.operation_id, folder, stored)?;
+        verify(&text, &signature, approval_key)
+    }
+}
+/// Everything about the note that the user sees before approving it. Text of any
+/// kind goes in as a hash, so that no field can run into the next one.
+fn approval_text(
+    host: &str,
+    device: &str,
+    operation: &str,
+    folder: &str,
+    shown: &RemoteApproval,
+) -> Result<String, AuthError> {
+    if shown.kind != RemoteApprovalKind::WriteNote || !is_id(operation) || !is_id(&shown.id) {
+        return Err(AuthError::Malformed);
+    }
+    let hash = |text: &str| hex(&Sha256::digest(text));
+    let files: Vec<_> = shown.read_files.iter().map(|file| hash(file)).collect();
+    let yes = |yes: bool| if yes { "yes" } else { "no" };
+    signed_text(
+        APPROVE,
+        &[
+            host,
+            device,
+            operation,
+            &shown.id,
+            &shown.binding,
+            "write-note",
+            &hash(folder),
+            &hash(&shown.target),
+            &hash(&shown.content),
+            yes(shown.replaces_file),
+            yes(shown.without_reading),
+            yes(shown.unrequested),
+            &hash(&files.join("\n")),
+        ],
+    )
+}
+/// The phone refuses an action. It needs no approval key: nothing is written.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RemoteDeny {
+    pub operation_id: String,
+    pub binding: String,
+}
 /// The laptop's key for a phone's operation. The phone's ID isn't part of it:
 /// a phone that pairs again gets a new one, and has to find what it sent
 /// before. Operation IDs are random, and the request's hash tells two apart.
@@ -620,7 +717,12 @@ pub enum ErrorCode {
     Busy,
     ConversationChanged,
     OperationMismatch,
+    /// The approval was decided, by someone else or in another way.
     AlreadyDecided,
+    /// The phone decided about something other than what the laptop holds.
+    ApprovalChanged,
+    /// Another approval key is registered for this phone.
+    KeyExists,
     /// Another phone used this pairing code first.
     PairingUsed,
     VersionUnsupported,
@@ -661,6 +763,9 @@ const PAIRING_DIGITS: &str = "flare-desk-pairing-digits-v1";
 const REVOKED: &str = "flare-desk-revoked-v1";
 const NEW_KEY: &str = "flare-desk-new-key-v1";
 const KEY_CHANGED: &str = "flare-desk-key-changed-v1";
+const APPROVAL_KEY: &str = "flare-desk-approval-key-v1";
+const APPROVAL_KEY_SET: &str = "flare-desk-approval-key-set-v1";
+const APPROVE: &str = "flare-desk-approve-v1";
 const SCHEME: &str = "FlareDesk ";
 /// Longest single field of a signed text, which bounds a request's path.
 const MAX_FIELD: usize = 2048;
@@ -962,6 +1067,76 @@ impl KeyChanged {
         let signature = unhex(&self.signature).ok_or(AuthError::Malformed)?;
         let fields = [host, device, &hex(nonce), &self.public_key];
         verify(&signed_text(KEY_CHANGED, &fields)?, &signature, host_key)
+    }
+}
+
+/// The key a phone approves with. The request that brings it is signed with the
+/// device key, and `proof` with this one. Both have forms and texts of their own,
+/// so neither key can be passed off as the other.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ApprovalKey {
+    pub public_key: String,
+    pub proof: String,
+}
+impl ApprovalKey {
+    /// `sign` uses the approval key.
+    pub fn new<E: From<AuthError>>(
+        host: &str,
+        device: &str,
+        public_key: &[u8],
+        sign: impl FnOnce(&[u8]) -> Result<Vec<u8>, E>,
+    ) -> Result<Self, E> {
+        let public_key = hex(public_key);
+        let text = signed_text(APPROVAL_KEY, &[host, device, &public_key])?;
+        let proof = hex(&sign(text.as_bytes())?);
+        Ok(Self { public_key, proof })
+    }
+    pub fn verify(&self, host: &str, device: &str) -> Result<(), AuthError> {
+        let key = unhex(&self.public_key).ok_or(AuthError::Malformed)?;
+        let proof = unhex(&self.proof).ok_or(AuthError::Malformed)?;
+        let text = signed_text(APPROVAL_KEY, &[host, device, &self.public_key])?;
+        verify(&text, &proof, &key)
+    }
+}
+/// The laptop's word that it accepts approvals signed with this key.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovalKeySet {
+    pub public_key: String,
+    pub signature: String,
+}
+impl ApprovalKeySet {
+    /// `nonce` is the one of the request that is answered.
+    pub fn sign<E: From<AuthError>>(
+        public_key: &str,
+        host: &str,
+        device: &str,
+        nonce: &[u8; 16],
+        sign: impl FnOnce(&[u8]) -> Result<Vec<u8>, E>,
+    ) -> Result<Self, E> {
+        let fields = [host, device, &hex(nonce), public_key];
+        let text = signed_text(APPROVAL_KEY_SET, &fields)?;
+        Ok(Self {
+            public_key: public_key.into(),
+            signature: hex(&sign(text.as_bytes())?),
+        })
+    }
+    /// The caller also compares `public_key` with the key it sent.
+    pub fn verify(
+        &self,
+        host: &str,
+        device: &str,
+        nonce: &[u8; 16],
+        host_key: &[u8],
+    ) -> Result<(), AuthError> {
+        let signature = unhex(&self.signature).ok_or(AuthError::Malformed)?;
+        let fields = [host, device, &hex(nonce), &self.public_key];
+        verify(
+            &signed_text(APPROVAL_KEY_SET, &fields)?,
+            &signature,
+            host_key,
+        )
     }
 }
 

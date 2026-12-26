@@ -108,6 +108,7 @@ fn planted() -> (Store, std::path::PathBuf) {
             state: secret("state"),
             created_at: 1,
             decided_at: None,
+            decided_by: None,
             without_reading: false,
             read_files: Vec::new(),
             unrequested: false,

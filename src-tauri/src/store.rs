@@ -249,13 +249,17 @@ impl Store {
         Ok(())
     }
     pub fn approval(&self, id: &str) -> Result<Approval, String> {
-        let raw: String = self
+        self.find_approval(id)?
+            .ok_or("That approval does not exist.".into())
+    }
+    pub fn find_approval(&self, id: &str) -> Result<Option<Approval>, String> {
+        let raw: Option<String> = self
             .db
             .query_row("SELECT data FROM approvals WHERE id=?1", [id], |r| r.get(0))
             .optional()
-            .map_err(err)?
-            .ok_or("That approval does not exist.")?;
-        serde_json::from_str(&raw).map_err(err)
+            .map_err(err)?;
+        raw.map(|raw| serde_json::from_str(&raw).map_err(err))
+            .transpose()
     }
     pub fn approvals_for(&self, task_id: &str) -> Result<Vec<Approval>, String> {
         let mut stmt = self

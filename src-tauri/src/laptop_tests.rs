@@ -264,7 +264,7 @@ async fn a_laptop_for_the_simulator() {
                 std::fs::write(digits, &question.digits).unwrap();
                 // Long enough to see the digits on the phone.
                 std::thread::sleep(Duration::from_secs(8));
-                let allow = Answer::Allow { may_approve: false };
+                let allow = Answer::Allow;
                 let answered = laptop.access.answer_pairing(&question.pairing, allow);
                 let _ = runtime.block_on(answered);
             });
@@ -320,6 +320,7 @@ async fn waits_for_approval(real: &Real) -> String {
         state: "pending".into(),
         created_at: 5,
         decided_at: None,
+        decided_by: None,
         without_reading: false,
         read_files: vec!["team.md".into()],
         unrequested: true,

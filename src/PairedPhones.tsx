@@ -234,6 +234,24 @@ function Phone({
         <div className="phones-actions">
           <button
             type="button"
+            aria-label={
+              phone.mayApprove
+                ? `Stop ${phone.name} from approving notes`
+                : `Let ${phone.name} approve notes`
+            }
+            disabled={busy !== null}
+            onClick={() =>
+              void run("approving", () =>
+                phone.mayApprove
+                  ? pairedPhones!.stopApproving(phone.id)
+                  : pairedPhones!.askApproving(phone.id),
+              )
+            }
+          >
+            {phone.mayApprove ? "Stop approving" : "Let it approve notes…"}
+          </button>
+          <button
+            type="button"
             aria-label={`Rename ${phone.name}`}
             onClick={() => {
               setName(phone.name);
