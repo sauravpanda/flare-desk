@@ -115,6 +115,8 @@ export default function App() {
   const showTested = useRef<(endpoint: string, status: ServerStatus) => void>(
     () => {},
   );
+  /** Asks the server again, whatever the status line says. */
+  const recheckServer = useRef(() => {});
   const [showSettings, setShowSettings] = useState(false);
   // "Save as note": the answer being saved and the host's draft for it.
   const [noteDraft, setNoteDraft] = useState<{
@@ -339,6 +341,7 @@ export default function App() {
       abort = undefined;
       show(result);
     };
+    recheckServer.current = () => void check();
     // The server may be started after the app. Rechecks are quiet: the status
     // stays as it is until one succeeds.
     const recheck = () => {
@@ -357,12 +360,19 @@ export default function App() {
     return () => {
       current = false;
       showTested.current = () => {};
+      recheckServer.current = () => {};
       abort?.abort();
       clearInterval(retry);
       window.removeEventListener("focus", recheck);
       document.removeEventListener("visibilitychange", recheck);
     };
   }, [onDevice, settings.endpoint, settings.modelPath, settings.tokenizerPath]);
+  // A server that went away is noticed by the message that failed. Without this
+  // the status line would still say that it is connected.
+  const failedTask = activeTask?.state === "failed" ? activeTask.id : null;
+  useEffect(() => {
+    if (failedTask) recheckServer.current();
+  }, [failedTask]);
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "n") {

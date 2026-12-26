@@ -13,6 +13,8 @@ const redirected =
   "The server at this address points somewhere else, and Flare Desk doesn’t follow it. Enter the address of a Flare server on this computer in Settings.";
 const noModel =
   "The Flare server has no model loaded. Start it again with --model and the path to a model file.";
+const endedEarly =
+  "The response ended unexpectedly. You can retry your message.";
 
 export function normalizeEndpoint(input: string): string {
   let url: URL | undefined;
@@ -146,7 +148,11 @@ export async function consumeStream(
   };
   try {
     while (!finished) {
-      const { done, value } = await reader.read();
+      // The connection broke, which the browser only calls "network error". A
+      // stop is an AbortError and stays one.
+      const { done, value } = await reader.read().catch((error) => {
+        throw error instanceof TypeError ? new Error(endedEarly) : error;
+      });
       buffer += done
         ? decoder.decode()
         : decoder.decode(value, { stream: true });
@@ -161,10 +167,7 @@ export async function consumeStream(
       }
       if (done) {
         if (buffer.trim() && !finished) process(buffer);
-        if (!finished)
-          throw new Error(
-            "The response ended unexpectedly. You can retry your message.",
-          );
+        if (!finished) throw new Error(endedEarly);
         break;
       }
     }
