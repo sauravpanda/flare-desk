@@ -29,11 +29,15 @@ const ACCESS: &str = "made-up-access-token";
 #[derive(Default)]
 struct MemoryVault {
     items: Mutex<BTreeMap<String, String>>,
+    /// The calls that fail, separated by spaces.
     refuse: Mutex<Option<&'static str>>,
+    /// Called while something is being written, as if macOS asked the user.
+    meanwhile: Mutex<Option<Box<dyn Fn() + Send>>>,
 }
 impl MemoryVault {
     fn check(&self, call: &str) -> Result<(), String> {
-        if *self.refuse.lock().unwrap() == Some(call) {
+        let refused = self.refuse.lock().unwrap().unwrap_or_default();
+        if refused.split(' ').any(|refused| refused == call) {
             return Err("Flare Desk wasn’t allowed to use the Keychain.".into());
         }
         Ok(())
@@ -53,9 +57,15 @@ impl Vault for MemoryVault {
         items.get(name).map(Secret::new).ok_or("missing".into())
     }
     fn write(&self, name: &str, value: &Secret) -> Result<(), String> {
+        // The old one is deleted first, as in the real one.
+        self.delete(name)?;
         self.check("write")?;
         let mut items = self.items.lock().unwrap();
         items.insert(name.into(), value.expose().into());
+        drop(items);
+        if let Some(act) = self.meanwhile.lock().unwrap().take() {
+            act();
+        }
         Ok(())
     }
     fn delete(&self, name: &str) -> Result<(), String> {
@@ -159,6 +169,23 @@ struct Desk {
     vault: Arc<MemoryVault>,
     google: Arc<Fake>,
     base: String,
+    folder: Folder,
+}
+struct Folder(PathBuf);
+impl Folder {
+    fn new() -> Self {
+        let path = std::env::temp_dir().join(format!("desk-gmail-{}", crate::contract::id()));
+        std::fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+    fn unfinished(&self) -> PathBuf {
+        self.0.join("unfinished")
+    }
+}
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 impl Desk {
     async fn new() -> Self {
@@ -182,18 +209,21 @@ impl Desk {
         let base = format!("http://{}", listener.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
         let vault = Arc::new(vault);
-        let gmail = Self::started(&base, &vault, &google, time);
+        let folder = Folder::new();
+        let gmail = Self::started(&base, &vault, &google, &folder, time);
         Self {
             gmail,
             vault,
             google,
             base,
+            folder,
         }
     }
     fn started(
         base: &str,
         vault: &Arc<MemoryVault>,
         google: &Arc<Fake>,
+        folder: &Folder,
         time: Duration,
     ) -> Arc<Gmail> {
         let browser = google.clone();
@@ -201,13 +231,19 @@ impl Desk {
             *browser.page.lock().unwrap() = Some(Url::parse(page).unwrap());
             Ok(())
         };
-        let mut gmail = Gmail::new(Google::at(base), vault.clone(), open);
+        let mut gmail = Gmail::new(Google::at(base), vault.clone(), folder.unfinished(), open);
         gmail.sign_in_time = time;
         Arc::new(gmail)
     }
     /// The app after quitting and opening it again.
     fn reopened(&self) -> Arc<Gmail> {
-        Self::started(&self.base, &self.vault, &self.google, SIGN_IN_TIME)
+        Self::started(
+            &self.base,
+            &self.vault,
+            &self.google,
+            &self.folder,
+            SIGN_IN_TIME,
+        )
     }
     async fn opened(&self) -> Url {
         self.gmail.sign_in().await.unwrap();
@@ -326,7 +362,7 @@ async fn each_sign_in_has_its_own_state_and_verifier() {
     let first = desk.opened().await;
     // Only one at a time.
     assert!(desk.gmail.sign_in().await.is_err());
-    desk.gmail.cancel();
+    desk.gmail.cancel().await;
     let second = desk.opened().await;
     for name in ["state", "code_challenge"] {
         assert_ne!(param(&first, name), param(&second, name));
@@ -503,13 +539,89 @@ async fn a_sign_in_that_was_cancelled_stores_nothing() {
     let query = format!("state={}&code={CODE}", param(&page, "state"));
     visit(&page, &query).await;
     desk.google.asked("token", 1).await;
-    desk.gmail.cancel();
+    let cancelling = tokio::spawn({
+        let gmail = desk.gmail.clone();
+        async move { gmail.cancel().await }
+    });
+    while desk.gmail.status().await.unwrap().signing_in {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    // A new one has to wait, or the late revoke would end its access.
+    let early = desk.gmail.sign_in().await.err().unwrap();
+    assert!(early.contains("still being cancelled"));
+    assert!(!cancelling.is_finished());
     drop(held);
-    desk.google.asked("revoke", 1).await;
+    cancelling.await.unwrap();
+    assert_eq!(desk.google.count("revoke"), 1);
     assert_eq!(desk.google.last("revoke")["token"], REFRESH);
     assert!(!desk.vault.has("account:alex@example.com"));
     let status = desk.gmail.status().await.unwrap();
     assert_eq!((status.account, status.signing_in), (None, false));
+    assert_eq!(status.problem, None);
+    assert_eq!(desk.agree().await.account.as_deref(), Some(ALEX));
+    assert_eq!(desk.google.count("revoke"), 1);
+}
+
+#[tokio::test]
+async fn cancelling_while_the_key_is_stored_still_undoes_it() {
+    for (status, renewing) in [(200, false), (503, false), (200, true)] {
+        let mut desk = if renewing {
+            Desk::connected().await
+        } else {
+            Desk::new().await
+        };
+        if renewing {
+            desk.gmail = desk.reopened();
+            desk.google
+                .say("token", 400, json!({"error": "invalid_grant"}));
+            assert!(desk.gmail.access().await.is_err());
+            desk.google.usual("token");
+        } else {
+            desk.gmail.set_client(ID, SECRET).await.unwrap();
+        }
+        desk.google.say("revoke", status, json!({}));
+        let gmail = desk.gmail.clone();
+        *desk.vault.meanwhile.lock().unwrap() = Some(Box::new(move || gmail.stop()));
+        let page = desk.opened().await;
+        let query = format!("state={}&code={CODE}", param(&page, "state"));
+        visit(&page, &query).await;
+        desk.google.asked("revoke", 1).await;
+        desk.gmail.cancel().await;
+        assert_eq!(desk.google.last("revoke")["token"], REFRESH);
+        let after = desk.gmail.status().await.unwrap();
+        // Access that may go on is told to the user, although they cancelled.
+        let told = after
+            .problem
+            .is_some_and(|told| told.contains("connections"));
+        assert_eq!(told, status == 503);
+        let items = desk.vault.items.lock().unwrap().clone();
+        assert!(!items.values().any(|value| value == REFRESH));
+        // An account that was only being renewed is still known.
+        assert_eq!(items.contains_key("account:alex@example.com"), renewing);
+        assert_eq!(
+            (after.account.is_some(), after.expired),
+            (renewing, renewing)
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_cancelled_key_that_can_not_be_deleted_is_not_connected() {
+    let desk = Desk::new().await;
+    desk.gmail.set_client(ID, SECRET).await.unwrap();
+    let (gmail, vault) = (desk.gmail.clone(), desk.vault.clone());
+    *desk.vault.meanwhile.lock().unwrap() = Some(Box::new(move || {
+        gmail.stop();
+        *vault.refuse.lock().unwrap() = Some("read delete");
+    }));
+    let page = desk.opened().await;
+    let query = format!("state={}&code={CODE}", param(&page, "state"));
+    visit(&page, &query).await;
+    desk.google.asked("revoke", 1).await;
+    desk.gmail.cancel().await;
+    let status = desk.gmail.status().await.unwrap();
+    assert_eq!(status.leftover, Some(Leftover { revoked: true }));
+    assert!(desk.gmail.access().await.is_err());
 }
 
 #[tokio::test]
@@ -599,25 +711,90 @@ async fn disconnecting_revokes_the_key_and_deletes_it_also_without_google() {
         assert_eq!(desk.gmail.disconnect().await.unwrap().revoked, revoked);
         assert!(!desk.vault.has("account:alex@example.com"));
     }
-    // The key can't be read: it can't be revoked either, but it goes.
+    // The key can't be read: the access token ends the access as well.
     let desk = Desk::connected().await;
     *desk.vault.refuse.lock().unwrap() = Some("read");
-    assert!(!desk.gmail.disconnect().await.unwrap().revoked);
+    assert!(desk.gmail.disconnect().await.unwrap().revoked);
+    assert_eq!(desk.google.last("revoke")["token"], ACCESS);
+    assert!(!desk.vault.has("account:alex@example.com"));
+    // Without one it can't be revoked, but it goes.
+    let desk = Desk::connected().await;
+    *desk.vault.refuse.lock().unwrap() = Some("read");
+    let done = desk.reopened().disconnect().await.unwrap();
+    assert!(!done.revoked && done.deleted);
     assert!(!desk.vault.has("account:alex@example.com"));
 }
 
 #[tokio::test]
 async fn a_key_that_could_not_be_deleted_is_not_called_gone() {
+    for revoked in [false, true] {
+        let desk = Desk::connected().await;
+        if !revoked {
+            desk.google.say("revoke", 503, json!({}));
+        }
+        *desk.vault.refuse.lock().unwrap() = Some("read delete");
+        let done = desk.gmail.disconnect().await.unwrap();
+        let expected = Disconnected {
+            revoked,
+            deleted: false,
+        };
+        assert_eq!(done, expected);
+        // Neither connected nor just expired, also after a restart.
+        for gmail in [desk.gmail.clone(), desk.reopened()] {
+            let status = gmail.status().await.unwrap();
+            assert_eq!(status.account.as_deref(), Some(ALEX));
+            assert_eq!(status.leftover, Some(Leftover { revoked }));
+            assert!(!status.expired);
+            let asked = desk.google.count("token");
+            assert_eq!(gmail.access().await.err().unwrap(), STILL_THERE);
+            assert_eq!(gmail.sign_in().await.err().unwrap(), STILL_THERE);
+            assert_eq!(desk.google.count("token"), asked);
+        }
+        // Trying again finishes it, and what Google confirmed stays confirmed.
+        *desk.vault.refuse.lock().unwrap() = Some("read");
+        let gmail = desk.reopened();
+        let done = gmail.disconnect().await.unwrap();
+        assert_eq!((done.revoked, done.deleted), (revoked, true));
+        for gmail in [gmail, desk.reopened()] {
+            let status = gmail.status().await.unwrap();
+            assert_eq!((status.account, status.leftover), (None, None));
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_disconnect_that_finds_no_keychain_leaves_no_access_in_memory() {
     let desk = Desk::connected().await;
-    *desk.vault.refuse.lock().unwrap() = Some("delete");
-    assert!(desk.gmail.disconnect().await.is_err());
-    let status = desk.gmail.status().await.unwrap();
-    assert_eq!(status.account.as_deref(), Some(ALEX));
-    assert!(status.expired);
+    assert!(desk.gmail.state.lock().unwrap().access.is_some());
+    *desk.vault.refuse.lock().unwrap() = Some("names");
+    let done = desk.gmail.disconnect().await.unwrap();
+    assert!(!done.revoked && !done.deleted);
+    assert!(desk.gmail.state.lock().unwrap().access.is_none());
     assert!(desk.gmail.access().await.is_err());
-    *desk.vault.refuse.lock().unwrap() = None;
-    desk.gmail.disconnect().await.unwrap();
-    assert_eq!(desk.gmail.status().await.unwrap().account, None);
+}
+
+#[tokio::test]
+async fn a_new_key_that_can_not_be_stored_is_ended() {
+    for status in [200, 503] {
+        let desk = Desk::connected().await;
+        let gmail = desk.reopened();
+        gmail.status().await.unwrap();
+        desk.google.say(
+            "token",
+            200,
+            json!({"access_token": ACCESS, "expires_in": 3599, "token_type": "Bearer",
+                "refresh_token": "next-key"}),
+        );
+        desk.google.say("revoke", status, json!({}));
+        *desk.vault.refuse.lock().unwrap() = Some("write");
+        let said = gmail.access().await.err().unwrap();
+        assert!(said.contains("couldn’t be stored"));
+        assert_eq!(said.contains("connections"), status == 503);
+        assert_eq!(desk.google.last("revoke")["token"], "next-key");
+        let after = gmail.status().await.unwrap();
+        assert!(after.expired && after.problem == Some(said));
+        assert!(gmail.access().await.is_err());
+    }
 }
 
 #[tokio::test]
@@ -661,7 +838,13 @@ async fn no_network_is_said_so() {
         .unwrap();
     let client = json!({"id": ID, "secret": SECRET}).to_string();
     vault.write("client", &Secret::new(client)).unwrap();
-    let gmail = Gmail::new(Google::at(&base), vault.clone(), |_| Ok(()));
+    let folder = Folder::new();
+    let gmail = Gmail::new(
+        Google::at(&base),
+        vault.clone(),
+        folder.unfinished(),
+        |_| Ok(()),
+    );
     let error = gmail.access().await.err().unwrap();
     assert_eq!(error, Problem::Offline.to_string());
     assert!(!gmail.status().await.unwrap().expired);
@@ -731,20 +914,21 @@ async fn a_browser_that_does_not_open_ends_the_sign_in() {
     let desk = Desk::new().await;
     desk.gmail.set_client(ID, SECRET).await.unwrap();
     let vault = desk.vault.clone();
-    let gmail = Arc::new(Gmail::new(Google::at(&desk.base), vault, |_| {
-        Err("Your browser couldn’t be opened.".into())
-    }));
+    let gmail = Arc::new(Gmail::new(
+        Google::at(&desk.base),
+        vault,
+        desk.folder.unfinished(),
+        |_| Err("Your browser couldn’t be opened.".into()),
+    ));
     assert!(gmail.sign_in().await.is_err());
     assert!(!gmail.status().await.unwrap().signing_in);
 }
 
 /// The real store, in a keychain file of its own. The user's is never used.
-#[test]
-fn the_keychain_keeps_replaces_lists_and_deletes() {
+fn own_keychain() -> (Folder, PathBuf, Keychain) {
     use security_framework::os::macos::keychain::{CreateOptions, SecKeychain};
-    let folder = std::env::temp_dir().join(format!("desk-gmail-{}", crate::contract::id()));
-    std::fs::create_dir(&folder).unwrap();
-    let path = folder.join("test.keychain");
+    let folder = Folder::new();
+    let path = folder.0.join("test.keychain");
     CreateOptions::new()
         .password("only for this test")
         .create(&path)
@@ -754,6 +938,12 @@ fn the_keychain_keeps_replaces_lists_and_deletes() {
         service: "test.flare-desk.gmail".into(),
         open: Box::new(move || SecKeychain::open(&at)),
     };
+    (folder, path, vault)
+}
+
+#[test]
+fn the_keychain_keeps_replaces_lists_and_deletes() {
+    let (_folder, path, vault) = own_keychain();
     assert_eq!(vault.names(), Ok(vec![]));
     let missing = vault.read("client").err().unwrap();
     assert!(missing.contains("missing"));
@@ -764,15 +954,44 @@ fn the_keychain_keeps_replaces_lists_and_deletes() {
     vault
         .write("account:alex@example.com", &Secret::new(REFRESH))
         .unwrap();
-    // Another app's item isn't listed.
-    SecKeychain::open(&path)
-        .unwrap()
-        .add_generic_password("another.app", "account:theirs", b"x")
+    // Another app's item isn't listed or deleted.
+    let theirs = || security_framework::os::macos::keychain::SecKeychain::open(&path).unwrap();
+    theirs()
+        .add_generic_password("another.app", "client", b"x")
         .unwrap();
     let mut names = vault.names().unwrap();
     names.sort();
     assert_eq!(names, ["account:alex@example.com", "client"]);
     vault.delete("client").unwrap();
     assert_eq!(vault.names().unwrap(), ["account:alex@example.com"]);
-    std::fs::remove_dir_all(&folder).unwrap();
+    assert!(theirs()
+        .find_generic_password("another.app", "client")
+        .is_ok());
+}
+
+/// An item that another program made, which this one may not read without the
+/// user's word. Starts that program, so it runs alone (scripts/test-alone.sh).
+#[test]
+#[ignore = "starts another process; run by scripts/test-alone.sh"]
+fn an_item_of_another_program_is_replaced_without_reading_it() {
+    use security_framework::os::macos::keychain::SecKeychain;
+    let (_folder, path, vault) = own_keychain();
+    // No question may appear, so one that would fails instead.
+    let _quiet = SecKeychain::disable_user_interaction().unwrap();
+    let plant = || {
+        let made = std::process::Command::new("/usr/bin/security")
+            .args(["add-generic-password", "-s", "test.flare-desk.gmail"])
+            .args(["-a", "client", "-w", "planted", "-T", "/usr/bin/security"])
+            .arg(&path)
+            .status();
+        assert!(made.unwrap().success());
+    };
+    plant();
+    assert!(vault.read("client").is_err());
+    vault.write("client", &Secret::new("ours")).unwrap();
+    assert_eq!(vault.read("client").unwrap().expose(), "ours");
+    vault.delete("client").unwrap();
+    plant();
+    vault.delete("client").unwrap();
+    assert_eq!(vault.names(), Ok(vec![]));
 }

@@ -32,29 +32,33 @@ This can't be changed for a project later. If Google says that Personal can't be
 2. As the audience, choose **External**. Finish, and agree to Google's policy.
 3. Open **Audience**, and under **Test users** choose **Add users**. Enter your own Gmail address and save. Without this, Google refuses the sign-in.
 4. Leave the publishing status on **Testing**. Don't publish the app.
-5. Open **Clients > Create client**. Choose **Desktop app**, give it a name and choose **Create**. Leave the box about AI agents empty: Flare Desk itself decides what to read, and its model takes no actions.
+5. Open **Clients > Create client**. Choose **Desktop app**, give it a name and choose **Create**. Google may ask whether the client is for an AI agent. Read what it says there and decide yourself. Two facts help: Flare Desk's own code decides what to read, and a model on your Mac then reads the text and can't act on it. Whether Google counts that as an AI tool [is still open](gmail.md#googles-rules-for-ai-tools).
 
 ## 4. Copy the client
 
 Google now shows a **client ID**, which ends in `.apps.googleusercontent.com`, and a **client secret**.
 
-**Google shows the secret only once.** Copy it right away. If you lose it, open the client under **Google Auth platform > Clients** and add a new secret.
+**Google shows the secret only once.** Copy it right away. If you lose it, open the client under **Google Auth platform > Clients**, add a new secret, and disable the old one.
 
 In Flare Desk, open **Settings > Gmail**, enter both and choose **Save client**. They are kept in your Mac's Keychain. Don't put them in a file in this repository or in a bug report.
+
+The secret is still in your clipboard, so copy something else afterwards. If you downloaded Google's JSON file, delete it and empty the Trash.
 
 ## 5. Connect
 
 1. Choose **Connect Gmail**. Your browser opens Google's page.
 2. Check that the address starts with `https://accounts.google.com/`, and choose your account.
-3. With a project in Testing, Google warns that it hasn't checked the app. It is your own app, so you can continue.
+3. With a project in Testing, Google warns that it hasn't checked the app. Continue only if the page shows the name of **your own project** and you have just chosen **Connect Gmail**. Otherwise close the page.
 4. Google should ask for one thing: to view your email messages and settings. If it asks for more, cancel.
 5. Go back to Flare Desk. Settings shows the connected address.
 
-macOS may ask whether Flare Desk may use its key in the Keychain, most likely after a new debug build. Allow it only if you just used Gmail in the app.
+macOS may ask whether Flare Desk may use its key in the Keychain, most likely after a new debug build. Choose **Allow** only if you just used Gmail in the app. Don't choose **Always Allow**: every later program that macOS takes for this one could then read the key without asking.
 
 ## Disconnecting
 
-Choose **Disconnect** in **Settings > Gmail**. This ends the access at Google and deletes the key from your Mac. If the app says that Google didn't confirm it, remove the access yourself on Google's [connections page](https://myaccount.google.com/connections).
+Choose **Disconnect** in **Settings > Gmail**. This ends the access at Google and deletes the key from your Mac. The app says whether Google ended the access. If Google didn't confirm it, remove the access yourself on Google's [connections page](https://myaccount.google.com/connections).
+
+If Settings says **Not disconnected completely**, the key is still in the Keychain. Choose **Delete the key** to try again. You can also open the Keychain Access app, search for `gmail` and delete the items whose name starts with Flare Desk's ID, `com.flarellm.desk`.
 
 To remove everything, also choose **Remove client**, and delete the project in the Google Cloud console.
 

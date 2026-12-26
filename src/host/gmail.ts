@@ -9,8 +9,13 @@ export type GmailStatus = {
   /** The account's sign-in no longer works. */
   expired: boolean;
   signingIn: boolean;
-  /** Why the last sign-in failed. */
+  /** What went wrong last. */
   problem: string | null;
+  /**
+   * The user disconnected the account, but its key couldn't be deleted.
+   * Revoked means that Google confirmed the end of the access.
+   */
+  leftover: { revoked: boolean } | null;
 };
 
 /** Only macOS debug builds have these commands so far. */
@@ -22,8 +27,13 @@ export const gmail = desktopTools
       removeClient: () => invoke<void>("gmail_remove_client"),
       /** Opens Google's page in the browser. The status says how it went. */
       signIn: () => invoke<void>("gmail_sign_in"),
+      /** Returns once access that Google already gave has ended again. */
       cancel: () => invoke<void>("gmail_cancel"),
-      /** Not revoked means that Google didn't confirm it. */
-      disconnect: () => invoke<{ revoked: boolean }>("gmail_disconnect"),
+      /**
+       * Not revoked means that Google didn't confirm it, and not deleted that
+       * the key is still on this Mac.
+       */
+      disconnect: () =>
+        invoke<{ revoked: boolean; deleted: boolean }>("gmail_disconnect"),
     }
   : null;
