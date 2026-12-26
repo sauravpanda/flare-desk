@@ -422,10 +422,9 @@ fn presence_error(code: isize) -> KeyError {
 mod presence {
     use super::{presence_error, KeyError};
     use block2::RcBlock;
-    use core_foundation::{
-        base::{CFType, TCFType},
-        string::CFString,
-    };
+    #[cfg(not(target_abi = "sim"))]
+    use core_foundation::base::CFType;
+    use core_foundation::{base::TCFType, string::CFString};
     use objc2::{
         msg_send,
         rc::Retained,
