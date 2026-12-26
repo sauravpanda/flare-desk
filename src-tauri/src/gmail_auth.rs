@@ -50,6 +50,8 @@ pub enum Problem {
     /// Google gave another permission than the one asked for.
     Scope,
     TimedOut,
+    /// An answer longer than the app reads.
+    TooLarge,
     Unexpected,
 }
 impl fmt::Display for Problem {
@@ -63,6 +65,7 @@ impl fmt::Display for Problem {
             Self::Refused => "Gmail wasn’t connected, because access was not allowed on Google’s page.",
             Self::Scope => "Gmail wasn’t connected. Google has to give permission to read mail, and nothing else.",
             Self::TimedOut => "The sign-in took too long. Try again.",
+            Self::TooLarge => "Google’s answer is too large to read.",
             Self::Unexpected => "Google gave an answer that Flare Desk doesn’t understand. Try again.",
         })
     }
@@ -231,7 +234,7 @@ pub async fn read(mut response: Response, limit: usize) -> Result<Vec<u8>, Probl
     let mut body = Vec::new();
     while let Some(part) = response.chunk().await.map_err(|_| Problem::Offline)? {
         if body.len() + part.len() > limit {
-            return Err(Problem::Unexpected);
+            return Err(Problem::TooLarge);
         }
         body.extend_from_slice(&part);
     }
