@@ -177,6 +177,9 @@ Give the laptop a task that takes a while, such as "Write a long story about a l
 8. **Large text.** **⚠ Changes something:** set the iPhone's text size to the largest. **Expect** that everything can still be read and reached. Set it back.
 9. **Renew the key.** In the phone's task list, press **Renew this phone’s key**. **Expect** "This phone has a new key.", and that the list, a message and a stop still work. Close the app as in step 6 and open it again. **Expect** "Connected to studio", and no pairing form.
 10. **The key while the phone is locked.** The phone needs a passcode. In a debug build, press **Debug: test the key while locked** at the bottom of the laptop's page. Lock the phone with the side button at once, wait 30 seconds, and unlock it. **Expect** "As it should be: iOS refused the key while the phone was locked, and it works again now", with the number of tries. Some seconds after locking, iOS still allows the key; those don't count. If the phone never counted as locked, it says "Not tested" after about two minutes: wait a little longer the next time. **Write down** the whole text. "Wrong" is a bug: report it. The test uses a key of its own and sends nothing.
+11. **Let the phone approve notes.** **⚠ Changes something:** adds a second key to the Secure Enclave. The phone needs a passcode, and Face ID or Touch ID. In the phone's task list, press **Set up approving**. iOS may ask once whether Flare Desk may use Face ID: allow it. **Expect** Face ID, then six digits. On the laptop, choose **Settings → Phones → Compare numbers…**. Press **Return** the first time. **Expect** that the phone says it wasn't allowed. Set it up again, compare the digits and choose **Allow**. **Expect** "This phone can approve new notes on studio" within a few seconds.
+12. **Approve a note.** On the laptop, share an empty test folder, choose it for a new task and ask for a new note in it, such as "Write a note named lead.md that says Robin leads". Open the task on the phone, choose **Read the note**, read to its end and press **Approve**. **Expect** a dialog that names the file, the folder and the laptop. Choose **Cancel**. **Expect** no Face ID, and no file. Approve again and confirm, but cover the camera. **Expect** the passcode as another way, and with **Cancel** still no file. Then approve with Face ID. **Expect** the file on the laptop with exactly the text you read, and no second question. Ask for a second note under another name, and approve it with the **passcode** instead: cover the camera again and enter it. **Expect** the file, as before. If the phone says that it can't reach studio, the passcode screen counted as leaving the app: **write that down**. **Write down** everything iOS showed with Face ID, and with the passcode.
+13. **Refuse, and stop approving.** Ask for another note and choose **Don’t create it** on the phone. **Expect** no Face ID and no file. Then choose **Stop approving** on the laptop and ask for one more. **Expect** that the phone shows the note without **Read the note**, and offers to set up approving.
 
 ## E. Break the connection
 
@@ -293,6 +296,10 @@ Copy this, fill it in, and check it for names, addresses and logins before it go
 | D8 Largest text                     |                                       |
 | D9 New key                          |                                       |
 | D10 Key refused while locked        |                                       |
+| D11 Approving refused, then allowed |                                       |
+| D12 Approved, with what iOS showed  |                                       |
+| D12 Approved with the passcode      |                                       |
+| D13 Refused, and approving stopped  |                                       |
 | E1 Locked for five minutes          |                                       |
 | E2 Wi-Fi and cellular, seconds      |                                       |
 | E3 Tailscale off and on             |                                       |
@@ -314,4 +321,5 @@ These need code that isn't finished, or a second iPhone. They stay open on the [
 
 - **Leftover keys.** If iOS keeps the key when the app is deleted, the next start removes it. No screen shows this, so it needs a small test in debug builds that lists the keys.
 - **The key doesn't survive a restore to another phone.** This needs a second iPhone that can be erased.
-- **Setting up approving, and approving with Face ID** (the phone's part of task 10), and **folders** (task 11).
+- **The approval key without a passcode.** Turning the passcode off should delete the key, and the phone should then say that it is gone. Turning it off also removes the cards from Apple Pay, so try this only on a phone without any.
+- **Folders** (task 11).
