@@ -81,6 +81,10 @@ pub struct Laptop {
     /// laptop is asked, and until it has said so.
     #[serde(default)]
     pub next_key_name: Option<String>,
+    /// The keys for approving that the laptop may know: the one that counts,
+    /// and one that waits for its user.
+    #[serde(default)]
+    pub approval_key_names: Vec<String>,
     /// Sent, or about to be, with no answer yet.
     #[serde(default)]
     pub unanswered: Option<Operation>,
@@ -91,7 +95,8 @@ pub struct Laptop {
 #[serde(rename_all = "camelCase")]
 pub struct Operation {
     pub id: String,
-    /// The endpoint and the exact body.
+    /// The endpoint and the exact body. For a decision about a note, only what
+    /// it takes to ask about it: its signature is never stored.
     pub target: String,
     pub body: String,
     /// When it was last sent, by the laptop's gateway's clock and not this
@@ -332,12 +337,14 @@ pub fn delete_unused_keys(store: &Mutex<Store>, keys: &dyn KeyStore) -> Result<(
     // Without the records, any key could be in use.
     let laptops = store.lock().unwrap().laptops()?;
     let used = |key: &KeyId| {
-        let key = Some(key.name());
-        laptops
-            .iter()
-            .any(|l| key == Some(&l.key_name) || key == l.next_key_name.as_deref())
+        let name = Some(key.name());
+        laptops.iter().any(|l| match key.role() {
+            KeyRole::Approval => l.approval_key_names.iter().any(|n| n == key.name()),
+            _ => name == Some(&l.key_name) || name == l.next_key_name.as_deref(),
+        })
     };
-    let found = keys.list(KeyRole::Device).map_err(|e| e.to_string())?;
+    let mut found = keys.list(KeyRole::Device).map_err(|e| e.to_string())?;
+    found.extend(keys.list(KeyRole::Approval).map_err(|e| e.to_string())?);
     let unused = found.iter().filter(|key| !used(key));
     // One that can't be deleted doesn't keep the others.
     let results: Vec<_> = unused.map(|key| keys.delete(key)).collect();

@@ -83,7 +83,7 @@ No secret goes into SQLite, settings, exports, diagnostics or logs. Public keys,
 
 **Laptop.** macOS has two keychains. The newer data protection keychain needs entitlements authorized by a provisioning profile ([TN3137](https://developer.apple.com/documentation/technotes/tn3137-on-mac-keychains)). Desk has no signed release yet, so it uses the login keychain now and moves when signing exists. The key is read once per run, so greetings to strangers don't each become a keychain request. The keychain item is named after the app's identifier, which keeps a test copy of the app apart from the installed one. If the host key is missing or unreadable, the gateway stays off and says why. It never silently makes a new identity, because that would look like an impostor to every phone.
 
-A `KeyStore` trait hides these behind three implementations: platform, software (Simulator and debug), and in-memory (tests). The software one does not exist in a release build for a real device, so nothing can select it. The store can also list its keys by name. At start, before a pairing can begin, the phone deletes its device keys that no record of a laptop names, which a pairing or rotation that was cut short leaves behind. It deletes nothing if the records can't be read. Creating a key is a separate call that fails if one is there, and a store that can't ask for Face ID or the passcode refuses to hold an approval key.
+A `KeyStore` trait hides these behind three implementations: platform, software (Simulator and debug), and in-memory (tests). The software one does not exist in a release build for a real device, so nothing can select it. The store can also list its keys by name. At start, before a pairing can begin, the phone deletes its keys that no record of a laptop names, which a pairing or rotation that was cut short leaves behind. It deletes nothing if the records can't be read. Creating a key is a separate call that fails if one is there, and a store that can't ask for Face ID or the passcode refuses to hold an approval key.
 
 ## Pairing ceremony
 
@@ -403,10 +403,10 @@ All of these must hold, and the laptop checks each one:
 - the note is a **new file**: `expectedVersion` is empty;
 - the folder grant is live, the approval is pending, and the task isn't `needsReview`;
 - the request repeats the `binding` of the approval the phone displayed;
-- the **approval key** has signed what the phone showed. iOS asks for Face ID or the passcode for that one signature, with text from the phone's host: "Create team-lead.md in Project on Studio";
+- the **approval key** has signed what the phone showed. iOS asks for Face ID or the passcode for that one signature, after a dialog that names the file, the folder and the laptop (see "What the phone asks");
 - it signed at most 60 seconds ago by the gateway's time, which is part of what it signs.
 
-`Host::approve_remote` checks all of them under the locks that the decision is stored under, so nothing they depend on can change in between. `laptop_only` in the view and the check are the same function. So what the phone offers and what the laptop accepts can't drift apart. There is no fallback to the device key in any build. Until a phone's app can make an approval key, which comes with the phone's part of task 10, no phone can approve anything.
+`Host::approve_remote` checks all of them under the locks that the decision is stored under, so nothing they depend on can change in between. `laptop_only` in the view and the check are the same function. So what the phone offers and what the laptop accepts can't drift apart. There is no fallback to the device key in any build.
 
 **What the approval key signs.** One text, under `flare-desk-approve-v1`: the host ID, the device ID, the operation ID, the gateway's time, the approval ID, the binding, the kind of action, and hashes of the folder's label, the file's name and the whole note, then whether it replaces a file, was written without reading, or wasn't asked for, and a hash of the files the model had read. The phone builds it from what is on its screen, never from a new answer. The laptop builds it from what it stored. The binding alone would not be enough: it doesn't cover the folder or the warnings, and a forged view could show one note and carry the real binding of another. The phone doesn't have to notice that. The signature then fits nothing on the laptop, and the answer is `invalid`.
 
@@ -414,6 +414,12 @@ All of these must hold, and the laptop checks each one:
 
 1. A dialog of iOS with text from the phone's host: "Create “team-lead.md” in “Project” on “Studio”". It is needed because Face ID shows no text. iOS shows the app's text only with Touch ID and the passcode.
 2. Face ID, Touch ID or the passcode, for that one signature.
+
+The time in the signature is taken after the dialog, just before Face ID. Once the user has confirmed, the phone checks that the note it showed still waits, and sends the decision once.
+
+**After a lost answer.** The phone keeps the operation, the task and the approval's ID, and never the signature. It asks for the task: a note that no longer waits was decided, on either device, and the task shows how. One that still waits after 75 seconds was never decided by that request. The phone then says so and offers nothing to send again, because the user can decide anew from the note itself.
+
+**The phone's approval keys.** The name of a new key is saved before the laptop hears of it, once the user has confirmed its first use. The phone deletes a key only when it has the laptop's signed word that the key neither counts nor waits, when the laptop is forgotten or paired again, or at the start if no record names it.
 
 The approval key exists only while the phone has a passcode: iOS deletes it when the passcode is turned off, and the phone then says that approving has to be set up again. A new face or a changed passcode doesn't delete it, because changing either needs the passcode. The Simulator can't hold such a key. It asks the same question for a key in a file, so the questions can be tried there, but the Enclave's own rule can't.
 
@@ -521,7 +527,7 @@ A debug Simulator build started with `FLARE_DESK_LOOPBACK=<port>` stands in for 
 2. Build the app with `npm run tauri ios build -- --debug --target aarch64-sim` and install it. Then start it with `SIMCTL_CHILD_FLARE_DESK_LOOPBACK=<port> xcrun simctl launch booted com.flarellm.desk`.
 3. Choose **On my laptop** and paste the code.
 
-Without anyone to answer the desktop's dialog, a stand-in laptop with a pretend model can take its place: `FLARE_DESK_STAND_IN=<empty folder> cargo test --lib a_laptop_for_the_simulator -- --ignored`. It writes the port, the code and the digits to that folder.
+Without anyone to answer the desktop's dialog, a stand-in laptop with a pretend model can take its place: `FLARE_DESK_STAND_IN=<empty folder> cargo test --lib a_laptop_for_the_simulator -- --ignored`. It writes the port, the code and the digits to that folder. It also lets the phone approve notes, twelve seconds after the phone asked, and writes them to a folder inside.
 
 ### Still needs real devices
 
@@ -683,10 +689,10 @@ The laptop's part:
 
 The phone's part:
 
-- [ ] Setting up approving: the phone shows the digits only for its own key, and says what to do when another key waits.
-- [ ] The approval key is in the Secure Enclave and needs Face ID or the passcode for each use. No build has another way to approve.
-- [ ] The phone signs what is on its screen, and asks for nothing again before signing.
-- [ ] After a lost answer, a refusal doesn't count as "not decided". The task's own state does.
+- [x] Setting up approving: the phone shows the digits only for its own key, and says what to do when another key waits.
+- [ ] The approval key is in the Secure Enclave and needs Face ID or the passcode for each use. No build for a phone has another way to approve. Built, but the Enclave's part has only been compiled: the Simulator can't hold such a key.
+- [x] The phone signs what is on its screen, and asks for nothing again before signing.
+- [x] After a lost answer, a refusal doesn't count as "not decided". The task's own state does.
 - [ ] Checked on a real iPhone: Face ID each time, with the file, folder and laptop named.
 
 **11. Folder use from the phone.** Files: `gateway.rs`, `remote.rs`, `companion.rs`, `src/Companion.tsx`, `src/PairedPhones.tsx`.

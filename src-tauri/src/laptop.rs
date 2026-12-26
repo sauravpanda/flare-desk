@@ -111,6 +111,8 @@ pub struct Shown {
     pub view: View,
     /// Stopping the shown task could be delivered now.
     pub can_stop: bool,
+    /// The notes of the watched task that the user can refuse from here.
+    pub can_deny: Vec<String>,
 }
 /// Everything the screens need. Nothing here is a secret or an address.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -245,6 +247,7 @@ impl Laptops {
             let view = companion.view().borrow().clone();
             Shown {
                 can_stop: view.actions().stop,
+                can_deny: view.actions().deny,
                 view,
             }
         });
@@ -389,6 +392,23 @@ impl Laptops {
         self.paired().await?.end_review();
         Ok(())
     }
+    pub async fn approving(&self) -> Result<(), Reason> {
+        Ok(self.paired().await?.approving().await?)
+    }
+    pub async fn set_up_approving(&self) -> Result<(), Reason> {
+        Ok(self.paired().await?.set_up_approving().await?)
+    }
+    /// `confirm` shows a dialog of the system and waits for the answer.
+    pub async fn approve(
+        &self,
+        review: &str,
+        confirm: impl FnOnce(&str) -> bool + Send + 'static,
+    ) -> Result<(), Reason> {
+        Ok(self.paired().await?.approve(review, confirm).await?)
+    }
+    pub async fn deny(&self, approval: &str, binding: &str) -> Result<(), Reason> {
+        Ok(self.paired().await?.deny(approval, binding).await?)
+    }
     pub async fn renew(&self) -> Result<(), Reason> {
         Ok(self.paired().await?.renew().await?)
     }
@@ -474,10 +494,8 @@ pub mod commands {
         Ok(laptops.inner().clone())
     }
     /// The question before Face ID, which the page can neither write nor answer.
-    /// Waits for the user, so not on the main thread. Sending an approval, which
-    /// comes with the laptop's part, uses it.
-    #[allow(dead_code)]
-    pub fn confirm(app: &AppHandle, question: &str) -> bool {
+    /// Waits for the user, so not on the main thread.
+    fn confirm(app: &AppHandle, question: &str) -> bool {
         let (yes, no) = ("Approve".to_string(), "Cancel".to_string());
         app.dialog()
             .message(question)
@@ -551,6 +569,28 @@ pub mod commands {
     #[tauri::command]
     pub async fn companion_end_review(app: AppHandle) -> Result<(), Reason> {
         laptops(&app)?.end_review().await
+    }
+    #[tauri::command]
+    pub async fn companion_approving(app: AppHandle) -> Result<(), Reason> {
+        laptops(&app)?.approving().await
+    }
+    #[tauri::command]
+    pub async fn companion_set_up_approving(app: AppHandle) -> Result<(), Reason> {
+        laptops(&app)?.set_up_approving().await
+    }
+    #[tauri::command]
+    pub async fn companion_approve(app: AppHandle, review: String) -> Result<(), Reason> {
+        let laptops = laptops(&app)?;
+        let ask = move |question: &str| confirm(&app, question);
+        laptops.approve(&review, ask).await
+    }
+    #[tauri::command]
+    pub async fn companion_deny(
+        app: AppHandle,
+        approval: String,
+        binding: String,
+    ) -> Result<(), Reason> {
+        laptops(&app)?.deny(&approval, &binding).await
     }
     #[tauri::command]
     pub async fn companion_renew(app: AppHandle) -> Result<(), Reason> {

@@ -1,0 +1,387 @@
+//! Setting up the approval key and deciding about notes, from the phone.
+use super::*;
+
+const NOTE: &str = "approval-1";
+const APPROVE: &str = "POST /v1/approvals/approval-1/approve";
+const DENY: &str = "POST /v1/approvals/approval-1/deny";
+const KEY: &str = "/v1/device/approval-key";
+
+fn offers() -> String {
+    format!("POST {KEY}")
+}
+fn asks() -> String {
+    format!("GET {KEY}")
+}
+/// A task whose note waits, on the laptop and on the phone's screen.
+async fn waits(laptop: &Laptop, phone: &Phone) -> Companion {
+    let mut waiting = task(TASK, RemoteState::WaitingForApproval, "");
+    waiting.summary.folder = Some("Project (in Work)".into());
+    let note = serde_json::json!({
+        "id": NOTE, "kind": "write-note", "state": "pending", "target": "lead.md",
+        "content": "Robin leads.", "replacesFile": false, "withoutReading": false,
+        "binding": "binding-1", "createdAt": 5, "laptopOnly": null,
+    });
+    waiting.approvals = vec![serde_json::from_value(note).unwrap()];
+    laptop.lock().tasks = vec![waiting];
+    let companion = phone.open(&laptop.host_id).await;
+    companion.watch(TASK).unwrap();
+    until(&companion, "live", |v| v.live).await;
+    companion
+}
+/// The laptop's user compared the digits and said yes, or no.
+fn answers_offer(laptop: &Laptop, yes: bool) {
+    let mut state = laptop.lock();
+    let (key, _) = state.offered.take().unwrap();
+    if yes {
+        state.approval_key = Some(key);
+    } else {
+        state.offered = Some((key, ApprovalKeyState::Refused));
+    }
+}
+async fn allowed_to_approve(laptop: &Laptop, companion: &Companion) {
+    companion.set_up_approving().await.unwrap();
+    answers_offer(laptop, true);
+    companion.approving().await.unwrap();
+    assert_eq!(said(companion), Some(Approving::Allowed));
+}
+fn said(companion: &Companion) -> Option<Approving> {
+    companion.view().borrow().approving.clone()
+}
+fn approval_keys(phone: &Phone) -> usize {
+    let stored = phone.keys.list(KeyRole::Approval).unwrap().len();
+    let records = phone.records();
+    let named = records.first().map_or(0, |l| l.approval_key_names.len());
+    assert_eq!(
+        stored, named,
+        "a key without a name, or a name without a key"
+    );
+    stored
+}
+fn questions(phone: &Phone) -> Vec<String> {
+    std::mem::take(&mut phone.keys.keys.asked.lock().unwrap())
+}
+
+#[tokio::test]
+async fn a_key_counts_only_once_the_laptops_user_allowed_it() {
+    let laptop = Laptop::new().await;
+    let phone = Phone::paired(&laptop);
+    let companion = phone.open(&laptop.host_id).await;
+    companion.approving().await.unwrap();
+    assert_eq!(said(&companion), Some(Approving::Off));
+    companion.set_up_approving().await.unwrap();
+    assert_eq!(
+        questions(&phone),
+        ["Let this phone approve notes on “studio”"]
+    );
+    let Some(Approving::Waiting { digits }) = said(&companion) else {
+        panic!("{:?}", said(&companion));
+    };
+    assert_eq!(digits.len(), 6);
+    // Asking again, also after a restart, neither makes a key nor asks the user.
+    let companion = phone.open(&laptop.host_id).await;
+    companion.set_up_approving().await.unwrap();
+    assert_eq!(said(&companion), Some(Approving::Waiting { digits }));
+    assert_eq!((laptop.seen(&offers()), approval_keys(&phone)), (1, 1));
+    assert!(questions(&phone).is_empty());
+
+    answers_offer(&laptop, false);
+    companion.approving().await.unwrap();
+    assert_eq!(said(&companion), Some(Approving::Refused));
+    assert_eq!(approval_keys(&phone), 0);
+    allowed_to_approve(&laptop, &companion).await;
+    assert_eq!(approval_keys(&phone), 1);
+    // Allowed already, so there is nothing to set up.
+    companion.set_up_approving().await.unwrap();
+    assert_eq!(laptop.seen(&offers()), 2);
+
+    // "Stop approving" on the laptop.
+    laptop.lock().approval_key = None;
+    companion.approving().await.unwrap();
+    assert_eq!(said(&companion), Some(Approving::Off));
+    assert_eq!(approval_keys(&phone), 0);
+}
+#[tokio::test]
+async fn an_offer_without_an_answer_keeps_no_key_the_laptop_does_not_have() {
+    let laptop = Laptop::new().await;
+    let phone = Phone::paired(&laptop);
+    let companion = phone.open(&laptop.host_id).await;
+    laptop.order(
+        &offers(),
+        [Reply::Cut, refuse(429, ErrorCode::TooManyRequests)],
+    );
+    let result = companion.set_up_approving().await;
+    assert_eq!(result, Err(Problem::Unanswered));
+    assert_eq!(approval_keys(&phone), 0);
+    let result = companion.set_up_approving().await;
+    assert_eq!(result, Err(Problem::Refused(ErrorCode::TooManyRequests)));
+    assert_eq!(approval_keys(&phone), 0);
+
+    // It arrived, so the digits are there all the same.
+    laptop.order(&offers(), [Reply::DoneThenCut]);
+    companion.set_up_approving().await.unwrap();
+    assert!(matches!(said(&companion), Some(Approving::Waiting { .. })));
+    assert_eq!(approval_keys(&phone), 1);
+}
+#[tokio::test]
+async fn the_key_is_kept_while_nobody_can_say_whether_it_counts() {
+    let laptop = Laptop::new().await;
+    let phone = Phone::paired(&laptop);
+    let companion = phone.open(&laptop.host_id).await;
+    allowed_to_approve(&laptop, &companion).await;
+    let newer =
+        r#"{"state":"later","publicKey":null,"challenge":null,"allowedKey":null,"signature":""}"#;
+    for reply in [
+        Reply::ForgedKeyStatus,
+        Reply::Json(200, newer.into()),
+        refuse(403, ErrorCode::Forbidden),
+        Reply::Cut,
+    ] {
+        laptop.order(&asks(), [reply]);
+        assert!(companion.approving().await.is_err());
+        assert_eq!(approval_keys(&phone), 1);
+    }
+    companion.approving().await.unwrap();
+    assert_eq!(said(&companion), Some(Approving::Allowed));
+}
+#[tokio::test]
+async fn another_key_under_this_phones_name_is_reported_without_digits() {
+    let laptop = Laptop::new().await;
+    let phone = Phone::paired(&laptop);
+    let companion = phone.open(&laptop.host_id).await;
+    let other = laptop.public_key();
+    laptop.lock().offered = Some((other, ApprovalKeyState::Waiting));
+    companion.set_up_approving().await.unwrap();
+    assert_eq!(said(&companion), Some(Approving::Other));
+    assert_eq!((laptop.seen(&offers()), approval_keys(&phone)), (0, 0));
+}
+#[tokio::test]
+async fn a_key_the_user_did_not_confirm_is_never_offered() {
+    let laptop = Laptop::new().await;
+    let phone = Phone::paired(&laptop);
+    let companion = phone.open(&laptop.host_id).await;
+    *phone.keys.keys.refuse.lock().unwrap() = Some(KeyError::Cancelled);
+    let result = companion.set_up_approving().await;
+    assert_eq!(result, Err(Problem::ApprovalKey(KeyError::Cancelled)));
+    assert_eq!((laptop.seen(&offers()), approval_keys(&phone)), (0, 0));
+}
+#[tokio::test]
+async fn a_note_is_approved_as_it_was_shown() {
+    let laptop = Laptop::new().await;
+    let phone = Phone::paired(&laptop);
+    let companion = waits(&laptop, &phone).await;
+    allowed_to_approve(&laptop, &companion).await;
+    questions(&phone);
+    let review = companion.review(NOTE).unwrap();
+    let question = "Create “lead.md” in “Project (in Work)” on “studio”";
+    // No to the dialog: no Face ID, and nothing is sent.
+    let result = companion.approve(&review.id, |_| false).await;
+    assert_eq!(result, Err(Problem::ApprovalKey(KeyError::Cancelled)));
+    assert!(questions(&phone).is_empty());
+    // The laptop checks the signature over what it holds.
+    let asked = move |text: &str| text == question;
+    companion.approve(&review.id, asked).await.unwrap();
+    assert_eq!(questions(&phone), [question]);
+    assert_eq!((laptop.seen(APPROVE), phone.unanswered()), (1, None));
+    let state = laptop.lock().tasks[0].approvals[0].state;
+    assert_eq!(state, RemoteApprovalState::Approved);
+}
+#[tokio::test]
+async fn nothing_is_sent_for_a_review_that_ended_or_without_a_key_that_counts() {
+    let laptop = Laptop::new().await;
+    let phone = Phone::paired(&laptop);
+    let companion = Arc::new(waits(&laptop, &phone).await);
+    let review = companion.review(NOTE).unwrap().id.clone();
+    let approve = |id: String| {
+        let companion = companion.clone();
+        async move { companion.approve(&id, |_| true).await }
+    };
+    let forbidden = Err(Problem::Refused(ErrorCode::Forbidden));
+    assert_eq!(approve(review.clone()).await, forbidden);
+    allowed_to_approve(&laptop, &companion).await;
+    // Turning the passcode off deleted it, and the laptop doesn't know.
+    let key = phone.keys.list(KeyRole::Approval).unwrap().remove(0);
+    phone.keys.delete(&key).unwrap();
+    let gone = Err(Problem::ApprovalKey(KeyError::Missing));
+    assert_eq!(approve(review.clone()).await, gone);
+    assert_eq!(said(&companion), Some(Approving::KeyGone));
+    allowed_to_approve(&laptop, &companion).await;
+
+    let changed = Err(Problem::Refused(ErrorCode::ApprovalChanged));
+    assert_eq!(approve("another".into()).await, changed);
+    // It ends while the user is asked.
+    let leaves = companion.clone();
+    let ends = move |_: &str| {
+        leaves.end_review();
+        true
+    };
+    assert_eq!(companion.approve(&review, ends).await, changed);
+    assert_eq!((laptop.seen(APPROVE), phone.unanswered()), (0, None));
+}
+#[tokio::test]
+async fn a_decision_without_an_answer_is_asked_about_and_never_sent_again() {
+    for approves in [true, false] {
+        let laptop = Laptop::new().await;
+        let phone = Phone::paired(&laptop);
+        let companion = waits(&laptop, &phone).await;
+        allowed_to_approve(&laptop, &companion).await;
+        let review = companion.review(NOTE).unwrap();
+        let line = if approves { APPROVE } else { DENY };
+        let decide = || async {
+            if approves {
+                companion.approve(&review.id, |_| true).await
+            } else {
+                companion.deny(NOTE, "binding-1").await
+            }
+        };
+        laptop.order(line, [Reply::Cut]);
+        assert_eq!(decide().await, Err(Problem::Unanswered));
+        assert_eq!(delivery(&companion), Some(Delivery::Checking));
+        let kept = phone.unanswered().unwrap();
+        assert!(!kept.body.contains("signature") && !kept.body.contains("Robin"));
+        // Only one thing at a time, also after a restart.
+        assert_eq!(decide().await, Err(Problem::Unsettled));
+        let view = phone.open(&laptop.host_id).await.view().borrow().clone();
+        let shown = view.unanswered.unwrap();
+        let decision = [Decision::Deny, Decision::Approve][usize::from(approves)];
+        assert_eq!(shown.decision, Some(decision));
+        assert_eq!(shown.task.as_deref(), Some(TASK));
+
+        laptop.clock.store(LATER, Ordering::SeqCst);
+        companion.refresh().await.unwrap();
+        assert_eq!(delivery(&companion), Some(Delivery::NotSent));
+        assert_eq!(laptop.seen(line), 1);
+        // The user can't send the old one, but can decide again.
+        let again = companion.send_again(&kept.id).await;
+        assert_eq!(again, Err(Problem::Unsettled));
+        companion.dismiss(&kept.id).await.unwrap();
+        // It arrives, and only the answer is lost.
+        laptop.order(line, [Reply::DoneThenCut]);
+        decide().await.unwrap();
+        assert_eq!((laptop.seen(line), phone.unanswered()), (2, None));
+    }
+}
+#[tokio::test]
+async fn a_refused_decision_leaves_nothing_to_settle() {
+    let laptop = Laptop::new().await;
+    let phone = Phone::paired(&laptop);
+    let companion = waits(&laptop, &phone).await;
+    allowed_to_approve(&laptop, &companion).await;
+    let review = companion.review(NOTE).unwrap();
+    use ErrorCode::*;
+    for code in [
+        SignatureExpired,
+        ApprovalChanged,
+        AlreadyDecided,
+        Busy,
+        Invalid,
+        Forbidden,
+    ] {
+        laptop.order(APPROVE, [refuse(409, code)]);
+        let result = companion.approve(&review.id, |_| true).await;
+        assert_eq!(result, Err(Problem::Refused(code)));
+        assert_eq!(phone.unanswered(), None);
+    }
+    // A note is denied by what was on the screen.
+    let changed = companion.deny(NOTE, "binding-2").await;
+    assert_eq!(changed, Err(Problem::Refused(ApprovalChanged)));
+    assert_eq!(laptop.seen(DENY), 0);
+}
+#[tokio::test]
+async fn no_approval_key_outlives_its_pairing() {
+    let laptop = Laptop::new().await;
+    let phone = Phone::paired(&laptop);
+    let companion = phone.open(&laptop.host_id).await;
+    allowed_to_approve(&laptop, &companion).await;
+    // One that no record names goes at the start, and the other stays.
+    let left = KeyId::new(KeyRole::Approval, "left").unwrap();
+    phone.keys.create(&left).unwrap();
+    crate::devices::delete_unused_keys(&phone.host.store, &*phone.keys).unwrap();
+    assert_eq!(approval_keys(&phone), 1);
+    companion.forget().await.unwrap();
+    assert_eq!(phone.keys.list(KeyRole::Approval), Ok(vec![]));
+    assert_eq!(phone.records(), []);
+}
+
+// ---------------------------------------------------------- The real gateway
+
+pub(super) struct Folder(pub(super) PathBuf);
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+impl Real {
+    /// A note that waits, as if a model had proposed it. Written by the real host.
+    pub(super) fn proposes(&self, folder: &Folder, path: &str) -> String {
+        let answer = Message::new("assistant", "Robin does.".into());
+        let conversation = Conversation {
+            id: id(),
+            title: "Team".into(),
+            messages: vec![Message::new("user", "Who leads?".into()), answer.clone()],
+            updated_at: 1,
+        };
+        let data = serde_json::to_string(&conversation).unwrap();
+        let sql = "INSERT INTO conversations VALUES(?1,?2)";
+        let store = || self.host.store.lock().unwrap();
+        store().db.execute(sql, [&conversation.id, &data]).unwrap();
+        let grant = self.host.grant_folder(folder.0.to_str().unwrap()).unwrap();
+        let note = crate::contract::SaveNote {
+            idempotency_key: id(),
+            conversation_id: conversation.id,
+            message_id: answer.id,
+            grant_id: grant.id,
+            path: path.into(),
+            content: "Robin leads.".into(),
+        };
+        let mut task = self.host.save_note(note).unwrap();
+        task.direct = false;
+        let data = serde_json::to_string(&task).unwrap();
+        let sql = "UPDATE tasks SET data=?2 WHERE id=?1";
+        store().db.execute(sql, [&task.id, &data]).unwrap();
+        task.id
+    }
+}
+#[tokio::test]
+async fn a_phone_sets_up_approving_and_decides_through_the_real_gateway() {
+    let laptop = Real::new().await;
+    let (phone, companion) = laptop.pair().await;
+    let folder = Folder(std::env::temp_dir().join(format!("desk-phone-approves-{}", id())));
+    std::fs::create_dir_all(&folder.0).unwrap();
+    let device = phone.records()[0].device_id.clone();
+    companion.set_up_approving().await.unwrap();
+    let question = laptop.access.approving_question(&device).await.unwrap();
+    let digits = question.digits.clone();
+    assert_eq!(said(&companion), Some(Approving::Waiting { digits }));
+    let answered = laptop.access.answer_approving(&question, Answer::Allow);
+    answered.await.unwrap();
+    companion.approving().await.unwrap();
+    assert_eq!(said(&companion), Some(Approving::Allowed));
+
+    let offered = |v: &View| v.live && !v.actions().approve.is_empty();
+    let note = |v: &View| v.task.as_ref().unwrap().approvals[0].clone();
+    let first = laptop.proposes(&folder, "lead.md");
+    companion.watch(&first).unwrap();
+    let view = until(&companion, "offered", offered).await;
+    let review = companion.review(&note(&view).id).unwrap();
+    companion.approve(&review.id, |_| true).await.unwrap();
+    let file = folder.0.join("lead.md");
+    eventually("the note is written", || file.exists()).await;
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "Robin leads.");
+    let _ = laptop.host.cancel(&first);
+    eventually("the worker ends", || !laptop.host.busy()).await;
+
+    let second = laptop.proposes(&folder, "other.md");
+    companion.watch(&second).unwrap();
+    let shown = |v: &View| offered(v) && v.task.as_ref().unwrap().summary.id == second;
+    let shown = note(&until(&companion, "offered", shown).await);
+    companion.deny(&shown.id, &shown.binding).await.unwrap();
+    let stored = laptop.host.store.lock().unwrap().approval(&shown.id);
+    assert_eq!(stored.unwrap().state, "denied");
+    assert!(!folder.0.join("other.md").exists());
+    let _ = laptop.host.cancel(&second);
+
+    laptop.access.stop_approving(&device).await.unwrap();
+    companion.approving().await.unwrap();
+    assert_eq!(said(&companion), Some(Approving::Off));
+    assert_eq!(approval_keys(&phone), 0);
+}

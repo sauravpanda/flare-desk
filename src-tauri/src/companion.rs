@@ -16,8 +16,8 @@ use crate::{
     remote::{
         hex, is_id, unhex, Actions, Authorization, ErrorCode, Hello, HelloRequest, KeyChange,
         KeyChanged, PairingAnswer, PairingCode, PairingRequest, PairingState, PairingStatus,
-        RemoteChanged, RemoteError, RemoteRevoked, RemoteState, RemoteSubmit, RemoteSummary,
-        RemoteTask, RemoteTasks, RemoteUpdate, Request, UpdateNeeded, PROTOCOL,
+        RemoteApproval, RemoteChanged, RemoteError, RemoteRevoked, RemoteState, RemoteSubmit,
+        RemoteSummary, RemoteTask, RemoteTasks, RemoteUpdate, Request, UpdateNeeded, PROTOCOL,
     },
     review::Review,
     store::Store,
@@ -848,6 +848,7 @@ impl Pairing {
             device_id: id(),
             key_name: id(),
             next_key_name: None,
+            approval_key_names: Vec::new(),
             unanswered: None,
         };
         let client = client(&laptop, keys.clone(), &options)?;
@@ -937,6 +938,8 @@ impl Pairing {
         let mut listed_twice = old.is_some();
         if let Some(old) = old {
             // It may have another key or address by now, but not another ID.
+            let approving = old.approval_key_names.clone();
+            let approving = approving.into_iter().filter_map(|n| approval_key(&n).ok());
             let old = Laptop {
                 public_key: self.laptop.public_key.clone(),
                 address: self.laptop.address.clone(),
@@ -948,7 +951,7 @@ impl Pairing {
                 let left = tokio::spawn(async move {
                     let told = old.leave().await;
                     let _ = blocking(move || {
-                        for key in old.all_keys() {
+                        for key in old.all_keys().into_iter().chain(approving) {
                             let _ = old.keys.delete(&key);
                         }
                     })
@@ -1102,8 +1105,10 @@ pub enum Delivery {
 #[serde(rename_all = "camelCase")]
 pub struct Unanswered {
     pub id: String,
-    /// The task it would stop.
+    /// The task it is about.
     pub task: Option<String>,
+    /// What it decides about a note in that task, instead of stopping it.
+    pub decision: Option<Decision>,
     /// The message it carries, and the conversation it continues.
     pub text: Option<String>,
     pub conversation: Option<String>,
@@ -1132,6 +1137,8 @@ pub struct View {
     /// The laptop hasn't confirmed this phone's new key yet. Both work until it
     /// has, and it is asked again with every refresh.
     pub renewing: bool,
+    /// None: the laptop hasn't been asked yet.
+    pub approving: Option<Approving>,
 }
 fn shared<S: serde::Serializer>(task: &Option<Arc<RemoteTask>>, to: S) -> Result<S::Ok, S::Error> {
     task.as_deref().serialize(to)
@@ -1218,6 +1225,7 @@ impl Companion {
                 .as_ref()
                 .map(|operation| shown(operation, Delivery::Checking)),
             renewing: laptop.next_key_name.is_some(),
+            approving: None,
         };
         let link = Link {
             host,
@@ -1433,9 +1441,12 @@ impl Companion {
 fn shown(operation: &Operation, delivery: Delivery) -> Unanswered {
     let message = message_in(operation);
     let (text, conversation) = message.map(|m| (m.text, m.conversation_id)).unzip();
+    let decided = decided_in(operation);
+    let (task, decision) = decided.map(|d| (d.task, d.decision)).unzip();
     Unanswered {
         id: operation.id.clone(),
-        task: cancelled(&operation.target).map(Into::into),
+        task: task.or_else(|| cancelled(&operation.target).map(Into::into)),
+        decision,
         text,
         conversation: conversation.flatten(),
         delivery,
@@ -1573,6 +1584,7 @@ impl Link {
             view.updated_at = None;
             view.unanswered = None;
             view.renewing = false;
+            view.approving = None;
         });
     }
     /// Once started, this is finished even if nobody waits for it.
@@ -1597,6 +1609,9 @@ impl Link {
                 };
                 // A new one may have been saved meanwhile.
                 left = DeviceKeys::of(&laptop)?.all();
+                for name in &laptop.approval_key_names {
+                    left.push(approval_key(name)?);
+                }
                 left.retain(|key| !gone.contains(key));
                 if left.is_empty() {
                     return store.forget_laptop(&id).map_err(|_| Problem::Storage);
@@ -1765,6 +1780,7 @@ impl Link {
     async fn record(&self, operation: Option<Operation>) -> Result<(), Problem> {
         let view = operation.as_ref().map(|o| match o.target.as_str() {
             SUBMIT => shown(o, Delivery::Sending),
+            _ if decided_in(o).is_some() => shown(o, Delivery::Sending),
             _ => shown(o, Delivery::Checking),
         });
         let (id, device) = (self.client.host_id.clone(), self.client.device.clone());
@@ -1964,6 +1980,9 @@ impl Link {
         };
         if let Some(message) = message_in(&operation) {
             return self.check_message(operation, message).await;
+        }
+        if let Some(decided) = decided_in(&operation) {
+            return self.check_decision(operation, decided).await;
         }
         let Some(id) = cancelled(&operation.target) else {
             return nothing;
@@ -2171,6 +2190,10 @@ fn listed(view: &mut View, summary: &RemoteSummary) {
         *row = summary.clone();
     }
 }
+#[path = "companion_approving.rs"]
+mod approving;
+use approving::{approval_key, decided_in};
+pub use approving::{Approving, Decision};
 #[cfg(test)]
 #[path = "companion_tests.rs"]
 mod tests;

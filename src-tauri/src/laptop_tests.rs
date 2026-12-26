@@ -237,7 +237,8 @@ async fn the_simulator_reaches_the_real_gateway_without_serve() {
 /// and it lets in whoever uses its code. docs/device-pairing.md says how to use
 /// it. The folder holds what the phone needs, and files that ask for something:
 /// `code` missing makes a new code, `task` missing starts a task, `approval`
-/// missing makes one that waits for the laptop's user, `off` turns phone access
+/// missing makes a note that waits for the user, `refuse-approving` says no
+/// instead of yes to a phone that wants to approve, `off` turns phone access
 /// off while it is there, and `end` ends it all. Only one task runs at a time.
 #[tokio::test]
 #[ignore = "waits for a phone; see docs/device-pairing.md"]
@@ -247,7 +248,9 @@ async fn a_laptop_for_the_simulator() {
     let write = |name: &str, text: &str| std::fs::write(folder.join(name), text).unwrap();
     let there = |name: &str| folder.join(name).exists();
     write("port", &real.port.to_string());
-    let (mut on, mut words) = (true, 0);
+    let shared = approving_tests::Folder(folder.join("Project"));
+    std::fs::create_dir_all(&shared.0).unwrap();
+    let (mut on, mut words, mut compared) = (true, 0, None);
     while !there("end") {
         if there("off") == on {
             on = !on;
@@ -275,7 +278,31 @@ async fn a_laptop_for_the_simulator() {
             }
         }
         if !there("approval") && !real.host.busy() {
-            write("approval", &waits_for_approval(&real).await);
+            words += 1;
+            write(
+                "approval",
+                &real.proposes(&shared, &format!("lead-{words}.md")),
+            );
+        }
+        // Lets a phone approve, but not as fast as nobody could compare digits.
+        let phones = real.host.store.lock().unwrap().devices().unwrap();
+        for phone in phones {
+            let Ok(question) = real.access.approving_question(&phone.id).await else {
+                continue;
+            };
+            write("approving-digits", &question.digits);
+            let (since, digits): &(Instant, String) =
+                compared.get_or_insert_with(|| (Instant::now(), question.digits.clone()));
+            if *digits != question.digits {
+                compared = None;
+            } else if since.elapsed() > Duration::from_secs(12) {
+                let answer = match there("refuse-approving") {
+                    true => Answer::Refuse,
+                    false => Answer::Allow,
+                };
+                let _ = real.access.answer_approving(&question, answer).await;
+                compared = None;
+            }
         }
         if !there("task") && !real.host.busy() {
             write("task", &real.submit("Count to a thousand"));
@@ -285,50 +312,6 @@ async fn a_laptop_for_the_simulator() {
         tokio::time::sleep(Duration::from_millis(700)).await;
     }
     real.access.turn_off().await.unwrap();
-}
-/// A task as it is while a note waits for the laptop's user.
-async fn waits_for_approval(real: &Real) -> String {
-    let task = real.submit("Note down who leads the project");
-    real.host.cancel(&task).unwrap();
-    while real.host.busy() {
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
-    let mut store = real.host.store.lock().unwrap();
-    let grant = Grant {
-        id: id(),
-        device: store.device.clone(),
-        root: "/nowhere".into(),
-        label: "Project".into(),
-        created_at: 1,
-        revoked_at: None,
-    };
-    store.save_grant(&grant).unwrap();
-    let mut waiting = store.task(&task).unwrap();
-    waiting.state = crate::contract::Status::WaitingForApproval;
-    waiting.grant_id = Some(grant.id);
-    let conversation = store.conversation(&waiting.conversation_id).unwrap();
-    let approval = Approval {
-        id: id(),
-        task_id: task.clone(),
-        tool_call_id: id(),
-        device: store.device.clone(),
-        tool: "write_note".into(),
-        arguments: serde_json::json!({"path": "lead.md", "content": "Robin leads the project."}),
-        target: "lead.md".into(),
-        expected_version: None,
-        binding: id(),
-        state: "pending".into(),
-        created_at: 5,
-        decided_at: None,
-        decided_by: None,
-        without_reading: false,
-        read_files: vec!["team.md".into()],
-        unrequested: true,
-    };
-    store
-        .save_with_approval(&mut waiting, Some(&conversation), "test", None, &approval)
-        .unwrap();
-    task
 }
 #[tokio::test]
 async fn keys_that_no_record_names_are_deleted_at_start() {

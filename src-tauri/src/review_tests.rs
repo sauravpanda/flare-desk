@@ -38,6 +38,7 @@ fn view(task: RemoteTask) -> View {
         updated_at: None,
         unanswered: None,
         renewing: false,
+        approving: None,
     }
 }
 fn changed(change: impl FnOnce(&mut RemoteTask)) -> View {

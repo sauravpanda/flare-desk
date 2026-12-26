@@ -3,6 +3,10 @@ use crate::{
     contract::*,
     gateway::{Answer, PhoneAccess},
     keys::InMemory,
+    remote::{
+        ApprovalKey, ApprovalKeyState, ApprovalKeyStatus, RemoteApprovalState, RemoteApprove,
+        RemoteDeny,
+    },
     runtime::{FakeRuntime, Runtime, RuntimeFuture},
     store::defaults,
 };
@@ -74,6 +78,8 @@ enum Reply {
     Answer(WrongAnswer),
     /// Says that the phone was removed, signed in this way.
     Revoked(WrongAnswer),
+    /// Says that no approval key counts, signed for another request.
+    ForgedKeyStatus,
     /// Changes the phone's key, but the answer is signed in this way.
     Changed(WrongAnswer),
     /// Sent as it is, and then the connection closes.
@@ -158,6 +164,10 @@ struct State {
     /// The tasks that messages from phones started, by operation.
     operations: std::collections::HashMap<String, String>,
     problem: Option<ErrorCode>,
+    /// The approval key a phone offered, what became of it, and the key that
+    /// counts.
+    offered: Option<(String, ApprovalKeyState)>,
+    approval_key: Option<String>,
     /// Called with each request, before it is answered.
     peek: Option<Box<dyn FnMut(&Seen) + Send>>,
 }
@@ -289,8 +299,10 @@ impl Laptop {
         );
         assert_eq!(header("origin"), None);
         assert_eq!(header("transfer-encoding"), None);
-        let takes_body =
-            target.contains("pairings") || ["/v1/tasks", "/v1/device/keys"].contains(&target);
+        let takes_body = ["pairings", "approvals", "approval-key"]
+            .iter()
+            .any(|part| target.contains(part))
+            || ["/v1/tasks", "/v1/device/keys"].contains(&target);
         if target != "/v1/hello" && !(method == "POST" && takes_body) {
             // The gateway refuses any other request that has a body.
             assert_eq!(header("content-length"), None);
@@ -326,6 +338,10 @@ impl Laptop {
             Some(Reply::Hello(wrong)) => ok(&self.hello(&seen.body, wrong)),
             Some(Reply::Answer(wrong)) => self.answered(&seen, wrong),
             Some(Reply::Revoked(wrong)) => self.revoked(&header("authorization").unwrap(), wrong),
+            Some(Reply::ForgedKeyStatus) => {
+                let to = Authorization::parse(&header("authorization").unwrap()).unwrap();
+                self.key_status(&State::default(), &to, WrongAnswer::Nonce)
+            }
             Some(Reply::Changed(wrong)) => {
                 self.usual(&seen, header("authorization"));
                 self.changed(&seen, &header("authorization").unwrap(), wrong)
@@ -431,6 +447,37 @@ impl Laptop {
                     .insert(authorization.device.clone(), change.public_key);
                 self.changed(seen, &authorization.header(), WrongAnswer::Right)
             }
+            (_, ["device", "approval-key"]) => {
+                if method == "POST" {
+                    let offer: ApprovalKey = serde_json::from_slice(&seen.body).unwrap();
+                    offer.verify(&self.host_id, &authorization.device).unwrap();
+                    state.offered = Some((offer.public_key, ApprovalKeyState::Waiting));
+                }
+                self.key_status(&state, &authorization, WrongAnswer::Right)
+            }
+            ("POST", ["approvals", approval, word]) => {
+                let key = state.approval_key.clone();
+                let held = |t: &&mut RemoteTask| t.approvals.iter().any(|a| a.id == *approval);
+                let task = state.tasks.iter_mut().find(held).unwrap();
+                let folder = task.summary.folder.clone().unwrap();
+                let held = task.approvals.iter_mut().find(|a| a.id == *approval);
+                let held = held.unwrap();
+                held.state = if *word == "approve" {
+                    let approve: RemoteApprove = serde_json::from_slice(&seen.body).unwrap();
+                    let key = unhex(&key.unwrap()).unwrap();
+                    approve
+                        .verify(&self.host_id, &authorization.device, &folder, held, &key)
+                        .unwrap();
+                    assert!(approve.time.abs_diff(time) < 60_000);
+                    RemoteApprovalState::Approved
+                } else {
+                    let deny: RemoteDeny = serde_json::from_slice(&seen.body).unwrap();
+                    assert_eq!(deny.binding, held.binding);
+                    RemoteApprovalState::Denied
+                };
+                task.summary.state = RemoteState::Running;
+                ok(task)
+            }
             ("DELETE", ["device"]) => {
                 state.phones.remove(&authorization.device);
                 Reply::Json(200, "{}".into())
@@ -453,6 +500,28 @@ impl Laptop {
             }
             _ => panic!("{method} {target}"),
         }
+    }
+    fn key_status(&self, state: &State, to: &Authorization, wrong: WrongAnswer) -> Reply {
+        let (key, said) = match &state.offered {
+            Some((key, said)) => (Some(key.clone()), *said),
+            None if state.approval_key.is_some() => {
+                (state.approval_key.clone(), ApprovalKeyState::Allowed)
+            }
+            None => (None, ApprovalKeyState::None),
+        };
+        let status = ApprovalKeyStatus {
+            state: said,
+            public_key: key,
+            challenge: (said == ApprovalKeyState::Waiting).then(|| "5a".repeat(16)),
+            allowed_key: state.approval_key.clone(),
+            signature: String::new(),
+        };
+        let nonce = match wrong {
+            WrongAnswer::Nonce => [7; 16],
+            _ => to.nonce,
+        };
+        let signed = status.signed(&self.host_id, &to.device, &nonce, |t| self.sign(t));
+        ok(&signed.unwrap())
     }
     /// The signature for an answer to this request, wrong if the test wants so.
     fn signed(
@@ -557,6 +626,7 @@ async fn send(stream: &mut TlsStream<TcpStream>, reply: Reply) {
         | Reply::Hello(_)
         | Reply::Answer(_)
         | Reply::Revoked(_)
+        | Reply::ForgedKeyStatus
         | Reply::Changed(_) => Ok(()),
         Reply::Silence => {
             tokio::time::sleep(Duration::from_secs(600)).await;
@@ -716,6 +786,7 @@ impl Phone {
             device_id: "phone-1".into(),
             key_name: "key-1".into(),
             next_key_name: None,
+            approval_key_names: Vec::new(),
             unanswered: None,
         };
         let key = phone
@@ -2698,6 +2769,7 @@ async fn a_phone_changes_its_key_and_is_removed_through_the_real_gateway() {
         .unwrap();
     let lost = Laptop_ {
         next_key_name: Some(new.clone()),
+        approval_key_names: Vec::new(),
         ..old
     };
     phone.host.store.lock().unwrap().save_laptop(&lost).unwrap();
@@ -2772,5 +2844,7 @@ async fn pairing_again_and_a_restart_work_through_the_real_gateway() {
     laptop.access.turn_off().await.unwrap();
 }
 
+#[path = "companion_approving_tests.rs"]
+mod approving_tests;
 #[path = "laptop_tests.rs"]
 mod laptop_tests;

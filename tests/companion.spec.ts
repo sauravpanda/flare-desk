@@ -51,6 +51,8 @@ const view = (more = {}): any => ({
   unanswered: null,
   renewing: false,
   canStop: false,
+  canDeny: [],
+  approving: null,
   ...more,
 });
 /** Stands in for the phone's Rust host, which owns the connection. */
@@ -572,6 +574,7 @@ const waitingNote = {
   unrequested: true,
   readFiles: ["team.md"],
   laptopOnly: null as string | null,
+  binding: "b1",
 };
 async function openReview(phone: Phone) {
   const { page } = phone;
@@ -701,9 +704,97 @@ test("a note is refused without Face ID, and hidden characters are named", async
     page.getByRole("heading", { name: "Write it down" }),
   ).toBeVisible();
   expect(phone.commands("companion_deny").map((c) => c.args)).toEqual([
-    { review: "r2" },
+    { approval: "a1", binding: "b1" },
   ]);
   expect(phone.commands("companion_approve")).toHaveLength(0);
+});
+
+test("sets up approving by comparing digits on both devices", async ({
+  page,
+}) => {
+  const phone = new Phone(page);
+  await page.clock.install();
+  phone.status.laptop = view({ approving: { state: "off" } });
+  await phone.openLaptop();
+  const section = page.getByRole("region", { name: "Approving notes" });
+  await expect(section).toContainText("can approve new notes");
+  phone.refuse.companion_set_up_approving = "cancelled";
+  await button(page, "Set up approving").click();
+  await expect(section.getByRole("alert")).toHaveText(/You didn’t confirm/);
+  delete phone.refuse.companion_set_up_approving;
+  await button(page, "Set up approving").click();
+  await phone.change(
+    (s) => (s.laptop.approving = { state: "waiting", digits: "123456" }),
+  );
+  await expect(section).toContainText("Compare numbers…");
+  await expect(section).toContainText("123 456");
+  await expect(button(page, "Set up approving")).toHaveCount(0);
+  // It asks what became of it, for as long as it waits.
+  const asked = phone.commands("companion_approving").length;
+  await page.clock.runFor(3_100);
+  await expect
+    .poll(() => phone.commands("companion_approving").length)
+    .toBeGreaterThan(asked);
+  await phone.change((s) => (s.laptop.approving = { state: "off" }));
+  await expect(section).toContainText("Nobody answered on studio in time");
+  for (const [state, text, again] of [
+    ["other", "this app didn’t send it", 0],
+    ["refused", "It wasn’t allowed on studio", 1],
+    ["key-gone", "key for approving is gone", 1],
+    ["allowed", "can approve new notes on studio", 0],
+  ] as const) {
+    await phone.change((s) => (s.laptop.approving = { state }));
+    await expect(section).toContainText(text);
+    await expect(button(page, "Set up approving")).toHaveCount(again);
+  }
+});
+
+test("a note this phone may not approve can be refused, or approving set up", async ({
+  page,
+}) => {
+  const phone = new Phone(page);
+  phone.status.laptop = view({
+    tasks: [summary("t1", "Write it down", "waiting-for-approval")],
+    approving: { state: "off" },
+    canDeny: ["a1"],
+  });
+  phone.conversations = {
+    t1: {
+      messages: [message("m1", "user", "Write")],
+      approvals: [{ ...waitingNote, laptopOnly: "not-allowed" }],
+    },
+  };
+  await phone.openLaptop();
+  await page.getByRole("button", { name: /Write it down/ }).click();
+  await expect(button(page, "Read the note")).toHaveCount(0);
+  await expect(button(page, "Set up approving")).toBeVisible();
+  await button(page, "Don’t create it").click();
+  await expect
+    .poll(() => phone.commands("companion_deny").map((c) => c.args))
+    .toEqual([{ approval: "a1", binding: "b1" }]);
+  await phone.change((s) => (s.laptop.canDeny = []));
+  await expect(button(page, "Don’t create it")).toHaveCount(0);
+});
+
+test("a decision without an answer is not offered to be sent again", async ({
+  page,
+}) => {
+  const phone = new Phone(page);
+  phone.status.laptop = view({
+    unanswered: {
+      id: "o1",
+      task: "t1",
+      decision: "approve",
+      text: null,
+      continueTask: null,
+      delivery: "not-sent",
+    },
+  });
+  await phone.openLaptop();
+  await expect(page.getByText(/the note still waits/)).toBeVisible();
+  await expect(button(page, "Send again")).toHaveCount(0);
+  await button(page, "OK").click();
+  await expect.poll(() => phone.commands("companion_dismiss").length).toBe(1);
 });
 
 test("each problem with the laptop says what to do", async ({ page }) => {
