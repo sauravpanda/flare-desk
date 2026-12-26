@@ -56,7 +56,7 @@ macOS may ask whether Flare Desk may use its key in the Keychain, most likely af
 
 ## Disconnecting
 
-Choose **Disconnect** in **Settings > Gmail**. This ends the access at Google and deletes the key from your Mac. The app says whether Google ended the access. If Google didn't confirm it, remove the access yourself on Google's [connections page](https://myaccount.google.com/connections).
+Choose **Disconnect** in **Settings > Gmail**. Flare Desk asks Google to end the access and deletes the key from your Mac. The app says whether Google ended the access. If Google didn't confirm it, remove the access yourself on Google's [connections page](https://myaccount.google.com/connections).
 
 If Settings says **Not disconnected completely**, the key is still in the Keychain. Choose **Delete the key** to try again. You can also open the Keychain Access app, search for `gmail` and delete the items whose name starts with Flare Desk's ID, `com.flarellm.desk`.
 

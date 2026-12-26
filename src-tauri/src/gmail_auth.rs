@@ -181,13 +181,8 @@ impl Google {
         if status.is_success() {
             return Ok(());
         }
-        let body = read(response, MAX_ANSWER).await?;
-        let body: Value = serde_json::from_slice(&body).unwrap_or_default();
-        if body["error"] == "invalid_token" {
-            Ok(())
-        } else {
-            Err(trouble(status))
-        }
+        // Also when Google doesn't know the token: another one may still work.
+        Err(trouble(status))
     }
     /// The address of the account that a token belongs to, as Gmail knows it.
     pub async fn address(&self, access: &Secret) -> Result<String, Problem> {

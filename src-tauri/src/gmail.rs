@@ -30,7 +30,8 @@ const CLIENT: &str = "client";
 /// token, which macOS may ask the user about.
 const ACCOUNT: &str = "account:";
 /// Stored instead of a key that no longer works, so that the account is still
-/// known. Google takes it for a key that has expired.
+/// known. Google takes it for a key that has expired. It is never sent to end
+/// access.
 const ENDED: &str = "ended";
 const CANCELLED: &str = "The sign-in was cancelled.";
 const STILL_THERE: &str = "Disconnecting Gmail didn’t finish. Disconnect it again first.";
@@ -76,6 +77,13 @@ struct Failed {
     problem: String,
     revoked: bool,
 }
+/// What became of access that isn't in use, and that no stored key can end.
+enum Unused {
+    /// Google confirmed that it has ended.
+    Ended,
+    /// Google didn't. This token can still end it.
+    Open(Secret),
+}
 #[derive(Default)]
 struct State {
     /// The Keychain was looked at.
@@ -90,6 +98,7 @@ struct State {
     attempt: Option<Attempt>,
     attempts: u64,
     access: Option<(Secret, Instant)>,
+    unused: Option<Unused>,
 }
 type OpenPage = Box<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
 pub struct Gmail {
@@ -148,6 +157,10 @@ impl Gmail {
             let account = names.iter().find_map(|name| name.strip_prefix(ACCOUNT));
             state.account = account.map(String::from);
             let note = std::fs::read(&self.unfinished).ok();
+            if account.is_none() {
+                // Its key was deleted elsewhere. The next one is another key.
+                let _ = self.forget();
+            }
             state.leftover = note.filter(|_| account.is_some()).map(|note| Leftover {
                 revoked: note == b"revoked",
             });
@@ -328,6 +341,8 @@ impl Gmail {
                 problem,
                 revoked: true,
             })?;
+        // Whether this is access to the account that is known here.
+        let mut same = false;
         let stored = async {
             if !tokens.only_read() {
                 return Err(say(Problem::Scope));
@@ -348,6 +363,15 @@ impl Gmail {
                     "That is another account. To change accounts, disconnect Gmail first.".into(),
                 );
             }
+            same = true;
+            {
+                // Under the lock, so that a disconnect can only write it later.
+                let state = self.state.lock().unwrap();
+                if !state.waits_for(id) {
+                    return Err(CANCELLED.into());
+                }
+                self.forget()?;
+            }
             let name = format!("{ACCOUNT}{address}");
             let writing = name.clone();
             self.vault(move |vault| vault.write(&writing, &refresh))
@@ -359,6 +383,7 @@ impl Gmail {
                     state.account = Some(address);
                     state.expired = false;
                     state.access = Some((tokens.access.clone(), Instant::now() + tokens.lasts));
+                    state.unused = None;
                     return Ok(());
                 }
             }
@@ -380,6 +405,9 @@ impl Gmail {
         };
         let token = tokens.refresh.as_ref().unwrap_or(&tokens.access);
         let revoked = self.google.revoke(token).await.is_ok();
+        if same {
+            self.state.lock().unwrap().unused = Some(Unused::after(revoked, token));
+        }
         if revoked && self.state.lock().unwrap().leftover.is_some() {
             self.leave(Leftover { revoked });
         }
@@ -423,9 +451,20 @@ impl Gmail {
     /// Remembers, also after a restart, that a key is still to be deleted.
     fn leave(&self, leftover: Leftover) {
         self.state.lock().unwrap().leftover = Some(leftover);
+        self.note(leftover);
+    }
+    fn note(&self, leftover: Leftover) {
         let note: &[u8] = if leftover.revoked { b"revoked" } else { b"" };
         // If this fails too, it is known until the app quits.
         let _ = std::fs::write(&self.unfinished, note);
+    }
+    fn forget(&self) -> Result<(), String> {
+        match std::fs::remove_file(&self.unfinished) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                Err("Flare Desk couldn’t write to its own folder. Try again.".into())
+            }
+            _ => Ok(()),
+        }
     }
     /// A token for the Gmail API, fetched again when the old one runs out.
     #[cfg_attr(not(test), allow(dead_code))] // For fetching mail, which comes next.
@@ -476,6 +515,7 @@ impl Gmail {
                 }
                 let mut state = self.state.lock().unwrap();
                 state.access = None;
+                state.unused = Some(Unused::after(revoked, &next));
                 state.expired = true;
                 state.problem = Some(said.clone());
                 return Err(said);
@@ -488,48 +528,91 @@ impl Gmail {
     /// Ends the access at Google and deletes the key. What is here is deleted
     /// also when Google can't be reached.
     pub async fn disconnect(&self) -> Result<Disconnected, String> {
+        self.stop();
+        let loaded = self.load().await;
+        if loaded.is_ok() {
+            // Before anything that takes time, so that quitting doesn't lose it.
+            let earlier = self.state.lock().unwrap().leftover;
+            self.note(earlier.unwrap_or(Leftover { revoked: false }));
+        }
         self.cancel().await;
         let _changing = self.changing.lock().await;
         // First, so that nothing goes on with it whatever happens below.
         let access = self.state.lock().unwrap().access.take();
         let access = access.filter(|(_, until)| *until > Instant::now() + SPARE);
-        self.load().await?;
+        loaded?;
+        let (account, unused, earlier) = {
+            let mut state = self.state.lock().unwrap();
+            (state.account.clone(), state.unused.take(), state.leftover)
+        };
         // An earlier try may have got this far.
-        let earlier = self.state.lock().unwrap().leftover;
-        let mut revoked = earlier.is_some_and(|leftover| leftover.revoked);
+        let mut revoked = earlier.is_some_and(|leftover| leftover.revoked)
+            || matches!(unused, Some(Unused::Ended));
+        // What can end the access without the stored key.
+        let newest = match unused {
+            Some(Unused::Open(token)) => Some(token),
+            _ => None,
+        };
+        let spare = access.map(|(token, _)| token);
         self.leave(Leftover { revoked });
         // What is stored counts, not what this run has seen.
-        let mut deleted = true;
-        let mut ended = true;
-        match self.vault(|vault| vault.names()).await {
-            Err(_) => (deleted, ended) = (false, false),
-            Ok(names) => {
-                for name in names.into_iter().filter(|name| name.starts_with(ACCOUNT)) {
-                    let reading = name.clone();
-                    let key = self.vault(move |vault| vault.read(&reading)).await.ok();
-                    // Google ends the whole access with either of them.
-                    let token = key.or_else(|| Some(access.as_ref()?.0.clone()));
-                    ended &= match token {
-                        Some(token) => self.google.revoke(&token).await.is_ok(),
-                        None => false,
-                    };
-                    let gone = self.vault(move |vault| vault.delete(&name)).await;
-                    deleted &= gone.is_ok();
-                }
+        let names = self.vault(|vault| vault.names()).await;
+        let mut deleted = names.is_ok();
+        let mut names = names.unwrap_or_default();
+        names.retain(|name| name.starts_with(ACCOUNT));
+        if !revoked {
+            let own = account.map(|address| format!("{ACCOUNT}{address}"));
+            let mut asked = names.clone();
+            // Its key is missing, or the Keychain can't be used.
+            asked.extend(own.clone().filter(|own| !names.contains(own)));
+            // Only what Google confirmed counts, so nothing sent is not enough.
+            revoked = !asked.is_empty();
+            for name in asked {
+                let known = own.as_ref() == Some(&name);
+                let key = self.vault(move |vault| vault.read(&name)).await.ok();
+                let key = key.filter(|key| key.expose() != ENDED);
+                // Google ends the whole access with any of them.
+                let token = if known {
+                    newest.clone().or(key).or_else(|| spare.clone())
+                } else {
+                    key
+                };
+                revoked &= match token {
+                    Some(token) => self.google.revoke(&token).await.is_ok(),
+                    None => false,
+                };
             }
+            // Deleting can wait on the user, who may quit.
+            self.leave(Leftover { revoked });
         }
-        revoked |= ended;
+        for name in names {
+            let gone = self.vault(move |vault| vault.delete(&name)).await;
+            deleted &= gone.is_ok();
+        }
         if !deleted {
+            // For the next try, if the key still can't be read then.
+            let left = newest.or(spare);
+            self.state.lock().unwrap().unused = left.map(|token| Unused::after(revoked, &token));
             self.leave(Leftover { revoked });
             return Ok(Disconnected { revoked, deleted });
         }
-        let _ = std::fs::remove_file(&self.unfinished);
+        // If this fails, the next start or sign-in does it.
+        let _ = self.forget();
         let mut state = self.state.lock().unwrap();
         state.account = None;
         state.expired = false;
         state.problem = None;
         state.leftover = None;
         Ok(Disconnected { revoked, deleted })
+    }
+}
+impl Unused {
+    fn after(revoked: bool, token: &Secret) -> Self {
+        if revoked {
+            Self::Ended
+        } else {
+            Self::Open(token.clone())
+        }
     }
 }
 impl State {
