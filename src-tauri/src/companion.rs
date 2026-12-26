@@ -68,6 +68,9 @@ pub struct Limits {
     /// How often, and for how long, to ask whether the laptop allowed this phone.
     pub ask_every: Duration,
     pub ask_for: Duration,
+    /// How long digits to compare are shown without a newer answer that this
+    /// phone's approval key still waits.
+    pub digits: Duration,
     /// How long the laptop may still accept a signed request that was held up
     /// on the way: its own 60 seconds, `MAX_AGE`, and some more to be sure.
     pub valid: Duration,
@@ -86,6 +89,7 @@ impl Default for Limits {
             last_pause: Duration::from_secs(30),
             ask_every: Duration::from_secs(1),
             ask_for: Duration::from_secs(150),
+            digits: Duration::from_secs(8),
             valid: Duration::from_secs(75),
             goodbye: Duration::from_secs(5),
         }
@@ -135,6 +139,8 @@ pub enum Problem {
     NotPaired,
     /// An earlier request has to be settled first.
     Unsettled,
+    /// A new device key would end the approval key's request on the laptop.
+    ApprovalWaiting,
 }
 impl Problem {
     /// Trying the same thing again later may work.
@@ -1236,6 +1242,7 @@ impl Companion {
             renewing: tokio::sync::Mutex::default(),
             stream: AtomicU64::new(0),
             asking: Mutex::default(),
+            comparing: Mutex::default(),
         };
         Ok(Self {
             link: Arc::new(link),
@@ -1292,6 +1299,7 @@ impl Companion {
         watching.suspended = true;
         self.stop(&mut watching);
         self.link.ask_later(None);
+        self.link.update(View::hide_digits);
     }
     /// The app is back: greets the laptop, reloads the list and watches again.
     pub async fn resume(&self) -> Result<(), Problem> {
@@ -1416,6 +1424,7 @@ impl Companion {
         self.link.live()?;
         // No key is made for a laptop that isn't there.
         self.link.learn(self.link.client.greet().await).await?;
+        self.link.no_approval_waits().await?;
         self.link.offer_key().await?;
         match self.link.settle_key().await {
             Err(problem @ Problem::Refused(ErrorCode::Unauthorized)) => {
@@ -1478,6 +1487,8 @@ struct Link {
     stream: AtomicU64,
     /// Waits to ask about an unanswered request again.
     asking: Mutex<Option<JoinHandle<()>>>,
+    /// Waits to take the digits off the screen.
+    comparing: Mutex<Option<JoinHandle<()>>>,
 }
 /// What became of an unanswered request.
 enum Checked {

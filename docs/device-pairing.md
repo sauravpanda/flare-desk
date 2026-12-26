@@ -417,7 +417,9 @@ All of these must hold, and the laptop checks each one:
 
 The time in the signature is taken after the dialog, just before Face ID. Once the user has confirmed, the phone checks that the note it showed still waits, and sends the decision once.
 
-**After a lost answer.** The phone keeps the operation, the task and the approval's ID, and never the signature. It asks for the task: a note that no longer waits was decided, on either device, and the task shows how. One that still waits after 75 seconds was never decided by that request. The phone then says so and offers nothing to send again, because the user can decide anew from the note itself.
+The digits for a new approval key are on the phone's screen only while the laptop's newest signed word is that this very key waits. They go eight seconds after that word, or when the app leaves the foreground, so the phone keeps asking while it shows them. It doesn't change its device key meanwhile, because that would end the request.
+
+**After a lost answer.** The phone keeps the operation, the task and the approval's ID, and never the signature. It asks for the task: a note that no longer waits was decided, on either device, and the task shows how. One that still waits after 75 seconds was never decided by that request. The phone then says so and offers nothing to send again, because the user can decide anew from the note itself. Repeating the exact request would get its answer too, but the phone would have to keep the signature for that.
 
 **The phone's approval keys.** The name of a new key is saved before the laptop hears of it, once the user has confirmed its first use. The phone deletes a key only when it has the laptop's signed word that the key neither counts nor waits, when the laptop is forgotten or paired again, or at the start if no record names it.
 

@@ -729,6 +729,10 @@ test("sets up approving by comparing digits on both devices", async ({
   await expect(section).toContainText("Compare numbers…");
   await expect(section).toContainText("123 456");
   await expect(button(page, "Set up approving")).toHaveCount(0);
+  await expect(button(page, "Renew this phone’s key")).toBeDisabled();
+  await phone.change((s) => (s.laptop.approving.digits = null));
+  await expect(section).toContainText("still waits…");
+  await expect(section).not.toContainText("123 456");
   // It asks what became of it, for as long as it waits.
   const asked = phone.commands("companion_approving").length;
   await page.clock.runFor(3_100);

@@ -57,6 +57,7 @@ impl From<Problem> for Reason {
             Problem::BadName => "bad-name",
             Problem::NotPaired => "not-paired",
             Problem::Unsettled => "unsettled",
+            Problem::ApprovalWaiting => "approval-waiting",
             // The laptop's own word, such as "pairing-used".
             Problem::Refused(code) => {
                 let word = serde_json::to_value(code).ok();

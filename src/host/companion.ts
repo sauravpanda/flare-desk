@@ -186,7 +186,8 @@ export type UnansweredRequest = {
   delivery: "sending" | "checking" | "not-sent" | "deleted";
 };
 export type ApprovingState =
-  | { state: "waiting"; digits: string }
+  /** No digits: the laptop hasn't confirmed lately that it still waits. */
+  | { state: "waiting"; digits: string | null }
   | { state: "off" | "other" | "refused" | "allowed" | "key-gone" };
 /** What became of a request that was sent. */
 export type Sent = {

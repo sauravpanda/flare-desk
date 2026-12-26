@@ -76,11 +76,17 @@ async fn a_key_counts_only_once_the_laptops_user_allowed_it() {
     let Some(Approving::Waiting { digits }) = said(&companion) else {
         panic!("{:?}", said(&companion));
     };
+    let digits = digits.unwrap();
     assert_eq!(digits.len(), 6);
     // Asking again, also after a restart, neither makes a key nor asks the user.
     let companion = phone.open(&laptop.host_id).await;
     companion.set_up_approving().await.unwrap();
-    assert_eq!(said(&companion), Some(Approving::Waiting { digits }));
+    assert_eq!(
+        said(&companion),
+        Some(Approving::Waiting {
+            digits: Some(digits)
+        })
+    );
     assert_eq!((laptop.seen(&offers()), approval_keys(&phone)), (1, 1));
     assert!(questions(&phone).is_empty());
 
@@ -99,6 +105,40 @@ async fn a_key_counts_only_once_the_laptops_user_allowed_it() {
     companion.approving().await.unwrap();
     assert_eq!(said(&companion), Some(Approving::Off));
     assert_eq!(approval_keys(&phone), 0);
+}
+#[tokio::test]
+async fn digits_are_shown_only_while_the_laptop_confirms_them() {
+    let laptop = Laptop::new().await;
+    let mut phone = Phone::paired(&laptop);
+    phone.options.limits.digits = Duration::from_millis(300);
+    let companion = phone.open(&laptop.host_id).await;
+    let shows = |v: &View| matches!(v.approving, Some(Approving::Waiting { digits: Some(_) }));
+    let hides = |v: &View| v.approving == Some(Approving::Waiting { digits: None });
+    companion.set_up_approving().await.unwrap();
+    until(&companion, "shown", shows).await;
+    // An answer that isn't the laptop's doesn't count.
+    laptop.order(&asks(), [Reply::ForgedKeyStatus]);
+    assert!(companion.approving().await.is_err());
+    until(&companion, "hidden", hides).await;
+    companion.approving().await.unwrap();
+    until(&companion, "shown again", shows).await;
+    companion.suspend();
+    assert!(hides(&companion.view().borrow()));
+}
+#[tokio::test]
+async fn the_phones_key_is_not_changed_while_an_approval_key_waits() {
+    let laptop = Laptop::new().await;
+    let phone = Phone::paired(&laptop);
+    let companion = phone.open(&laptop.host_id).await;
+    companion.set_up_approving().await.unwrap();
+    // After a restart the laptop is asked first.
+    for companion in [&companion, &phone.open(&laptop.host_id).await] {
+        assert_eq!(companion.renew().await, Err(Problem::ApprovalWaiting));
+    }
+    assert_eq!(laptop.seen("POST /v1/device/keys"), 0);
+    answers_offer(&laptop, true);
+    companion.approving().await.unwrap();
+    companion.renew().await.unwrap();
 }
 #[tokio::test]
 async fn an_offer_without_an_answer_keeps_no_key_the_laptop_does_not_have() {
@@ -350,7 +390,7 @@ async fn a_phone_sets_up_approving_and_decides_through_the_real_gateway() {
     let device = phone.records()[0].device_id.clone();
     companion.set_up_approving().await.unwrap();
     let question = laptop.access.approving_question(&device).await.unwrap();
-    let digits = question.digits.clone();
+    let digits = Some(question.digits.clone());
     assert_eq!(said(&companion), Some(Approving::Waiting { digits }));
     let answered = laptop.access.answer_approving(&question, Answer::Allow);
     answered.await.unwrap();

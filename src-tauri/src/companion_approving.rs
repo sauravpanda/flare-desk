@@ -14,9 +14,10 @@ const KEY: &str = "/v1/device/approval-key";
 #[serde(tag = "state", rename_all = "kebab-case")]
 pub enum Approving {
     Off,
-    /// The laptop's user has to compare the digits.
+    /// The laptop's user has to compare the digits. There are none when the
+    /// laptop hasn't confirmed for some seconds that it still waits.
     Waiting {
-        digits: String,
+        digits: Option<String>,
     },
     /// Another key waits there under this phone's name, so somebody else may
     /// have this phone's own key.
@@ -60,6 +61,13 @@ fn of_approval(problem: Problem) -> Problem {
     }
 }
 
+impl View {
+    pub(super) fn hide_digits(&mut self) {
+        if let Some(Approving::Waiting { digits }) = &mut self.approving {
+            *digits = None;
+        }
+    }
+}
 impl Client {
     /// The laptop's signed word on the approval key, and its time.
     async fn key_status(&self, call: Call<'_>) -> Result<(ApprovalKeyStatus, Clock), Problem> {
@@ -117,9 +125,11 @@ impl Link {
             }
             let shown = match (&status.state, &waiting) {
                 (Said::Waiting, Some((_, own))) => Approving::Waiting {
-                    digits: status
-                        .digits(&id, &device, own, &host_key)
-                        .map_err(|_| Problem::Unanswered)?,
+                    digits: Some(
+                        status
+                            .digits(&id, &device, own, &host_key)
+                            .map_err(|_| Problem::Unanswered)?,
+                    ),
                 },
                 (Said::Waiting, None) => Approving::Other,
                 (Said::Refused, _) => Approving::Refused,
@@ -144,8 +154,33 @@ impl Link {
             Ok((shown, allowed))
         })
         .await??;
+        let view = self.view.clone();
+        let limit = self.client.limits.digits;
+        let next = matches!(shown, Approving::Waiting { .. }).then(|| {
+            tokio::spawn(async move {
+                tokio::time::sleep(limit).await;
+                view.send_modify(View::hide_digits);
+            })
+        });
+        let before = std::mem::replace(&mut *self.comparing.lock().unwrap(), next);
+        if let Some(before) = before {
+            before.abort();
+        }
         self.heard(|view| view.approving = Some(shown));
         Ok(allowed)
+    }
+    /// The laptop drops a waiting approval key when the device key changes, and
+    /// takes no other for some minutes.
+    pub(super) async fn no_approval_waits(&self) -> Result<(), Problem> {
+        if self.view.borrow().approving.is_none() {
+            // A laptop that can't say has none that waits.
+            let asked = self.ask_key_status().await.map(|_| ());
+            self.live().or(asked)?;
+        }
+        match self.view.borrow().approving {
+            Some(Approving::Waiting { .. }) => Err(Problem::ApprovalWaiting),
+            _ => Ok(()),
+        }
     }
     /// Makes a key and has the user prove that it works. Its name is saved
     /// before the laptop hears of it.
