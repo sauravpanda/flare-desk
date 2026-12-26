@@ -73,6 +73,11 @@ pub async fn phones_ask_approving(app: AppHandle, id: String) -> Result<(), Stri
 pub async fn phones_stop_approving(app: AppHandle, id: String) -> Result<(), String> {
     access(&app)?.stop_approving(&id).await
 }
+/// Clears away a request that can't be allowed any more.
+#[tauri::command]
+pub async fn phones_dismiss_request(app: AppHandle, id: String) -> Result<(), String> {
+    access(&app)?.dismiss_request(&id).await
+}
 #[tauri::command]
 pub async fn phones_end_pairing(app: AppHandle) -> Result<(), String> {
     access(&app)?.end_pairing().await;
@@ -316,6 +321,7 @@ mod tests {
             "end_pairing",
             "ask_approving",
             "stop_approving",
+            "dismiss_request",
         ];
         assert_eq!(commands, known);
         // Only the dialog's own function answers.

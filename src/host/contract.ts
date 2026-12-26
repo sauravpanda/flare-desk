@@ -131,7 +131,7 @@ export type Snapshot = {
   settings: Settings;
   grants?: Grant[];
   approvals?: Approval[];
-  /** The names of the phones that wrote a message here, by ID. */
+  /** The names of the phones that wrote or decided something here, by ID. */
   phones?: Record<string, string>;
 };
 export type Submit = {

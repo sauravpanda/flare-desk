@@ -258,6 +258,8 @@ pub struct PairedPhone {
     pub may_approve: bool,
     /// It sent a key to approve with, which waits for the user's answer.
     pub asks_to_approve: bool,
+    /// Such a key still keeps its place, but can't be allowed any more.
+    pub request_ended: bool,
     pub paired_at: u64,
     pub last_seen: Option<u64>,
     pub revoked_at: Option<u64>,
@@ -306,11 +308,18 @@ impl PhoneAccess {
                 let store = host.store.lock().unwrap();
                 (store.gateway()?, store.devices()?)
             };
-            let asking = server.as_ref().map(|server| server.phones_offering());
-            let asking = asking.unwrap_or_default();
+            let offers = server.as_ref().map(|server| server.waiting_offers());
+            let offers = offers.unwrap_or_default();
+            // By phone: whether the offer is from the key that it has now.
+            let asks = |d: &Device| {
+                offers
+                    .get(&d.id)
+                    .map(|key| key.as_ref() == Some(&d.public_key))
+            };
             let phones = devices.into_iter().map(|d| PairedPhone {
                 may_approve: approves(&d),
-                asks_to_approve: asking.contains(&d.id),
+                asks_to_approve: asks(&d) == Some(true),
+                request_ended: asks(&d) == Some(false),
                 id: d.id,
                 name: d.name,
                 login: d.login,
@@ -568,6 +577,12 @@ impl PhoneAccess {
         })
         .await??;
         Ok(())
+    }
+    /// Frees the place of a request that can't be allowed any more, as a refusal
+    /// does. One that can still be allowed is answered only by the dialog.
+    pub async fn dismiss_request(&self, id: &str) -> Result<(), String> {
+        let (server, id) = (self.server().await?, id.to_string());
+        blocking(move || server.dismiss_request(&id)).await?
     }
     /// Removes a phone. Its streams close, and with the last phone gone
     /// nothing listens any more.
@@ -904,7 +919,7 @@ fn random<const N: usize>() -> Result<[u8; N], String> {
 // ------------------------------------------------------- Keys for approving
 
 /// `Offer::device_key` is None, or not the phone's any more.
-const ENDED: &str = "This request can’t be allowed any more. Wait five minutes, then start again on the phone. If you didn’t start it, remove the phone and pair it again.";
+const ENDED: &str = "This request can’t be allowed any more. Dismiss it, then start again on the phone. If you didn’t start it, remove the phone and pair it again.";
 
 /// A key that a phone wants to approve with. It counts for nothing until the
 /// user has compared the digits, and then exactly this key is stored.
@@ -1063,13 +1078,31 @@ impl Server {
         let signed = status.signed(&self.host_id, &phone.id, &phone.nonce, sign);
         signed.map_err(unavailable)
     }
-    /// The phones whose keys wait for the user's answer.
-    fn phones_offering(&self) -> HashSet<String> {
+    /// The phones whose offers keep their place, and the device key each is from.
+    fn waiting_offers(&self) -> HashMap<String, Option<String>> {
         let offers = self.offers.lock().unwrap();
         let waiting = offers
             .iter()
             .filter(|(_, offer)| !offer.refused && !offer.is_over(&self.options));
-        waiting.map(|(phone, _)| phone.clone()).collect()
+        waiting
+            .map(|(phone, offer)| (phone.clone(), offer.device_key.clone()))
+            .collect()
+    }
+    fn dismiss_request(&self, id: &str) -> Result<(), String> {
+        let mut offers = self.offers.lock().unwrap();
+        let device = self.host.store.lock().unwrap().device_record(id)?;
+        let offer = offers
+            .get_mut(id)
+            .filter(|offer| !offer.is_over(&self.options));
+        // Nothing there is what the user wants.
+        let (Some(offer), Some(device)) = (offer, device) else {
+            return Ok(());
+        };
+        if !offer.refused && offer.is_from(&device.public_key) {
+            return Err("This phone has started again. Compare the numbers.".into());
+        }
+        offer.refused = true;
+        Ok(())
     }
     fn approving_question(&self, id: &str) -> Result<ApprovingQuestion, String> {
         let offers = self.offers.lock().unwrap();
@@ -2481,7 +2514,7 @@ fn explain(code: ErrorCode) -> (StatusCode, &'static str) {
         SignatureExpired => (409, "This took too long. Approve it again."),
         KeyWaiting => (
             409,
-            "The laptop already has a request to approve notes from this phone. Refuse it there, or wait five minutes. If you didn't start it, remove this phone on the laptop and pair it again.",
+            "The laptop already has a request to approve notes from this phone. Refuse or dismiss it there, or wait five minutes. If you didn't start it, remove this phone on the laptop and pair it again.",
         ),
         PairingUsed => (
             409,

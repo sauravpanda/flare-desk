@@ -134,7 +134,7 @@ impl Store {
         let approvals = read("SELECT data FROM approvals WHERE data<>'{}' ORDER BY rowid")?
             .iter()
             .map(|s| serde_json::from_str(s).map_err(err))
-            .collect::<Result<_, _>>()?;
+            .collect::<Result<Vec<Approval>, _>>()?;
         let settings: String = self
             .db
             .query_row("SELECT value FROM meta WHERE key='settings'", [], |r| {
@@ -142,10 +142,12 @@ impl Store {
             })
             .map_err(err)?;
         let messages = conversations.iter().flat_map(|c| &c.messages);
-        let wrote: std::collections::HashSet<_> =
-            messages.filter_map(|m| m.phone.as_ref()).collect();
+        let wrote = messages.filter_map(|m| m.phone.as_ref());
+        let decided = approvals.iter().filter_map(|a| a.decided_by.as_ref());
+        let named: std::collections::HashSet<_> =
+            wrote.chain(decided.map(|by| &by.device)).collect();
         let mut phones = self.devices()?;
-        phones.retain(|d| wrote.contains(&d.id));
+        phones.retain(|d| named.contains(&d.id));
         Ok(Snapshot {
             version: VERSION,
             device_id: self.device.clone(),
