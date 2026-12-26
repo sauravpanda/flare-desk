@@ -8,7 +8,14 @@
 use crate::{contract::*, devices::shows_as_it_is};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::path::{Component, Path, PathBuf};
+use std::{
+    collections::HashSet,
+    path::{Component, Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+};
 
 /// Bytes of a file one `read_file` call returns.
 pub const MAX_READ_BYTES: usize = 16 * 1024;
@@ -22,6 +29,11 @@ pub const MAX_NOTE_BYTES: usize = 64 * 1024;
 pub const MAX_RESULT_BYTES: usize = 16 * 1024;
 /// One tool execution may not run longer than this.
 pub const TOOL_TIMEOUT_MS: u64 = 10_000;
+/// Set when nobody waits for the file work any more, which then ends.
+pub type Stop = Arc<AtomicBool>;
+const ABANDONED: &str = "The tool took too long and was abandoned.";
+/// File names in one message that are looked for.
+const MAX_NAMES: usize = 8;
 const MAX_PATH_CHARS: usize = 1024;
 const MAX_QUERY_CHARS: usize = 200;
 
@@ -178,6 +190,9 @@ pub struct Folder {
     root: PathBuf,
     /// What the user typed, which alone can open a hidden file.
     typed: Option<String>,
+    /// For a phone, a hidden file is as good as not there.
+    phone: bool,
+    stop: Stop,
 }
 impl Folder {
     pub fn open(grant: &Grant) -> Result<Self, String> {
@@ -190,13 +205,42 @@ impl Folder {
         if root != Path::new(&grant.root) || !root.is_dir() {
             return Err("The shared folder moved. Share it again.".into());
         }
-        Ok(Self { root, typed: None })
+        Ok(Self {
+            root,
+            typed: None,
+            phone: false,
+            stop: Stop::default(),
+        })
     }
     /// Lets `read` open the hidden files that this message names. Only for text
     /// the user typed on this device: anything else could be planted.
     pub fn asked(mut self, typed: Option<&str>) -> Self {
         self.typed = typed.map(Into::into);
         self
+    }
+    /// Whether a phone asks, which must not learn that a hidden file exists.
+    pub fn for_phone(mut self, phone: bool) -> Self {
+        self.phone = phone;
+        self
+    }
+    pub fn until(mut self, stop: Stop) -> Self {
+        self.stop = stop;
+        self
+    }
+    fn stopped(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
+    }
+    /// The whole file, unless nobody waits for it any more.
+    fn bytes_of(&self, file: &Path) -> std::io::Result<Vec<u8>> {
+        use std::io::Read;
+        let mut file = std::fs::File::open(file)?;
+        let mut bytes = Vec::new();
+        while (&mut file).take(1024 * 1024).read_to_end(&mut bytes)? > 0 {
+            if self.stopped() {
+                return Err(std::io::ErrorKind::TimedOut.into());
+            }
+        }
+        Ok(bytes)
     }
     /// Whether a resolved path is a hidden file or folder, or is inside one. The
     /// shared folder itself may be: the user picked it.
@@ -205,6 +249,15 @@ impl Folder {
         inside
             .components()
             .any(|part| part.as_os_str().as_encoded_bytes().starts_with(b"."))
+    }
+    /// Whether a phone may know that there is anything at this path. Neither its
+    /// name nor a place it leads through may be hidden or outside: a link can
+    /// lead out of the folder and in again, and then a guessed name that is
+    /// right would get another answer than a wrong one.
+    fn is_open_to_phones(&self, named: &Path) -> bool {
+        let open = |place: PathBuf| place.starts_with(&self.root) && !self.is_hidden(&place);
+        let mut steps = named.ancestors().take_while(|p| p.starts_with(&self.root));
+        !self.is_hidden(named) && steps.all(|step| step.canonicalize().is_ok_and(open))
     }
     /// Whether the user's message names this hidden file by the path it really
     /// has. The name of a link to it is not enough: the user may not know where
@@ -278,11 +331,12 @@ impl Folder {
     fn resolve_existing(&self, path: &str) -> Result<PathBuf, String> {
         check_relative(path)?;
         let path = &self.normalize(path);
-        let full = self
-            .root
-            .join(path)
-            .canonicalize()
-            .map_err(|_| format!("\"{path}\" was not found in the shared folder."))?;
+        let missing = || format!("\"{path}\" was not found in the shared folder.");
+        let named = self.root.join(path);
+        let full = named.canonicalize().map_err(|_| missing())?;
+        if self.phone && !self.is_open_to_phones(&named) {
+            return Err(missing());
+        }
         if !full.starts_with(&self.root) {
             return Err(Self::outside(path));
         }
@@ -327,6 +381,7 @@ impl Folder {
         let dir = self.resolve_folder(path)?;
         let mut entries: Vec<_> = std::fs::read_dir(&dir)
             .map_err(|_| format!("\"{path}\" cannot be listed."))?
+            .take_while(|_| !self.stopped())
             .filter_map(Result::ok)
             .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
             .collect();
@@ -363,9 +418,13 @@ impl Folder {
             let Ok(read) = std::fs::read_dir(&folder) else {
                 continue;
             };
+            let read = read.take_while(|_| !self.stopped());
             let mut children: Vec<_> = read.filter_map(Result::ok).collect();
             children.sort_by_key(|e| e.file_name());
             for entry in children {
+                if self.stopped() {
+                    break 'walk;
+                }
                 if entry.file_name().to_string_lossy().starts_with('.') {
                     continue;
                 }
@@ -384,7 +443,7 @@ impl Folder {
                     truncated = true;
                     break 'walk;
                 }
-                let Ok(bytes) = std::fs::read(entry.path()) else {
+                let Ok(bytes) = self.bytes_of(&entry.path()) else {
                     continue;
                 };
                 if !is_text(&bytes) {
@@ -405,6 +464,9 @@ impl Folder {
                     }
                 }
             }
+        }
+        if self.stopped() {
+            return Err(ABANDONED.into());
         }
         Ok(
             json!({"query": query, "matches": matches, "filesSearched": visited.min(MAX_SEARCH_FILES), "truncated": truncated}),
@@ -427,7 +489,9 @@ impl Folder {
         if !file.is_file() {
             return Err(format!("\"{path}\" is a folder; use list_files."));
         }
-        let bytes = std::fs::read(&file).map_err(|_| format!("\"{path}\" cannot be read."))?;
+        let bytes = self
+            .bytes_of(&file)
+            .map_err(|_| format!("\"{path}\" cannot be read."))?;
         if !is_text(&bytes) {
             return Err(format!("\"{path}\" is not a text file."));
         }
@@ -460,11 +524,17 @@ impl Folder {
     /// The files that `text` names ("What does inbox.md say?"), as the tools
     /// would show their paths. A name needs an extension or a folder, so an
     /// ordinary word is never taken for one; it may contain spaces. Each
-    /// candidate goes through the same checks as a tool's path.
+    /// candidate goes through the same checks as a tool's path. After
+    /// `MAX_NAMES` it looks no further.
     pub fn named_files(&self, text: &str) -> Named {
         let words: Vec<&str> = text.split_whitespace().collect();
         let mut named = Named::default();
+        let mut looked_for = 0;
+        let mut there = None;
         for last in 0..words.len() {
+            if self.stopped() {
+                break;
+            }
             // The longest name ending here first: "meeting notes.md", "notes.md".
             let found = names_ending_at(&words, last).find_map(|words| {
                 let name = file_name_in(&words)?;
@@ -472,13 +542,21 @@ impl Folder {
                 let linked = self.is_hidden(&file) && !self.is_real_path(name, &file);
                 (file.is_file() && !linked).then(|| self.display(&file))
             });
-            let unresolved = || file_name_in(words[last]).filter(|name| is_document(name));
+            let document = file_name_in(words[last]).filter(|name| is_document(name));
+            if found.is_some() || document.is_some() {
+                looked_for += 1;
+                if looked_for > MAX_NAMES {
+                    named.unclear = true;
+                    break;
+                }
+            }
             if let Some(file) = found {
                 if !named.files.contains(&file) {
                     named.files.push(file);
                 }
-            } else if let Some(name) = unresolved() {
-                if check_relative(name).is_ok() && self.is_nowhere(name) {
+            } else if let Some(name) = document {
+                let there = there.get_or_insert_with(|| self.all_names());
+                if check_relative(name).is_ok() && is_nowhere(there, name) {
                     named.missing.push(name.into());
                 } else {
                     named.unclear = true;
@@ -492,35 +570,31 @@ impl Folder {
         }
         named
     }
-    /// Whether no folder in here holds a file with the name `path` ends in, so
-    /// that it is true to say there is none. Not when there is too much to look
-    /// through.
-    fn is_nowhere(&self, path: &str) -> bool {
+    /// The name of everything in here, in lower case. `None` when there is too
+    /// much to look through, or a folder that can't be read.
+    fn all_names(&self) -> Option<HashSet<String>> {
         const MAX_ENTRIES: usize = 20_000;
-        let Some(wanted) = Path::new(path).file_name() else {
-            return false;
-        };
-        let wanted = wanted.to_string_lossy().to_lowercase();
+        let mut names = HashSet::new();
         let mut pending = vec![self.root.clone()];
         let mut seen = 0;
         while let Some(folder) = pending.pop() {
-            let Ok(entries) = std::fs::read_dir(&folder) else {
-                return false;
-            };
-            for entry in entries.filter_map(Result::ok) {
+            for entry in std::fs::read_dir(&folder).ok()?.filter_map(Result::ok) {
+                let name = entry.file_name().to_string_lossy().to_lowercase();
+                if self.phone && name.starts_with('.') {
+                    continue;
+                }
                 seen += 1;
-                if seen > MAX_ENTRIES
-                    || entry.file_name().to_string_lossy().to_lowercase() == wanted
-                {
-                    return false;
+                if seen > MAX_ENTRIES || self.stopped() {
+                    return None;
                 }
                 // The entry's own type: a link is never followed.
                 if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
                     pending.push(entry.path());
                 }
+                names.insert(name);
             }
         }
-        true
+        Some(names)
     }
     /// The path a proposed note will be written to, and shown with. From then on
     /// it is used as it is.
@@ -706,6 +780,13 @@ impl Named {
 /// `last`, the longest first.
 fn names_ending_at<'a>(words: &'a [&str], last: usize) -> impl Iterator<Item = String> + 'a {
     (last.saturating_sub(3)..=last).map(move |first| words[first..=last].join(" "))
+}
+/// Whether nothing in the folder has the name that `path` ends in, so that it is
+/// true to say there is none.
+fn is_nowhere(there: &Option<HashSet<String>>, path: &str) -> bool {
+    let name = Path::new(path).file_name();
+    let name = name.map(|name| name.to_string_lossy().to_lowercase());
+    matches!((there, name), (Some(there), Some(name)) if !there.contains(&name))
 }
 /// The file name in `words`, without the punctuation around it, if it has the
 /// shape of one.

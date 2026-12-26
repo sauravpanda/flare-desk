@@ -9,6 +9,8 @@
 //! added to without passing those checks.
 //!
 //! Nothing here writes a log.
+use crate::phone_folders::{unsay, FolderQuestion, PhoneFolder};
+use crate::remote::{RemoteFolder, RemoteFolders};
 use crate::{
     contract::{id, Approval, Conversation, Grant, Task},
     devices::{valid_key, valid_name, Capability, Device, Gateway, MAX_DEVICES},
@@ -247,6 +249,8 @@ pub struct PhoneStatus {
     pub address: Option<String>,
     pub off_command: String,
     pub phones: Vec<PairedPhone>,
+    /// The shared folders that can be allowed for a phone.
+    pub folders: Vec<PhoneFolder>,
     pub pairing: Option<PairingProgress>,
 }
 #[derive(Debug, Serialize)]
@@ -260,6 +264,8 @@ pub struct PairedPhone {
     pub asks_to_approve: bool,
     /// Such a key still keeps its place, but can't be allowed any more.
     pub request_ended: bool,
+    /// The shared folders it may ask about.
+    pub folders: Vec<PhoneFolder>,
     pub paired_at: u64,
     pub last_seen: Option<u64>,
     pub revoked_at: Option<u64>,
@@ -288,7 +294,7 @@ struct Running {
     stop: watch::Sender<bool>,
     task: JoinHandle<()>,
 }
-const OFF: &str = "Phone access is off.";
+pub(crate) const OFF: &str = "Phone access is off.";
 impl PhoneAccess {
     pub fn new(host: Arc<Host>, keys: Arc<dyn KeyStore>, options: Options) -> Self {
         Self {
@@ -304,9 +310,14 @@ impl PhoneAccess {
         let problem = self.problem.lock().unwrap().clone();
         let host = self.host.clone();
         blocking(move || {
-            let (gateway, devices) = {
+            let (gateway, devices, folders) = {
                 let store = host.store.lock().unwrap();
-                (store.gateway()?, store.devices()?)
+                let devices = store.devices()?.into_iter().map(|device| {
+                    let folders = store.shown_folders_of(&device)?;
+                    Ok((device, folders))
+                });
+                let devices: Vec<_> = devices.collect::<Result<_, String>>()?;
+                (store.gateway()?, devices, store.shown_folders()?)
             };
             let offers = server.as_ref().map(|server| server.waiting_offers());
             let offers = offers.unwrap_or_default();
@@ -316,7 +327,8 @@ impl PhoneAccess {
                     .get(&d.id)
                     .map(|key| key.as_ref() == Some(&d.public_key))
             };
-            let phones = devices.into_iter().map(|d| PairedPhone {
+            let phones = devices.into_iter().map(|(d, folders)| PairedPhone {
+                folders,
                 may_approve: approves(&d),
                 asks_to_approve: asks(&d) == Some(true),
                 request_ended: asks(&d) == Some(false),
@@ -334,6 +346,7 @@ impl PhoneAccess {
                 address: gateway.address,
                 off_command: format!("tailscale serve --https={SERVE_PORT} off"),
                 phones: phones.collect(),
+                folders,
                 pairing: server.and_then(|server| server.progress()),
             })
         })
@@ -537,6 +550,13 @@ impl PhoneAccess {
             .await;
         }
     }
+    pub(crate) async fn with_store<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&mut Store) -> Result<T, String> + Send + 'static,
+    ) -> Result<T, String> {
+        let host = self.host.clone();
+        blocking(move || work(&mut host.store.lock().unwrap())).await?
+    }
     pub async fn rename_phone(&self, id: &str, name: &str) -> Result<(), String> {
         let (host, id, name) = (self.host.clone(), id.to_string(), name.trim().to_string());
         blocking(move || {
@@ -583,6 +603,42 @@ impl PhoneAccess {
     pub async fn dismiss_request(&self, id: &str) -> Result<(), String> {
         let (server, id) = (self.server().await?, id.to_string());
         blocking(move || server.dismiss_request(&id)).await?
+    }
+    pub async fn folder_question(
+        &self,
+        device: &str,
+        grant: &str,
+    ) -> Result<FolderQuestion, String> {
+        let (device, grant) = (device.to_string(), grant.to_string());
+        self.with_store(move |store| store.folder_question(&device, &grant))
+            .await
+    }
+    /// Only for the answer of a system dialog that a page can't press.
+    pub async fn answer_folder(
+        &self,
+        question: &FolderQuestion,
+        answer: Answer,
+    ) -> Result<(), String> {
+        if answer == Answer::Refuse {
+            return Ok(());
+        }
+        let question = question.clone();
+        self.with_store(move |store| {
+            if !store.gateway()?.enabled {
+                return Err(OFF.into());
+            }
+            store.allow_folder(&question)
+        })
+        .await
+    }
+    /// A task that is reading the folder for this phone stops by itself.
+    pub async fn stop_folder(&self, device: &str, grant: &str) -> Result<(), String> {
+        let (device, grant) = (device.to_string(), grant.to_string());
+        self.with_store(move |store| {
+            store.change_device(&device, |device| device.folders.retain(|id| *id != grant))
+        })
+        .await?;
+        Ok(())
     }
     /// Removes a phone. Its streams close, and with the last phone gone
     /// nothing listens any more.
@@ -901,6 +957,7 @@ fn new_device(request: &PairingRequest, login: &str, now: u64) -> Device {
         public_key: request.public_key.clone(),
         approval_key: None,
         capabilities: Capability::DEFAULT.to_vec(),
+        folders: Vec::new(),
         login: login.into(),
         paired_at: now,
         last_seen: None,
@@ -1945,6 +2002,7 @@ impl Server {
                 cancelled.map_err(|_| refused)?;
                 Ok(Json(server.view(&id, &phone)?).into_response())
             }
+            Route::Folders => Ok(Json(server.folders(&phone, needs)?).into_response()),
             Route::Submit => server.submit(&json(&body)?, &phone, needs, until),
             Route::Operation(id) => {
                 let task = server.operation(&id, &phone, needs)?;
@@ -2045,6 +2103,19 @@ impl Server {
             task,
         };
         Ok((status, Json(changed)).into_response())
+    }
+    /// By the names that `RemoteSummary::folder` has. No path leaves the laptop.
+    fn folders(&self, phone: &Verified, needs: &[Capability]) -> Result<RemoteFolders, ErrorCode> {
+        let store = self.host.store.lock().unwrap();
+        let device = Self::asking(&store, phone, needs)?;
+        let folders = store.shown_folders_of(&device).map_err(unavailable)?;
+        let folders = folders.into_iter().map(|folder| RemoteFolder {
+            id: folder.id,
+            label: folder.label,
+        });
+        Ok(RemoteFolders {
+            folders: folders.collect(),
+        })
     }
     /// Replaces the phone's key. A phone that got no answer sends the same new
     /// key again, signed with whichever of the two is current, and gets the same
@@ -2175,7 +2246,7 @@ impl Server {
     /// The task as this phone may see it now.
     fn view(&self, id: &str, phone: &Verified) -> Result<RemoteTask, ErrorCode> {
         self.host.healthy().map_err(unavailable)?;
-        let ([task, conversation, approvals, grants], names, device) = {
+        let ([task, conversation, approvals, grants], names, device, cut) = {
             let store = self.host.store.lock().unwrap();
             let device = Self::asking(&store, phone, &[Capability::View])?;
             let read = |sql: &str| texts(&store, sql, [id]).map_err(unavailable);
@@ -2189,11 +2260,15 @@ impl Server {
                 read("SELECT data FROM approvals WHERE task_id=?1 AND data<>'{}' ORDER BY rowid")?,
                 texts(&store, GRANTS, []).map_err(unavailable)?,
             ];
-            (texts, Self::names(&store)?, device)
+            let cut = Self::cut_reply(&store, id)?;
+            (texts, Self::names(&store)?, device, cut)
         };
         let task: Task = parse(task.first().ok_or(ErrorCode::NotFound)?)?;
         let conversation = conversation.first().ok_or(ErrorCode::NotFound)?;
-        let conversation: Conversation = parse(conversation)?;
+        let mut conversation: Conversation = parse(conversation)?;
+        if cut {
+            unsay(&mut conversation);
+        }
         let approvals = approvals.iter().map(|text| parse::<Approval>(text));
         let approvals = approvals.collect::<Result<Vec<_>, _>>()?;
         let grants = grants.iter().map(|text| parse::<Grant>(text));
@@ -2208,6 +2283,21 @@ impl Server {
             may_approve: approves(&device),
         };
         Ok(view(&task, &conversation, &approvals, context))
+    }
+
+    /// Whether an answer is being written in this task's conversation, and the
+    /// phone that asked for it may not use the folder any more. The host stops it,
+    /// but until it has, no phone gets what is there already.
+    fn cut_reply(store: &Store, id: &str) -> Result<bool, ErrorCode> {
+        let sql = "SELECT data FROM tasks WHERE json_extract(data,'$.conversationId')=
+             (SELECT json_extract(data,'$.conversationId') FROM tasks WHERE id=?1)
+             ORDER BY rowid DESC LIMIT 1";
+        let newest = texts(store, sql, [id]).map_err(unavailable)?;
+        let Some(newest) = newest.first() else {
+            return Ok(false);
+        };
+        let newest: Task = parse(newest)?;
+        Ok(newest.state.active() && store.has_lost_folder(&newest).map_err(unavailable)?)
     }
 
     // --------------------------------------------------------------- Streams
@@ -2358,6 +2448,8 @@ enum Route {
     Task(String),
     Stream(String),
     Cancel(String),
+    /// The folders that this phone may ask about.
+    Folders,
     /// A message that starts a task.
     Submit,
     /// Whether this phone's message arrived, by its operation ID.
@@ -2396,6 +2488,7 @@ impl Route {
             ("GET", ["tasks", task]) => Self::Task(id(task)?),
             ("GET", ["tasks", task, "stream"]) => Self::Stream(id(task)?),
             ("POST", ["tasks", task, "cancel"]) => Self::Cancel(id(task)?),
+            ("GET", ["folders"]) => Self::Folders,
             ("POST", ["tasks"]) => Self::Submit,
             ("GET", ["operations", operation]) => Self::Operation(id(operation)?),
             ("POST", ["device", "keys"]) => Self::Key,
@@ -2410,7 +2503,9 @@ impl Route {
     /// What a paired phone must have been given to use it.
     fn needs(&self) -> &'static [Capability] {
         match self {
-            Self::Tasks { .. } | Self::Task(_) | Self::Stream(_) => &[Capability::View],
+            Self::Tasks { .. } | Self::Task(_) | Self::Stream(_) | Self::Folders => {
+                &[Capability::View]
+            }
             // These answer with the task.
             Self::Cancel(_) | Self::Deny(_) => &[Capability::View, Capability::Cancel],
             // The host asks for the right to approve, unless it is a repeat.
@@ -2520,6 +2615,10 @@ fn explain(code: ErrorCode) -> (StatusCode, &'static str) {
         KeyWaiting => (
             409,
             "The laptop already has a request to approve notes from this phone. Refuse or dismiss it there, or wait five minutes. If you didn't start it, remove this phone on the laptop and pair it again.",
+        ),
+        FoldersUnavailable => (
+            409,
+            "The laptop can't read folders with its current settings. Send the message without a folder, or change the settings there.",
         ),
         PairingUsed => (
             409,

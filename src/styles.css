@@ -2355,6 +2355,13 @@ dialog.save-note textarea {
 .phones-row p {
   flex-basis: 100%;
 }
+.phones-folders {
+  grid-column: 1 / -1;
+}
+.phones-folders ul > li {
+  grid-template-columns: minmax(0, 1fr) auto;
+  padding: 6px 10px;
+}
 .phones-row input {
   flex: 1 1 160px;
   width: auto;

@@ -973,3 +973,114 @@ fn a_named_file_is_found_through_the_same_path_checks_as_a_call() {
         );
     }
 }
+/// A phone can name thousands of files in one message.
+#[test]
+fn only_a_few_names_in_a_message_are_looked_for() {
+    let shared = Fixture::new();
+    let folder = shared.folder();
+    let many = |n: usize| -> String { (0..n).map(|i| format!("gone{i}.md ")).collect() };
+    let named = folder.named_files(&many(8));
+    assert_eq!((named.missing.len(), named.unclear), (8, false));
+    let named = folder.named_files(&many(5000));
+    assert_eq!((named.missing.len(), named.unclear), (8, true));
+}
+#[test]
+fn abandoned_work_ends() {
+    let shared = Fixture::new();
+    let stop = Stop::default();
+    let folder = shared.folder().until(stop.clone());
+    assert!(folder.search("a", ".").is_ok() && folder.all_names().is_some());
+    let file = folder.root.join("notes/a.md");
+    assert!(folder.bytes_of(&file).is_ok());
+    stop.store(true, Ordering::Relaxed);
+    assert_eq!(folder.search("a", ".").unwrap_err(), ABANDONED);
+    assert!(folder.all_names().is_none());
+    assert!(folder.bytes_of(&file).is_err());
+    assert!(folder.named_files("gone.md").is_empty());
+    let listed = folder.list(".").unwrap();
+    assert_eq!(listed["entries"].as_array().unwrap().len(), 0);
+}
+
+/// For a phone, all of these are as good as not there: every tool gives the
+/// answer that it gives for a name that really isn't. On the laptop the answers
+/// say why.
+#[cfg(unix)]
+#[test]
+fn a_phone_gets_one_answer_for_absent_hidden_and_outside() {
+    use std::os::unix::fs::symlink;
+    let fixture = Fixture::new();
+    let root = fixture.base.join("shared");
+    std::fs::create_dir(root.join(".private")).unwrap();
+    std::fs::write(root.join(".private/in.md"), "alpha").unwrap();
+    std::fs::write(fixture.outside().join(".key"), "alpha").unwrap();
+    symlink("notes/a.md", root.join(".link.md")).unwrap();
+    symlink("../notes", root.join(".private/notes")).unwrap();
+    symlink("../outside/secret.md", root.join(".outside.md")).unwrap();
+    symlink("notes/.hidden.md", root.join("shown.md")).unwrap();
+    symlink(".private", root.join("more")).unwrap();
+    symlink("..", root.join("up")).unwrap();
+    symlink("../shared/notes", fixture.outside().join("back")).unwrap();
+    let phone = fixture.folder().for_phone(true);
+    let answers = |path: &str| {
+        let all = [
+            phone.read(path, 0, None),
+            phone.list(path),
+            phone.search("alpha", path),
+        ];
+        all.map(|answer| answer.unwrap_err().replace(path, "X"))
+    };
+    let absent = answers("absent.md");
+    for path in [
+        ".absent",
+        ".private",
+        ".private/in.md",
+        ".private/absent",
+        ".private/notes",
+        ".private/notes/a.md",
+        "notes/.hidden.md",
+        "./notes/.hidden.md",
+        ".link.md",
+        ".outside.md",
+        "shown.md",
+        "more",
+        "more/in.md",
+        "escape",
+        "escape/secret.md",
+        "escape/absent.md",
+        "escape/.key",
+        "escape/.nokey",
+        // Out of the folder and in again.
+        "escape/back",
+        "escape/back/a.md",
+        "up",
+        "up/shared",
+        "up/shared/notes/a.md",
+        "up/absent/notes/a.md",
+    ] {
+        assert_eq!(answers(path), absent, "{path}");
+    }
+    // Never looked up, so this says nothing about what is there.
+    for name in ["shared", "absent"] {
+        let path = format!("../{name}/notes/a.md");
+        let answer = phone.read(&path, 0, None).unwrap_err();
+        assert!(answer.contains("without \"..\""), "{answer}");
+    }
+    // What isn't hidden stays open, also by a link that stays inside.
+    symlink("notes", root.join("same")).unwrap();
+    for path in ["notes/a.md", "./notes/./a.md", "same/a.md"] {
+        assert_eq!(phone.read(path, 0, None).unwrap()["path"], "notes/a.md");
+    }
+    assert!(phone.list(".").is_ok() && phone.list("same").is_ok());
+    // Nothing that is left out shows in a listing or a search either.
+    for value in [phone.list(".").unwrap(), phone.search("a", ".").unwrap()] {
+        let text = value.to_string();
+        for name in ["private", ".link", ".outside", "hidden", "secret"] {
+            assert!(!text.contains(name), "{name}: {text}");
+        }
+    }
+    let laptop = fixture.folder();
+    let why = |path| laptop.read(path, 0, None).unwrap_err();
+    assert!(why("escape/secret.md").contains("outside the shared folder"));
+    assert!(why("notes/.hidden.md").contains("is hidden"));
+    assert!(laptop.read(".link.md", 0, None).is_ok());
+}

@@ -431,7 +431,8 @@ fn drop_introduction(kept: &mut Vec<&str>) -> bool {
     }
     true
 }
-/// Whether a line tells who wrote something and when, or from which address.
+/// Whether a line says that someone wrote something, and when or from which
+/// address.
 /// Many lines before an indented paragraph end with a colon too.
 fn introduces(line: &str) -> bool {
     const WROTE: [&str; 12] = [
@@ -466,8 +467,7 @@ fn introduces(line: &str) -> bool {
         site.contains('.')
     });
     let wrote = WROTE.iter().any(|wrote| line.contains(wrote));
-    let says_so = WROTE.iter().any(|wrote| line.ends_with(wrote)) && digits(&line) > 0;
-    date && address || wrote && (date || address) || says_so
+    wrote && (date || address)
 }
 /// Keeps short links as they are, and only the site of others.
 fn short_links(word: &str) -> String {

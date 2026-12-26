@@ -1,5 +1,6 @@
 use super::*;
 use crate::{
+    devices::{Capability, Device},
     runtime::{FakeRuntime, FlareHttp, RuntimeFuture},
     store::defaults,
 };
@@ -3631,19 +3632,12 @@ async fn only_the_users_own_message_opens_a_hidden_file() {
         assert_eq!(results[1].is_error, !opens, "{typed}");
         assert_eq!(results[1].content.contains("TOKEN"), opens, "{typed}");
     }
-    // Not possible today: a phone's task has no folder. It must not become so
-    // by giving it one.
+    // Also not for a phone that may use the folder. It isn't told either.
     for limited in [true, false] {
-        let host = Host::new(Database::new().open(), ScriptedRuntime::new(Vec::new())).unwrap();
-        let grant = host.grant_folder(&shared.root()).unwrap();
-        let mut request = with_tools(&grant);
-        request.conversation.messages[0].content = "What is in .env?".into();
-        let mut c = request.conversation.clone();
-        let mut task = host.submit(request).unwrap();
-        settled(&host, &task.id).await;
-        task.limited = limited;
+        let db = Database::new();
+        let (host, mut task, mut c) = for_a_phone(&shared, &db, "What is in .env?", idle()).await;
         if !limited {
-            c.messages[0].phone = Some("phone-1".into());
+            (task.limited, task.remote) = (false, None);
         }
         let wanted = ToolCall {
             id: "c1".into(),
@@ -3654,8 +3648,204 @@ async fn only_the_users_own_message_opens_a_hidden_file() {
         let _ = host.handle_call(&mut task, &mut c, &wanted).await;
         let result = c.messages.last().unwrap();
         assert!(result.role == "tool" && result.is_error, "{result:?}");
-        assert!(result.content.contains("is hidden"));
+        let said = result.content.contains("is hidden");
+        assert_eq!(said, !limited, "{result:?}");
+        assert_eq!(result.content.contains("was not found"), limited);
     }
+}
+fn idle() -> Arc<ScriptedRuntime> {
+    ScriptedRuntime::new(Vec::new())
+}
+/// A finished task, changed into one that a phone asked for in a folder that it
+/// may use.
+async fn for_a_phone(
+    shared: &Shared,
+    db: &Database,
+    text: &str,
+    runtime: Arc<ScriptedRuntime>,
+) -> (Arc<Host>, Task, Conversation) {
+    let host = Host::new(db.open(), runtime).unwrap();
+    let grant = host.grant_folder(&shared.root()).unwrap();
+    let mut request = with_tools(&grant);
+    request.conversation.messages[0].content = text.into();
+    let task = host.submit(request).unwrap();
+    let mut task = settled(&host, &task.id).await;
+    let mut store = host.store.lock().unwrap();
+    let phone = Device {
+        id: "phone-1".into(),
+        name: "Alex's iPhone".into(),
+        public_key: format!("04{}", "ab".repeat(64)),
+        approval_key: None,
+        capabilities: Capability::DEFAULT.to_vec(),
+        folders: vec![grant.id.clone()],
+        login: "alex@example.com".into(),
+        paired_at: 1,
+        last_seen: None,
+        revoked_at: None,
+    };
+    store.add_device(&phone).unwrap();
+    task.limited = true;
+    task.remote = Some(RemoteOrigin {
+        device: phone.id.clone(),
+        request_hash: String::new(),
+    });
+    let mut c = store.conversation(&task.conversation_id).unwrap();
+    c.messages.truncate(1);
+    c.messages[0].phone = Some(phone.id);
+    drop(store);
+    (host, task, c)
+}
+/// Such a task in the middle of its work: two steps were stored, the second one
+/// is being written. Then the folder is taken away.
+async fn cut_short(
+    shared: &Shared,
+    db: &Database,
+    state: Status,
+    runtime: Arc<ScriptedRuntime>,
+) -> (Arc<Host>, Task, Conversation) {
+    let (host, mut task, mut c) = for_a_phone(shared, db, "Who leads?", runtime).await;
+    let wanted = ToolCall {
+        id: "c1".into(),
+        name: "read_file".into(),
+        arguments: json!({"path": "notes.md"}),
+    };
+    let mut first = Message::new("assistant", "Alex leads. I look further.".into());
+    first.tool_calls = Some(vec![wanted.clone()]);
+    first.cut_off = true;
+    let result = Message::tool_result(&wanted, "the first file".into(), false);
+    c.messages.extend([first, result]);
+    task.state = state;
+    let mut store = host.store.lock().unwrap();
+    store.save(&mut task, Some(&c), "test").unwrap();
+    store
+        .change_device("phone-1", |device| device.folders.clear())
+        .unwrap();
+    drop(store);
+    (host, task, c)
+}
+fn is_cut_short(c: &Conversation, task: &Task) {
+    let all = serde_json::to_string(c).unwrap();
+    assert!(!all.contains("Alex leads"), "{all}");
+    assert!(c.messages.iter().all(|m| !m.cut_off));
+    let last = c.messages.last().unwrap();
+    assert!(last.content.starts_with("This answer was stopped"));
+    assert!(last.interrupted && last.role == "assistant");
+    assert_eq!(last.id, task.assistant_id);
+    // The question stays, and so does what was read before.
+    assert_eq!(c.messages[0].content, "Who leads?");
+    assert!(all.contains("the first file"));
+}
+/// Neither a file that was being read nor words on their way are stored, also
+/// when the user pressed Stop first.
+#[tokio::test]
+async fn what_came_after_losing_the_folder_is_never_stored() {
+    for state in [Status::Running, Status::Cancelling] {
+        let (shared, db) = (Shared::new(), Database::new());
+        let (host, mut task, mut c) = cut_short(&shared, &db, state, idle()).await;
+        let mut read = c.messages[2].clone();
+        read.content = "the second file".into();
+        c.messages.push(read);
+        host.persist(&mut task, &c, None, "tool-result").unwrap();
+        host.settle_cancel(&mut task, &mut c).unwrap();
+        let store = host.store.lock().unwrap();
+        let task = store.task(&task.id).unwrap();
+        assert!(!task.state.active());
+        let c = store.conversation(&task.conversation_id).unwrap();
+        is_cut_short(&c, &task);
+        let all = serde_json::to_string(&c).unwrap();
+        assert!(!all.contains("the second file"), "{state:?}");
+    }
+}
+#[tokio::test]
+async fn a_restart_stops_an_answer_whose_folder_is_gone() {
+    let (shared, db) = (Shared::new(), Database::new());
+    let (host, task, _) = cut_short(&shared, &db, Status::Running, idle()).await;
+    drop(host);
+    let mut store = db.open();
+    store.recover().unwrap();
+    let task = store.task(&task.id).unwrap();
+    assert_eq!(task.state, Status::Interrupted);
+    let c = store.conversation(&task.conversation_id).unwrap();
+    is_cut_short(&c, &task);
+}
+/// The folder went right before the step, so no change will come any more.
+#[tokio::test]
+async fn a_step_looks_once_more_before_it_starts() {
+    let (shared, db) = (Shared::new(), Database::new());
+    let runtime = idle();
+    let cut = cut_short(&shared, &db, Status::Running, runtime.clone());
+    let (host, mut task, mut c) = cut.await;
+    runtime.seen.lock().unwrap().clear();
+    c.messages.push(Message::new("assistant", String::new()));
+    let (_stop, mut cancel) = watch::channel(false);
+    let flow = host
+        .step(&mut task, &mut c, &mut cancel, None)
+        .await
+        .unwrap();
+    assert!(matches!(flow, Flow::Done));
+    is_cut_short(&c, &task);
+    // The model got nothing.
+    assert!(runtime.seen.lock().unwrap().is_empty());
+}
+/// It isn't only that the result isn't stored: nothing is read.
+#[tokio::test]
+async fn a_call_after_losing_the_folder_reads_nothing() {
+    let (shared, db) = (Shared::new(), Database::new());
+    let cut = cut_short(&shared, &db, Status::Running, idle());
+    let (host, mut task, mut c) = cut.await;
+    let call = c.messages[1].tool_calls.clone().unwrap().remove(0);
+    let flow = host.handle_call(&mut task, &mut c, &call).await.unwrap();
+    assert!(matches!(flow, Flow::Continue));
+    assert_eq!(task.state, Status::Cancelling);
+    assert_eq!(c.messages.len(), 3);
+}
+/// The user hasn't asked for what a phone's task read.
+#[test]
+fn a_phones_reading_doesnt_count_for_a_note() {
+    let call = ToolCall {
+        id: "c1".into(),
+        name: "read_file".into(),
+        arguments: json!({"path": "notes.md"}),
+    };
+    let mut result = Message::tool_result(&call, "x".into(), false);
+    result.sources = vec!["notes.md".into()];
+    let mut c = Conversation {
+        messages: vec![Message::new("user", "Who leads?".into()), result.clone()],
+        ..input().conversation
+    };
+    assert!(has_read(&c));
+    assert_eq!(files_read(&c), ["notes.md"]);
+    // Also in a restored history, which has forgotten which phone it was.
+    for phone in ["phone-1", ""] {
+        c.messages[0].phone = Some(phone.into());
+        c.messages.truncate(2);
+        c.messages.push(Message::host_note("Go on."));
+        c.messages.push(result.clone());
+        c.messages
+            .push(Message::new("user", "Write it down".into()));
+        assert!(!has_read(&c) && files_read(&c).is_empty());
+        c.messages.push(result.clone());
+        assert!(has_read(&c));
+    }
+}
+#[tokio::test]
+async fn file_work_is_told_when_nobody_waits() {
+    let (ended, end) = std::sync::mpsc::channel();
+    let work = in_time(move |stop| {
+        // Not for ever, or a flag that is never set would hang the test.
+        for _ in 0..5_000 {
+            if stop.load(Ordering::Relaxed) {
+                ended.send(()).unwrap();
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        Ok(())
+    });
+    let soon = std::time::Duration::from_millis(20);
+    assert!(tokio::time::timeout(soon, work).await.is_err());
+    end.recv_timeout(std::time::Duration::from_secs(10))
+        .unwrap();
 }
 
 #[tokio::test]

@@ -89,7 +89,7 @@ enum Found {
     Nothing(String),
 }
 const ASK_FOR_WHAT: &str = "Say what to look for in your mail: a sender, a word or a subject. For example: “What did Alex say about the invoice?”";
-const STILL_THERE: &str = "Answers from the mail you disconnected couldn’t be removed yet, so Flare Desk can’t use Gmail. Quit and open Flare Desk again.";
+const STILL_THERE: &str = "Answers from the mail you disconnected couldn’t be removed yet, so Flare Desk can’t use Gmail. Free some space on your disk, or try again.";
 const NO_MAIL_SENT: &str =
     "No text from your mail was sent to the model server, so there is no answer.";
 

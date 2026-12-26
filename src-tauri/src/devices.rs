@@ -25,14 +25,12 @@ const TOUCH_MS: u64 = 60_000;
 pub enum Capability {
     /// List and watch tasks.
     View,
-    /// Start a task without folder tools.
+    /// Start a task. Which folders it may read is in `Device::folders`.
     Submit,
     /// Stop a task, or deny an approval.
     Cancel,
     /// Approve a new note.
     Approve,
-    /// Start a task that reads a shared folder.
-    Folders,
 }
 impl Capability {
     /// What a phone gets when it is paired, unless the user adds more.
@@ -50,6 +48,10 @@ pub struct Device {
     #[serde(default)]
     pub approval_key: Option<String>,
     pub capabilities: Vec<Capability>,
+    /// The shared folders that its tasks may read, by the grant's ID. A folder
+    /// that is shared again has another one, so it has to be allowed again.
+    #[serde(default)]
+    pub folders: Vec<String>,
     /// The Tailscale login seen at pairing. A second reason to refuse a
     /// request, never a reason to accept one.
     pub login: String,

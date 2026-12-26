@@ -117,7 +117,7 @@ The answers are cleared even if the account can't be disconnected. A mark in the
 
 ## Asking about mail
 
-The user turns on **Gmail** in the message box, next to the shared folder. It stays on for that conversation until they turn it off. A conversation that has used mail never gets a folder, not even later, because earlier answers can repeat what a stranger wrote.
+The user turns on **Gmail** in the message box, next to the shared folder. It stays on for that conversation until they turn it off. A conversation that has used mail never gets a folder, not even later, because earlier answers can repeat what a stranger wrote. The other way round, files that were read earlier in the conversation, for the user or for a phone, are left out of the step that has mail. The answers about them stay.
 
 **The app does the finding.** Plain code, not the model, reads the question:
 
@@ -137,7 +137,7 @@ The user sees the search that was used. Words from the question are always quote
 
 **A mail is marked as read only in part** when the app dropped or couldn't read something that the user can see. That includes a part in an unknown encoding, a style too long to look at, and a mail that is only a picture.
 
-**An earlier mail is left out only if it is clearly one:** the mail program marked it as a quote, a line above it tells who wrote it and when, or a block of mail headers or "Original Message" stands above it. Other quotes stay, because they may just be indented paragraphs. Whoever writes a mail can make new text look like an earlier mail. So a separate, quieter note says "Quoted text was left out" whenever this happened.
+**An earlier mail is left out only if it is clearly one:** the mail program marked it as a quote, a line above it says that someone wrote it, with a date or an address, or a block of mail headers or "Original Message" stands above it. Other quotes stay, because they may just be indented paragraphs. Whoever writes a mail can make new text look like an earlier mail. So a separate, quieter note says "Quoted text was left out" whenever this happened.
 
 **Cleaning can't hold the app up.** All the HTML of a message has three seconds. It is read away from the app's other work, so stopping an answer doesn't wait for it. A message that can't be read at all doesn't stop the others, and is counted.
 
@@ -179,6 +179,8 @@ To do later: limit how often the browser opens, and make the listener harder to 
 ## Paired phones
 
 **The whole conversation is refused.** Opened files are withheld from a phone one by one, but the answers about them are shown. An answer about mail _is_ mail. So once a conversation has used Gmail, it isn't listed for a phone, can't be opened, watched or continued there, and the phone is told that it doesn't exist. This is one check on a conversation instead of one in every place that shows a message.
+
+A phone that may ask about a folder gets that same answer, before the laptop looks at whether it may use the folder. If a conversation has questions from a phone and the user then asks about mail in it, the phone loses all of it, and its open streams end.
 
 A question that a phone wrote never reaches Gmail, also when it is retried on the laptop.
 

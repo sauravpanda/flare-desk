@@ -57,6 +57,8 @@ mod phone_tools;
 #[allow(dead_code)]
 mod remote;
 // The laptop's controls for paired phones, wherever the gateway is.
+#[allow(dead_code)]
+mod phone_folders;
 #[cfg(all(desktop, debug_assertions))]
 mod phones;
 // The note on the phone's screen that its user is asked to approve.
@@ -569,6 +571,10 @@ pub fn run() {
             phones::phones_stop_approving,
             #[cfg(all(desktop, debug_assertions))]
             phones::phones_dismiss_request,
+            #[cfg(all(desktop, debug_assertions))]
+            phones::phones_ask_folder,
+            #[cfg(all(desktop, debug_assertions))]
+            phones::phones_stop_folder,
             #[cfg(all(target_os = "macos", debug_assertions, not(test)))]
             gmail::commands::gmail_status,
             #[cfg(all(target_os = "macos", debug_assertions, not(test)))]

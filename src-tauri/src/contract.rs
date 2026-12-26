@@ -320,7 +320,8 @@ pub struct Task {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote: Option<RemoteOrigin>,
     /// It answers a message that a phone wrote, also when it was retried on
-    /// this device. So it gets no folder and nothing the phone may not see.
+    /// this device. So the model gets nothing that the phone may not see, and
+    /// no folder but the one that the phone may use and asked for.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub limited: bool,
     /// The user asked for their mail. The conversation is then never shown to
