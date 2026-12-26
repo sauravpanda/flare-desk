@@ -44,6 +44,7 @@ const view = (more = {}): any => ({
   ],
   more: false,
   busy: true,
+  folders: null,
   task: null,
   live: false,
   notShown: null,
@@ -304,7 +305,9 @@ test("lists, watches and stops a task with the keyboard", async ({ page }) => {
   await expect(
     page.getByRole("heading", { name: "Plan the week" }),
   ).toBeFocused();
-  await expect(page.getByRole("status")).toHaveText("On studio · Running");
+  await expect(page.getByRole("status")).toHaveText(
+    "On studio · Running · Folder: Notes",
+  );
   const talk = page.getByRole("region", { name: "Conversation on studio" });
   await expect(talk).toContainText("Monday: rest");
   await expect(talk).toContainText("ON STUDIO");
@@ -324,7 +327,9 @@ test("lists, watches and stops a task with the keyboard", async ({ page }) => {
     s.laptop.task.state = "cancelled";
     s.laptop.canStop = false;
   });
-  await expect(page.getByRole("status")).toHaveText("On studio · Stopped");
+  await expect(page.getByRole("status")).toHaveText(
+    "On studio · Stopped · Folder: Notes",
+  );
   await expect(talk.getByText("Response interrupted")).toBeVisible();
   const withheld = page.getByText(
     "Earlier files and pages weren’t used for this answer. To use them, ask on studio.",
@@ -338,7 +343,7 @@ test("lists, watches and stops a task with the keyboard", async ({ page }) => {
     s.laptop.task.messages.at(-1).cutOff = true;
   });
   await expect(page.getByRole("status")).toHaveText(
-    "On studio · Stopped at the length limit",
+    "On studio · Stopped at the length limit · Folder: Notes",
   );
   await expect(
     talk.getByText("this reply reached its length limit"),
@@ -439,7 +444,7 @@ test("asks the laptop something and replies there", async ({ page }) => {
   await page.keyboard.press("Control+Enter");
   await expect
     .poll(() => phone.commands("companion_send").at(-1)?.args)
-    .toEqual({ text: "Write a plan", after: null });
+    .toEqual({ text: "Write a plan", after: null, folder: null });
   await expect(
     page.getByRole("heading", { name: "Plan the week" }),
   ).toBeFocused();
@@ -460,6 +465,7 @@ test("asks the laptop something and replies there", async ({ page }) => {
     .toEqual({
       text: "And Tuesday?",
       after: [phone.status.laptop.task.conversationId, "m3"],
+      folder: null,
     });
   await expect(page.getByRole("alert")).toContainText(
     "This conversation has changed on studio",
@@ -522,6 +528,220 @@ test("a message without an answer is sent again only by the user", async ({
     page.getByRole("heading", { name: "Plan the week" }),
   ).toBeFocused();
   expect(phone.commands("companion_send")).toHaveLength(1);
+});
+
+test("asks about one folder, for one message", async ({ page }) => {
+  const phone = new Phone(page);
+  phone.status.laptop = view();
+  await phone.openLaptop();
+  const box = page.getByRole("textbox", { name: "Ask studio" });
+  const send = button(page, "Send to studio");
+  const choice = page.getByRole("combobox", { name: "Folder" });
+  const none = page.getByText(/may not ask about any folder on studio yet/);
+  // The laptop hasn't said, as an older one never does.
+  await expect.poll(() => phone.commands("companion_folders").length).toBe(1);
+  await expect(box).toBeVisible();
+  await expect(choice).toHaveCount(0);
+  await expect(none).toHaveCount(0);
+  await phone.change((s) => (s.laptop.folders = []));
+  await expect(none).toContainText("open Settings → Phones there");
+  await expect(choice).toHaveCount(0);
+
+  const garden = { id: "g1", label: "<b>Garden</b>" };
+  await phone.change(
+    (s) => (s.laptop.folders = [garden, { id: "g2", label: "Trip" }]),
+  );
+  await expect(none).toHaveCount(0);
+  await expect(choice.locator("option")).toHaveText([
+    "None",
+    "<b>Garden</b>",
+    "Trip",
+  ]);
+  await expect(choice).toHaveValue("");
+  await choice.selectOption("g1");
+  await expect(choice).toHaveAccessibleDescription(
+    "studio reads “<b>Garden</b>” for this message only. All phones paired with it can read the answer.",
+  );
+  // Nothing was sent, so the choice stays, also after a look elsewhere.
+  phone.refuse.companion_send = "folders-unavailable";
+  await box.fill("Who leads?");
+  await send.click();
+  await expect(page.getByRole("alert")).toContainText(
+    "The model on studio can’t read folders.",
+  );
+  await page.getByRole("button", { name: /Plan the week/ }).click();
+  await expect(choice).toHaveCount(0);
+  await button(page, "Tasks on studio").click();
+  await expect(choice).toHaveValue("g1");
+
+  // Taken away on the laptop. It is never sent without the folder instead.
+  phone.refuse.companion_send = "forbidden";
+  phone.before.companion_send = () => {
+    phone.status.laptop.folders = [{ id: "g2", label: "Trip" }];
+  };
+  await send.click();
+  await phone.change(() => {});
+  const gone = page.getByRole("alert");
+  await expect(gone).toHaveCount(1);
+  await expect(gone).toContainText(
+    "studio doesn’t let this phone ask about that folder now.",
+  );
+  await expect(choice.locator("option:checked")).toHaveText(
+    "<b>Garden</b> (not allowed now)",
+  );
+  await expect(send).toBeDisabled();
+  await expect(box).toHaveValue("Who leads?");
+  // Allowed there again, then taken away once more.
+  const trip = { id: "g2", label: "Trip" };
+  await phone.change((s) => (s.laptop.folders = [garden, trip]));
+  await expect(gone).toHaveCount(0);
+  await expect(send).toBeEnabled();
+  await phone.change((s) => (s.laptop.folders = [trip]));
+  await expect(gone).toHaveCount(1);
+  await expect(send).toBeDisabled();
+  await choice.selectOption("Trip");
+  await expect(gone).toHaveCount(0);
+  await expect(choice.locator("option")).toHaveText(["None", "Trip"]);
+
+  phone.refuse = {};
+  phone.before = {};
+  phone.answers.companion_send = { task: "t1", changed: false };
+  await send.click();
+  await expect
+    .poll(() => phone.commands("companion_send").at(-1)?.args)
+    .toEqual({ text: "Who leads?", after: null, folder: "g2" });
+  await expect(
+    page.getByRole("heading", { name: "Plan the week" }),
+  ).toBeFocused();
+  await button(page, "Tasks on studio").click();
+  await expect(choice).toHaveValue("");
+  await expect(box).toHaveValue("");
+});
+
+test("no folder's name outlives the pairing", async ({ page }) => {
+  const phone = new Phone(page);
+  phone.status.laptop = view({ folders: [{ id: "g1", label: "Garden" }] });
+  await phone.openLaptop();
+  const box = page.getByRole("textbox", { name: "Ask studio" });
+  const choice = page.getByRole("combobox", { name: "Folder" });
+  await box.fill("Who leads?");
+  await choice.selectOption("g1");
+  await phone.change((s) => (s.laptop = view({ connection: "removed" })));
+  await expect(choice).toHaveCount(0);
+  await phone.change((s) => (s.laptop = view({ folders: [] })));
+  // The message is the user's own. It isn't sent without the folder.
+  await expect(box).toHaveValue("Who leads?");
+  await expect(choice.locator("option")).toHaveText([
+    "None",
+    "That folder (not allowed now)",
+  ]);
+  await expect(button(page, "Send to studio")).toBeDisabled();
+});
+
+test("a folder with a long name fits at twice the text size", async ({
+  page,
+}) => {
+  // The page zoomed to 200%: half as wide.
+  await page.setViewportSize({ width: 195, height: 844 });
+  const phone = new Phone(page);
+  const label = `Plans for the garden and the shed ${"x".repeat(80)}`;
+  phone.status.laptop = view({ folders: [{ id: "g1", label }] });
+  await phone.openLaptop();
+  const choice = page.getByRole("combobox", { name: "Folder" });
+  const send = button(page, "Send to studio");
+  await page.getByRole("textbox", { name: "Ask studio" }).fill("Who leads?");
+  const fits = async () => {
+    for (const part of [choice, send]) {
+      const box = (await part.boundingBox())!;
+      expect(box.x).toBeGreaterThanOrEqual(0);
+      expect(box.x + box.width).toBeLessThanOrEqual(195);
+      expect(box.height).toBeGreaterThanOrEqual(44);
+    }
+    const wide = await page
+      .locator(".companion-body")
+      .evaluate((body) => body.scrollWidth - body.clientWidth);
+    expect(wide).toBeLessThanOrEqual(0);
+  };
+  await choice.selectOption("g1");
+  await fits();
+  await phone.change((s) => (s.laptop.folders = []));
+  await expect(page.getByRole("alert")).toBeVisible();
+  await fits();
+  await choice.selectOption("None");
+  await expect(page.getByText(/may not ask about any folder/)).toBeVisible();
+});
+
+test("an unanswered message keeps its folder", async ({ page }) => {
+  const phone = new Phone(page);
+  phone.status.laptop = view({
+    folders: [{ id: "g1", label: "Garden" }],
+    unanswered: {
+      id: "op",
+      task: null,
+      decision: null,
+      text: "Who leads?",
+      conversation: null,
+      folder: "g1",
+      delivery: "not-sent",
+    },
+  });
+  phone.refuse.companion_send_again = "forbidden";
+  await phone.openLaptop();
+  await expect(page.getByText("Folder: Garden")).toBeVisible();
+  await button(page, "Send again").click();
+  await expect(page.getByRole("alert")).toContainText(
+    "ask about that folder now",
+  );
+  await phone.change((s) => (s.laptop.folders = []));
+  await expect(
+    page.getByText("It has a folder that this phone may not ask about now."),
+  ).toBeVisible();
+  await button(page, "Don’t send").click();
+  await phone.change((s) => (s.laptop.unanswered = null));
+  const box = page.getByRole("textbox", { name: "Ask studio" });
+  const choice = page.getByRole("combobox", { name: "Folder" });
+  await expect(box).toHaveValue("Who leads?");
+  await expect(choice.locator("option:checked")).toHaveText(
+    "That folder (not allowed now)",
+  );
+  await expect(button(page, "Send to studio")).toBeDisabled();
+  // The words are kept without the folder, if the user wants that.
+  await choice.selectOption("None");
+  await expect(choice).toHaveCount(0);
+  await expect(button(page, "Send to studio")).toBeEnabled();
+});
+
+test("shows nothing that the laptop took back", async ({ page }) => {
+  const phone = new Phone(page);
+  // The step that called the tool. It said nothing and wasn't interrupted.
+  phone.conversations.t1.messages.splice(
+    1,
+    0,
+    message("m0", "assistant", "", { interrupted: true }),
+  );
+  phone.status.laptop = view();
+  await phone.openLaptop();
+  await page.getByRole("button", { name: /Plan the week/ }).click();
+  const talk = page.getByRole("region", { name: "Conversation on studio" });
+  await expect(talk).toContainText("a.md");
+  await expect(talk).toContainText("Monday: rest");
+  const answer = (text: string) =>
+    phone.change((s) => {
+      const [, , file, last] = s.laptop.task.messages;
+      delete file.sources;
+      last.text = text;
+    });
+  await answer("");
+  await expect(talk).toContainText("Thinking…");
+  await expect(talk).not.toContainText("a.md");
+  await expect(talk).not.toContainText("Monday");
+  await answer("This answer was stopped.");
+  await phone.change((s) => (s.laptop.task.state = "failed"));
+  await expect(talk).toContainText("This answer was stopped.");
+  await expect(talk.getByText("Response interrupted")).toHaveCount(1);
+  await expect(talk.getByRole("article")).toHaveCount(2);
+  await expect(talk).toContainText("read_file ran on studio");
+  await expect(page.locator("body")).not.toContainText("Monday");
 });
 
 test("says what has to happen on the laptop, without offering it here", async ({

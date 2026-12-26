@@ -1870,7 +1870,7 @@ async fn lost(laptop: &Laptop, phone: &Phone, reply: Reply) -> (Companion, Strin
     let companion = phone.open(&laptop.host_id).await;
     laptop.order(SEND, [reply]);
     laptop.order(LOOKUP, [Reply::Cut]);
-    let sent = companion.send(said_by_phone(), None).await;
+    let sent = companion.send(said_by_phone(), None, None).await;
     assert_eq!(sent, Err(Problem::Unanswered));
     let shown = companion.view().borrow().unanswered.clone().unwrap();
     assert_eq!(shown.delivery, Delivery::Checking);
@@ -1901,7 +1901,7 @@ async fn a_message_is_saved_before_it_is_sent_and_starts_one_task() {
         }
     }));
     let after = Some(("c".to_string(), "reply".to_string()));
-    let sent = companion.send(said_by_phone(), after).await.unwrap();
+    let sent = companion.send(said_by_phone(), after, None).await.unwrap();
     assert!(saved.load(Ordering::SeqCst));
     assert!(!sent.changed);
     assert_eq!((phone.unanswered(), delivery(&companion)), (None, None));
@@ -1914,11 +1914,11 @@ async fn a_message_is_saved_before_it_is_sent_and_starts_one_task() {
 
     // Nothing is sent, or kept, without a laptop or for an unusable message.
     laptop.order("POST /v1/hello", unreachable());
-    let sent = companion.send(said_by_phone(), None).await;
+    let sent = companion.send(said_by_phone(), None, None).await;
     assert_eq!(sent, Err(Problem::Unreachable));
-    let long = companion.send("x".repeat(33 * 1024), None).await;
+    let long = companion.send("x".repeat(33 * 1024), None, None).await;
     assert_eq!(long, Err(Problem::Refused(ErrorCode::TooLarge)));
-    assert!(companion.send("  ".into(), None).await.is_err());
+    assert!(companion.send("  ".into(), None, None).await.is_err());
     assert_eq!(phone.unanswered(), None);
     assert_eq!(laptop.seen(SEND), 1);
 }
@@ -1935,7 +1935,7 @@ async fn a_message_whose_answer_is_lost_is_found_and_not_sent_again() {
     ] {
         let done = matches!(reply, Reply::DoneThenCut);
         laptop.order(SEND, [reply]);
-        let sent = companion.send(said_by_phone(), None).await;
+        let sent = companion.send(said_by_phone(), None, None).await;
         if done {
             let task = sent.unwrap().task.unwrap();
             assert_eq!(companion.view().borrow().tasks[0].id, task);
@@ -1964,7 +1964,7 @@ async fn an_app_killed_while_sending_never_sends_again_by_itself() {
         laptop.order(SEND, [done]);
         laptop.order(LOOKUP, [Reply::Silence]);
         let sending = companion.clone();
-        let sending = tokio::spawn(async move { sending.send(said_by_phone(), None).await });
+        let sending = tokio::spawn(async move { sending.send(said_by_phone(), None, None).await });
         eventually("asked", || {
             laptop.lines().iter().any(|line| line.starts_with(LOOKUP))
         })
@@ -2059,7 +2059,7 @@ async fn a_first_message_that_is_refused_is_not_kept() {
         (410, ErrorCode::Deleted),
     ] {
         laptop.order(SEND, [refuse(status, code)]);
-        let sent = companion.send(said_by_phone(), None).await;
+        let sent = companion.send(said_by_phone(), None, None).await;
         assert_eq!(sent, Err(Problem::Refused(code)));
         assert_eq!((phone.unanswered(), delivery(&companion)), (None, None));
         let connection = companion.view().borrow().connection;
@@ -2084,7 +2084,7 @@ async fn a_changed_conversation_comes_back_whole_and_nothing_is_sent() {
     };
     let after = Some(("c".to_string(), "reply".to_string()));
     laptop.order(SEND, [changed(&newer)]);
-    let sent = companion.send(said_by_phone(), after.clone()).await;
+    let sent = companion.send(said_by_phone(), after.clone(), None).await;
     let expected = Sent {
         task: Some("task-2".into()),
         changed: true,
@@ -2097,7 +2097,10 @@ async fn a_changed_conversation_comes_back_whole_and_nothing_is_sent() {
     other.summary.conversation_id = "d".into();
     laptop.order(SEND, [changed(&other)]);
     let refused = Problem::Refused(ErrorCode::ConversationChanged);
-    assert_eq!(companion.send(said_by_phone(), after).await, Err(refused));
+    assert_eq!(
+        companion.send(said_by_phone(), after, None).await,
+        Err(refused)
+    );
     assert_eq!(phone.unanswered(), None);
 }
 #[tokio::test]
@@ -2123,12 +2126,12 @@ async fn a_removed_phone_learns_it_from_the_list_and_not_from_its_message() {
     // The laptop says no more than this while the list works.
     let unauthorized = || [refuse(401, ErrorCode::Unauthorized)];
     laptop.order(SEND, unauthorized());
-    let sent = companion.send(said_by_phone(), None).await;
+    let sent = companion.send(said_by_phone(), None, None).await;
     assert_eq!(sent, Err(Problem::Refused(ErrorCode::Unauthorized)));
     assert_eq!(companion.view().borrow().connection, Connection::Connected);
     laptop.order(SEND, unauthorized());
     laptop.lock().problem = Some(ErrorCode::Revoked);
-    let sent = companion.send(said_by_phone(), None).await;
+    let sent = companion.send(said_by_phone(), None, None).await;
     assert_eq!(sent, Err(Problem::Refused(ErrorCode::Revoked)));
     assert_eq!(companion.view().borrow().connection, Connection::Removed);
     assert!(phone.records().is_empty());
@@ -2309,7 +2312,7 @@ async fn a_removal_the_laptop_did_not_sign_deletes_nothing() {
         // It says nothing about a message either.
         laptop.order(SEND, [Reply::Revoked(wrong)]);
         laptop.order("GET /v1/operations", [refuse(403, ErrorCode::Forbidden)]);
-        let sent = companion.send(said_by_phone(), None).await;
+        let sent = companion.send(said_by_phone(), None, None).await;
         assert_eq!(sent, Err(Problem::Unanswered));
         assert_eq!(delivery(&companion), Some(Delivery::Checking));
         companion.link.record(None).await.unwrap();
@@ -2383,7 +2386,7 @@ async fn a_lost_answer_about_the_key_leaves_the_phone_working() {
                 assert!(companion.view().borrow().renewing);
             }
             // A message comes first. It arrives once, and settles the key.
-            companion.send(said_by_phone(), None).await.unwrap();
+            companion.send(said_by_phone(), None, None).await.unwrap();
             assert_eq!(
                 (laptop.seen(SEND), names(&phone)),
                 (1, (next.clone(), None))
@@ -2417,7 +2420,7 @@ async fn while_the_key_is_unanswered_reading_works_and_nobody_has_to_pair_again(
     let again = companion.renew().await;
     assert_eq!((again, phone.keys()), (Err(Problem::Unanswered), (2, 2)));
     // Nothing is sent that could count as unanswered itself.
-    let sent = companion.send(said_by_phone(), None).await;
+    let sent = companion.send(said_by_phone(), None, None).await;
     assert_eq!((sent, laptop.seen(SEND)), (Err(Problem::Unreachable), 0));
     assert_eq!(phone.unanswered(), None);
 }
@@ -2524,6 +2527,8 @@ async fn an_old_pairing_cannot_touch_a_newer_one() {
 // ------------------------------------------------------------ The real gateway
 
 /// Says what the test tells it to, and ends when the test lets go.
+/// Says what it is told to. "read" and a path reads a file, and `END` ends a step.
+const END: &str = "end";
 struct Dictated(Arc<tokio::sync::Mutex<mpsc::UnboundedReceiver<&'static str>>>);
 impl Runtime for Dictated {
     fn capabilities(&self) -> Capabilities {
@@ -2533,7 +2538,10 @@ impl Runtime for Dictated {
             confirmed_cancel: true,
             error: None,
         };
-        fake.capabilities()
+        Capabilities {
+            tools: true,
+            ..fake.capabilities()
+        }
     }
     fn generate(
         &self,
@@ -2545,7 +2553,17 @@ impl Runtime for Dictated {
         let words = self.0.clone();
         Box::pin(async move {
             while let Some(text) = words.lock().await.recv().await {
-                let event = GenerationEvent::Text(text.into());
+                if text == END {
+                    break;
+                }
+                let event = match text.strip_prefix("read ") {
+                    None => GenerationEvent::Text(text.into()),
+                    Some(path) => GenerationEvent::ToolRequest(ToolCall {
+                        id: id(),
+                        name: "read_file".into(),
+                        arguments: serde_json::json!({ "path": path }),
+                    }),
+                };
                 tx.send(event).await.map_err(|_| "Host gone")?;
             }
             Ok(())
@@ -2726,14 +2744,17 @@ async fn a_message_starts_and_continues_a_task_through_the_real_gateway() {
     let mut after = None;
     let mut first = None;
     for text in ["Hello", "And more"] {
-        let sent = companion.send(text.into(), after.take()).await.unwrap();
+        let sent = companion
+            .send(text.into(), after.take(), None)
+            .await
+            .unwrap();
         let id = sent.task.unwrap();
         assert!(!sent.changed);
         companion.watch(&id).unwrap();
         laptop.say.send("Words").unwrap();
         until(&companion, "answered", |v| said(v) == "Words").await;
         // The laptop works on one thing at a time.
-        let busy = companion.send("Now".into(), None).await;
+        let busy = companion.send("Now".into(), None, None).await;
         assert_eq!(busy, Err(Problem::Refused(ErrorCode::Busy)));
         companion.cancel(&id).await.unwrap();
         let task = until(&companion, "stopped", ended).await.task.unwrap();
@@ -2747,7 +2768,7 @@ async fn a_message_starts_and_continues_a_task_through_the_real_gateway() {
     assert_eq!(snapshot.conversations[0].messages.len(), 4);
     // An answer to what was there before the second message.
     let newest = companion.view().borrow().tasks[0].id.clone();
-    let sent = companion.send("Late".into(), first).await.unwrap();
+    let sent = companion.send("Late".into(), first, None).await.unwrap();
     assert_eq!((sent.task, sent.changed), (Some(newest), true));
     assert_eq!(phone.unanswered(), None);
     assert_eq!(laptop.host.snapshot().unwrap().tasks.len(), 2);
@@ -2851,5 +2872,7 @@ async fn pairing_again_and_a_restart_work_through_the_real_gateway() {
 
 #[path = "companion_approving_tests.rs"]
 mod approving_tests;
+#[path = "companion_folders_tests.rs"]
+mod folders_tests;
 #[path = "laptop_tests.rs"]
 mod laptop_tests;

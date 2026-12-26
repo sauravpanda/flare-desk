@@ -10,14 +10,15 @@
 //! the laptop said.
 use crate::{
     contract::{id, now},
-    devices::{valid_key, valid_name, Laptop, Operation},
+    devices::{unseen, valid_key, valid_name, Laptop, Operation},
     host::Host,
     keys::{Consent, KeyError, KeyId, KeyRole, KeyStore, PublicKey},
     remote::{
         hex, is_id, unhex, Actions, Authorization, ErrorCode, Hello, HelloRequest, KeyChange,
         KeyChanged, PairingAnswer, PairingCode, PairingRequest, PairingState, PairingStatus,
-        RemoteApproval, RemoteChanged, RemoteError, RemoteRevoked, RemoteState, RemoteSubmit,
-        RemoteSummary, RemoteTask, RemoteTasks, RemoteUpdate, Request, UpdateNeeded, PROTOCOL,
+        RemoteApproval, RemoteChanged, RemoteError, RemoteFolder, RemoteFolders, RemoteRevoked,
+        RemoteState, RemoteSubmit, RemoteSummary, RemoteTask, RemoteTasks, RemoteUpdate, Request,
+        UpdateNeeded, PROTOCOL,
     },
     review::Review,
     store::Store,
@@ -48,6 +49,9 @@ const BUSY_TRIES: usize = 3;
 const MAX_AGE: Duration = Duration::from_secs(10);
 /// How many pages of 50 to look through for one task.
 const MAX_PAGES: usize = 20;
+/// How many folders to offer, and how much of a name to show.
+const MAX_FOLDERS: usize = 100;
+const MAX_LABEL: usize = 300;
 
 #[derive(Clone, Debug)]
 pub struct Limits {
@@ -1128,6 +1132,8 @@ pub struct Unanswered {
     /// The message it carries, and the conversation it continues.
     pub text: Option<String>,
     pub conversation: Option<String>,
+    /// The folder that the message asks about.
+    pub folder: Option<String>,
     pub delivery: Delivery,
 }
 /// Everything the phone shows about a laptop. Kept in memory only.
@@ -1141,6 +1147,8 @@ pub struct View {
     /// There are older tasks to ask for.
     pub more: bool,
     pub busy: bool,
+    /// The folders that this phone may ask about. None: the laptop hasn't said.
+    pub folders: Option<Vec<RemoteFolder>>,
     /// The watched task, and why there is none.
     #[serde(serialize_with = "shared")]
     pub task: Option<Arc<RemoteTask>>,
@@ -1232,6 +1240,7 @@ impl Companion {
             tasks: Vec::new(),
             more: false,
             busy: false,
+            folders: None,
             task: None,
             live: false,
             not_shown: None,
@@ -1272,6 +1281,10 @@ impl Companion {
     /// Loads the next older tasks.
     pub async fn older(&self) -> Result<(), Problem> {
         self.link.older().await
+    }
+    /// Asks which folders this phone may ask about now.
+    pub async fn folders(&self) -> Result<(), Problem> {
+        self.link.ask_folders().await
     }
     /// Shows a task and keeps it current, through lost connections too.
     pub fn watch(&self, task: &str) -> Result<(), Problem> {
@@ -1371,13 +1384,14 @@ impl Companion {
         self.link.deliver(operation).await
     }
     /// Starts a task with a message. `after` is the conversation it continues
-    /// and the last message the user saw there. When it is `Unanswered`, the
-    /// view has the message and says what is known. After any other error,
+    /// and the last message the user saw there. `folder` is one of the view's, and
+    /// for this message only. When it is `Unanswered`, the view has the message and says what is known. After any other error,
     /// nothing was sent or the laptop kept nothing.
     pub async fn send(
         &self,
         text: String,
         after: Option<(String, String)>,
+        folder: Option<String>,
     ) -> Result<Sent, Problem> {
         let (conversation_id, after) = after.unzip();
         let message = RemoteSubmit {
@@ -1385,9 +1399,12 @@ impl Companion {
             conversation_id,
             after,
             text,
-            folder_id: None,
+            folder_id: folder,
         };
         message.validate().map_err(Problem::Refused)?;
+        if !self.link.offers(message.folder_id.as_deref()) {
+            return Err(Problem::Refused(ErrorCode::Forbidden));
+        }
         let _operating = self.link.operating.lock().await;
         if self.link.unanswered().await?.is_some() {
             return Err(Problem::Unsettled);
@@ -1460,6 +1477,7 @@ impl Companion {
 }
 fn shown(operation: &Operation, delivery: Delivery) -> Unanswered {
     let message = message_in(operation);
+    let folder = message.as_ref().and_then(|m| m.folder_id.clone());
     let (text, conversation) = message.map(|m| (m.text, m.conversation_id)).unzip();
     let decided = decided_in(operation);
     let (task, decision) = decided.map(|d| (d.task, d.decision)).unzip();
@@ -1469,6 +1487,7 @@ fn shown(operation: &Operation, delivery: Delivery) -> Unanswered {
         decision,
         text,
         conversation: conversation.flatten(),
+        folder,
         delivery,
     }
 }
@@ -1603,6 +1622,7 @@ impl Link {
             view.tasks.clear();
             view.more = false;
             view.busy = false;
+            view.folders = None;
             view.task = None;
             view.live = false;
             view.not_shown = None;
@@ -1791,6 +1811,35 @@ impl Link {
         });
         Ok(())
     }
+    /// Loads the folders to offer. An older laptop has no answer to this, so none
+    /// says nothing about the connection.
+    async fn ask_folders(&self) -> Result<(), Problem> {
+        let _listing = self.listing.lock().await;
+        self.live()?;
+        let asked = self.client.get::<RemoteFolders>("/v1/folders", MAX_LIST);
+        let folders = match asked.await {
+            Err(Problem::Unanswered) => return Err(Problem::Unanswered),
+            other => self.learn(other).await?.folders,
+        };
+        let mut offered: Vec<RemoteFolder> = Vec::new();
+        for RemoteFolder { id, label } in folders {
+            let known = offered.iter().any(|folder| folder.id == id);
+            if known || !is_id(&id) || offered.len() == MAX_FOLDERS {
+                continue;
+            }
+            let shown = |c| if unseen(c) { '\u{fffd}' } else { c };
+            let label = label.chars().take(MAX_LABEL).map(shown).collect();
+            offered.push(RemoteFolder { id, label });
+        }
+        self.heard(|view| view.folders = Some(offered));
+        Ok(())
+    }
+    /// Whether a message may ask about this folder, as far as this phone knows.
+    fn offers(&self, folder: Option<&str>) -> bool {
+        let view = self.view.borrow();
+        let mut offered = view.folders.iter().flatten();
+        folder.is_none_or(|id| offered.any(|folder| folder.id == id))
+    }
 
     // ------------------------------------------------- Unanswered requests
 
@@ -1893,6 +1942,11 @@ impl Link {
             Ok(Submitted::Started(_)) => Problem::Unanswered,
             Err(problem) => problem,
         };
+        // The laptop doesn't say whether it is about the folder.
+        let refused = problem == Problem::Refused(ErrorCode::Forbidden);
+        if refused && message.folder_id.is_some() {
+            let _ = self.ask_folders().await;
+        }
         // Without a signature it didn't leave the phone.
         if first && (problem.says_not_done() || matches!(problem, Problem::Key(_))) {
             self.record(None).await?;

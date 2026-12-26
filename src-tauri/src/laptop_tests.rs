@@ -239,7 +239,10 @@ async fn the_simulator_reaches_the_real_gateway_without_serve() {
 /// `code` missing makes a new code, `task` missing starts a task, `approval`
 /// missing makes a note that waits for the user, `refuse-approving` says no
 /// instead of yes to a phone that wants to approve, `off` turns phone access
-/// off while it is there, and `end` ends it all. Only one task runs at a time.
+/// off while it is there, and `end` ends it all. Phones may ask about two made-up
+/// folders, unless `no-folders` is there. The model counts unless `quiet` is
+/// there, and says each line of `say`: "read plan.md" reads that file, and "end"
+/// ends that step. Only one task runs at a time.
 #[tokio::test]
 #[ignore = "waits for a phone; see docs/device-pairing.md"]
 async fn a_laptop_for_the_simulator() {
@@ -250,6 +253,9 @@ async fn a_laptop_for_the_simulator() {
     write("port", &real.port.to_string());
     let shared = approving_tests::Folder(folder.join("Project"));
     std::fs::create_dir_all(&shared.0).unwrap();
+    let (garden, trip) = ("Garden", "Summer trip");
+    let made_up = folders_tests::Made::at(folder.join("Made up"), &[garden, trip]);
+    let grants = [garden, trip].map(|name| real.shares(&made_up, name));
     let (mut on, mut words, mut compared) = (true, 0, None);
     while !there("end") {
         if there("off") == on {
@@ -291,6 +297,18 @@ async fn a_laptop_for_the_simulator() {
         // Lets a phone approve, but not as fast as nobody could compare digits.
         let phones = real.host.store.lock().unwrap().devices().unwrap();
         for phone in phones {
+            for grant in &grants {
+                let allowed = phone.folders.contains(&grant.id);
+                if phone.revoked_at.is_none() && allowed == there("no-folders") {
+                    match allowed {
+                        true => {
+                            let stop = real.access.stop_folder(&phone.id, &grant.id);
+                            stop.await.unwrap();
+                        }
+                        false => real.allows_folder(&phone.id, grant).await,
+                    }
+                }
+            }
             let Ok(question) = real.access.approving_question(&phone.id).await else {
                 continue;
             };
@@ -311,8 +329,16 @@ async fn a_laptop_for_the_simulator() {
         if !there("task") && !real.host.busy() {
             write("task", &real.submit("Count to a thousand"));
         }
+        if let Ok(say) = std::fs::read_to_string(folder.join("say")) {
+            std::fs::remove_file(folder.join("say")).unwrap();
+            for line in say.leak().lines() {
+                real.say.send(line).unwrap();
+            }
+        }
         words += 1;
-        real.say.send(format!("{words} ").leak()).unwrap();
+        if !there("quiet") {
+            real.say.send(format!("{words} ").leak()).unwrap();
+        }
         tokio::time::sleep(Duration::from_millis(700)).await;
     }
     real.access.turn_off().await.unwrap();
