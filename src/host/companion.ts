@@ -200,6 +200,8 @@ export type UnansweredRequest = {
   /** The message it carries, and the conversation that it continues. */
   text: string | null;
   conversation: string | null;
+  /** The ID of the folder that the message asks about. */
+  folder: string | null;
   /** Deleted: it arrived, and its conversation was deleted there since. */
   delivery: "sending" | "checking" | "not-sent" | "deleted";
 };
@@ -214,6 +216,8 @@ export type Sent = {
   /** The message wasn't sent, because the conversation had changed. */
   changed: boolean;
 };
+/** A folder this phone may ask about. The laptop never sends its path. */
+export type RemoteFolder = { id: string; label: string };
 /** The laptop as this phone last saw it. Only in memory. */
 export type LaptopView = {
   laptop: string;
@@ -222,6 +226,8 @@ export type LaptopView = {
   tasks: RemoteSummary[];
   more: boolean;
   busy: boolean;
+  /** Null until the laptop said which. An older one never does. */
+  folders: RemoteFolder[] | null;
   /** The watched task, once it has arrived. */
   task: RemoteTask | null;
   live: boolean;
@@ -342,6 +348,8 @@ class Laptop {
   dismissNotice = () => invoke<void>("companion_dismiss_notice");
   refresh = () => invoke<void>("companion_refresh");
   older = () => invoke<void>("companion_older");
+  /** Asks which folders this phone may ask about now. */
+  folders = () => invoke<void>("companion_folders");
   review = (approval: string) =>
     invoke<NoteReview>("companion_review", { approval });
   endReview = () => invoke<void>("companion_end_review");
@@ -354,9 +362,15 @@ class Laptop {
   approving = () => invoke<void>("companion_approving");
   setUpApproving = () => invoke<void>("companion_set_up_approving");
   stop = (task: string) => invoke<void>("companion_stop", { task });
-  /** `after`: the conversation, and the last message the user saw there. */
-  send = (text: string, after: [string, string] | null) =>
-    invoke<Sent>("companion_send", { text, after });
+  /**
+   * `after`: the conversation, and the last message the user saw there.
+   * `folder`: the ID of one to read, for this message only.
+   */
+  send = (
+    text: string,
+    after: [string, string] | null,
+    folder: string | null,
+  ) => invoke<Sent>("companion_send", { text, after, folder });
   sendAgain = (operation: string) =>
     invoke<Sent>("companion_send_again", { operation });
   dismiss = (operation: string) =>

@@ -369,6 +369,9 @@ impl Laptops {
     pub async fn older(&self) -> Result<(), Reason> {
         Ok(self.paired().await?.older().await?)
     }
+    pub async fn folders(&self) -> Result<(), Reason> {
+        Ok(self.paired().await?.folders().await?)
+    }
     pub async fn watch(&self, task: &str) -> Result<(), Reason> {
         Ok(self.paired().await?.watch(task)?)
     }
@@ -384,8 +387,9 @@ impl Laptops {
         &self,
         text: String,
         after: Option<(String, String)>,
+        folder: Option<String>,
     ) -> Result<Sent, Reason> {
-        Ok(self.paired().await?.send(text, after).await?)
+        Ok(self.paired().await?.send(text, after, folder).await?)
     }
     pub async fn send_again(&self, operation: &str) -> Result<Sent, Reason> {
         Ok(self.paired().await?.send_again(operation).await?)
@@ -587,6 +591,10 @@ pub mod commands {
         laptops(&app)?.older().await
     }
     #[tauri::command]
+    pub async fn companion_folders(app: AppHandle) -> Result<(), Reason> {
+        laptops(&app)?.folders().await
+    }
+    #[tauri::command]
     pub async fn companion_watch(app: AppHandle, task: String) -> Result<(), Reason> {
         laptops(&app)?.watch(&task).await
     }
@@ -603,8 +611,9 @@ pub mod commands {
         app: AppHandle,
         text: String,
         after: Option<(String, String)>,
+        folder: Option<String>,
     ) -> Result<Sent, Reason> {
-        laptops(&app)?.send(text, after).await
+        laptops(&app)?.send(text, after, folder).await
     }
     #[tauri::command]
     pub async fn companion_send_again(app: AppHandle, operation: String) -> Result<Sent, Reason> {
