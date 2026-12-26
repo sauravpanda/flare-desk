@@ -89,6 +89,7 @@ function explain(error: unknown, laptop = "the laptop") {
     "too-large": "This is too long to send.",
     "key-waiting": `A request to approve notes still waits on ${name}. Choose “Don’t Allow” there, or wait five minutes. If you didn’t start it, remove this phone there and pair it again.`,
     "approval-waiting": `First answer the request to approve notes on ${name}. A new key would end it.`,
+    "busy-deciding": `${name} is working on another task. Nothing was decided. Try again when that is done.`,
     "signature-expired":
       "It took too long to confirm. Nothing was approved. Try again.",
     "approval-changed": `This note has changed on ${laptop}. Go back and read it again.`,
@@ -621,7 +622,7 @@ function SetUpApproving({ laptop }: { laptop: LaptopView }) {
   const text = {
     off: waited
       ? `Nobody answered on ${name} in time. Set it up again.`
-      : "This phone can approve new notes. Each one needs Face ID or your passcode.",
+      : "This phone can’t approve notes yet. Once it is set up, each one needs Face ID or your passcode.",
     waiting:
       approving?.state === "waiting" && approving.digits
         ? `On ${name}, open Settings → Phones and choose “Compare numbers…”. Choose Allow only if it shows these numbers:`
@@ -1159,6 +1160,9 @@ function ReviewScreen({
           ? pairedLaptop!.approve(review.id)
           : pairedLaptop!.deny(approval.id, approval.binding));
         onBack();
+      } catch (problem) {
+        // Its usual words are about a message.
+        throw problem === "busy" ? "busy-deciding" : problem;
       } finally {
         setAsking(false);
       }

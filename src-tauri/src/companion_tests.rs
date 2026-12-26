@@ -2460,6 +2460,8 @@ async fn a_removed_phone_learns_it_when_it_asks_for_a_new_key() {
     for removed in [true, false] {
         let phone = Phone::paired(&laptop);
         let companion = phone.open(&laptop.host_id).await;
+        // So that the new key is the first thing it asks about.
+        companion.approving().await.unwrap();
         laptop.lock().problem = removed.then_some(ErrorCode::Revoked);
         if !removed {
             laptop.lock().phones.clear();

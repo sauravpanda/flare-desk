@@ -638,6 +638,7 @@ test("shows the whole note before asking, and approves what it showed", async ({
     ["locked-out", /too many wrong tries/],
     ["no-passcode", /needs a phone with a passcode/],
     ["approval-key-gone", /key for approving is gone/],
+    ["busy", /Nothing was decided/],
   ] as const) {
     phone.refuse.companion_approve = problem;
     await approve.click();
@@ -649,8 +650,8 @@ test("shows the whole note before asking, and approves what it showed", async ({
     page.getByRole("heading", { name: "Write it down" }),
   ).toBeFocused();
   const asked = phone.commands("companion_approve");
-  expect(asked).toHaveLength(6);
-  expect(asked[5].args).toEqual({ review: "r1" });
+  expect(asked).toHaveLength(7);
+  expect(asked[6].args).toEqual({ review: "r1" });
   expect(phone.commands("companion_end_review")).toHaveLength(1);
 });
 
@@ -717,7 +718,7 @@ test("sets up approving by comparing digits on both devices", async ({
   phone.status.laptop = view({ approving: { state: "off" } });
   await phone.openLaptop();
   const section = page.getByRole("region", { name: "Approving notes" });
-  await expect(section).toContainText("can approve new notes");
+  await expect(section).toContainText("can’t approve notes yet");
   phone.refuse.companion_set_up_approving = "cancelled";
   await button(page, "Set up approving").click();
   await expect(section.getByRole("alert")).toHaveText(/You didn’t confirm/);
