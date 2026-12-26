@@ -414,7 +414,9 @@ impl Runtime for FlareHttp {
                 .build()
                 .map_err(|_| "HTTP client unavailable")?;
             let response = client.post(format!("{}/v1/chat/completions", endpoint(&settings.endpoint)?))
-                .json(&json!({"model": settings.model, "messages": input, "stream": true, "max_tokens":512,"temperature":0.7}))
+                // No repeat penalty, as in src/api.ts: it also counts the words of the
+                // question, and steers answers away from what they should quote.
+                .json(&json!({"model": settings.model, "messages": input, "stream": true, "max_tokens":512,"temperature":0.7,"repeat_penalty":1.0}))
                 .send().await.map_err(|_| "Could not reach Flare. Start your local server and check Settings.")?;
             let status = response.status();
             let not_a_stream = response

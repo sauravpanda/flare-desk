@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  answersFromPages,
   decidedOnPhones,
   endsWithoutWrite,
   isNearBottom,
@@ -14,6 +15,29 @@ const message = (overrides: Partial<Message> = {}): Message => ({
   role: "assistant",
   content: "Hello",
   ...overrides,
+});
+
+describe("answersFromPages", () => {
+  const context = {
+    kind: "page",
+    title: "T",
+    url: "https://a.test/",
+    text: "x",
+  };
+  const chat = [
+    message({ id: "q1", role: "user" }),
+    message({ id: "before" }),
+    message({ id: "q2", role: "user", context } as Partial<Message>),
+    message({ id: "about" }),
+    message({ id: "q3", role: "user" }),
+    message({ id: "empty", content: "" }),
+    message({ id: "later" }),
+    message({ id: "phone", withheld: true }),
+  ];
+  it("marks what was answered with a page at hand, follow-ups included", () => {
+    expect([...answersFromPages(chat)]).toEqual(["about", "later"]);
+    expect(answersFromPages(chat.slice(0, 2)).size).toBe(0);
+  });
 });
 
 describe("decidedOnPhones", () => {
