@@ -1,6 +1,6 @@
 # Reading Gmail
 
-Status: in progress. Signing in and disconnecting exist, in macOS debug builds only. Fetching mail and asking about it are not built yet. [Connecting your Gmail](gmail-setup.md) is the guide for users. It covers read-only Gmail in the desktop app: connecting one account, asking about its mail, and disconnecting. Calendar and other apps come later.
+Status: in progress. Signing in and disconnecting exist, in macOS debug builds only. Fetching and cleaning mail exist too, but nothing uses them yet. Asking about mail is not built yet. [Connecting your Gmail](gmail-setup.md) is the guide for users. It covers read-only Gmail in the desktop app: connecting one account, asking about its mail, and disconnecting. Calendar and other apps come later.
 
 ## Questions for the user
 

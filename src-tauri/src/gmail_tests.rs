@@ -27,7 +27,7 @@ const REFRESH: &str = "made-up-refresh-token";
 const ACCESS: &str = "made-up-access-token";
 
 #[derive(Default)]
-struct MemoryVault {
+pub(crate) struct MemoryVault {
     items: Mutex<BTreeMap<String, String>>,
     refuse: Mutex<Option<&'static str>>,
 }
@@ -38,7 +38,7 @@ impl MemoryVault {
         }
         Ok(())
     }
-    fn has(&self, name: &str) -> bool {
+    pub(crate) fn has(&self, name: &str) -> bool {
         self.items.lock().unwrap().contains_key(name)
     }
 }
@@ -66,7 +66,7 @@ impl Vault for MemoryVault {
 }
 
 /// What the made-up Google does and has seen.
-struct Fake {
+pub(crate) struct Fake {
     address: Mutex<&'static str>,
     scope: Mutex<String>,
     /// Answers for the next requests to a path, instead of the usual ones.
@@ -75,6 +75,8 @@ struct Fake {
     /// Holds every token request until released.
     hold: tokio::sync::Semaphore,
     page: Mutex<Option<Url>>,
+    /// The mailbox, newest first, as the API gives it.
+    pub(crate) mail: Mutex<Vec<Value>>,
 }
 type Shared = With<Arc<Fake>>;
 impl Fake {
@@ -83,13 +85,13 @@ impl Fake {
         let (status, body) = instead.unwrap_or((200, usual));
         (StatusCode::from_u16(status).unwrap(), Json(body)).into_response()
     }
-    fn say(&self, path: &'static str, status: u16, body: Value) {
+    pub(crate) fn say(&self, path: &'static str, status: u16, body: Value) {
         self.instead.lock().unwrap().insert(path, (status, body));
     }
-    fn usual(&self, path: &'static str) {
+    pub(crate) fn usual(&self, path: &'static str) {
         self.instead.lock().unwrap().remove(path);
     }
-    fn count(&self, path: &str) -> usize {
+    pub(crate) fn count(&self, path: &str) -> usize {
         let seen = self.seen.lock().unwrap();
         seen.iter().filter(|(at, _)| *at == path).count()
     }
@@ -103,7 +105,7 @@ impl Fake {
         }
         panic!("no request to {path}");
     }
-    fn last(&self, path: &str) -> HashMap<String, String> {
+    pub(crate) fn last(&self, path: &str) -> HashMap<String, String> {
         let seen = self.seen.lock().unwrap();
         let mut found = seen.iter().rev().filter(|(at, _)| *at == path);
         found.next().expect("no such request").1.clone()
@@ -147,6 +149,181 @@ async fn profile(With(fake): Shared, headers: HeaderMap) -> axum::response::Resp
     let address = *fake.address.lock().unwrap();
     fake.answer("profile", json!({ "emailAddress": address }))
 }
+/// A message in the form the API gives it. The body is plain text.
+pub(crate) fn letter(id: &str, from: &str, subject: &str, body: &str) -> Value {
+    json!({
+        "id": id, "threadId": format!("t{id}"), "labelIds": ["INBOX"],
+        "snippet": body.chars().take(100).collect::<String>(),
+        "internalDate": crate::contract::now().to_string(),
+        "payload": {
+            "mimeType": "text/plain",
+            "headers": [{"name": "From", "value": from}, {"name": "Subject", "value": subject}],
+            "body": {"data": URL_SAFE_NO_PAD.encode(body)},
+        },
+    })
+}
+fn query(headers: &HeaderMap, uri: &axum::http::Uri) -> HashMap<String, String> {
+    assert_eq!(headers["authorization"], format!("Bearer {ACCESS}"));
+    form(uri.query().unwrap_or(""))
+}
+async fn list(
+    With(fake): Shared,
+    headers: HeaderMap,
+    uri: axum::http::Uri,
+) -> axum::response::Response {
+    let asked = query(&headers, &uri);
+    let mail = fake.mail.lock().unwrap().clone();
+    let most = asked["maxResults"].parse().unwrap();
+    let found = mail.iter().filter(|m| matches(m, &asked["q"])).take(most);
+    let found: Vec<_> = found
+        .map(|m| json!({"id": m["id"], "threadId": m["threadId"]}))
+        .collect();
+    fake.seen.lock().unwrap().push(("list", asked));
+    // An empty result has no list at all.
+    fake.answer(
+        "list",
+        if found.is_empty() {
+            json!({"resultSizeEstimate": 0})
+        } else {
+            json!({ "messages": found })
+        },
+    )
+}
+async fn message(
+    With(fake): Shared,
+    headers: HeaderMap,
+    uri: axum::http::Uri,
+) -> axum::response::Response {
+    let asked = query(&headers, &uri);
+    let id = uri.path().rsplit('/').next().unwrap();
+    let full = asked["format"] == "full";
+    fake.seen
+        .lock()
+        .unwrap()
+        .push((if full { "full" } else { "headers" }, asked));
+    let mail = fake.mail.lock().unwrap();
+    let Some(mail) = mail.iter().find(|m| m["id"] == id) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    fake.answer("message", if full { mail.clone() } else { bare(mail) })
+}
+async fn thread(
+    With(fake): Shared,
+    headers: HeaderMap,
+    uri: axum::http::Uri,
+) -> axum::response::Response {
+    let asked = query(&headers, &uri);
+    fake.seen.lock().unwrap().push(("thread", asked));
+    let id = uri.path().rsplit('/').next().unwrap();
+    let mail = fake.mail.lock().unwrap();
+    let messages = mail.iter().rev().filter(|m| m["threadId"] == id);
+    let messages: Vec<_> = messages.map(bare).collect();
+    if messages.is_empty() {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    fake.answer("thread", json!({"id": id, "messages": messages}))
+}
+/// Without the body, as the API gives it when only headers are asked for.
+fn bare(message: &Value) -> Value {
+    let mut bare = message.clone();
+    bare["payload"] = json!({"mimeType": message["payload"]["mimeType"],
+        "headers": message["payload"]["headers"]});
+    bare
+}
+/// The part of Gmail's search language that this app writes. Anything else is
+/// a mistake in the app, or something that got into the search from outside.
+fn matches(message: &Value, query: &str) -> bool {
+    let header = |name: &str| {
+        let headers = message["payload"]["headers"].as_array().unwrap();
+        let found = headers.iter().find(|h| h["name"] == name);
+        found.map_or(String::new(), |h| {
+            h["value"].as_str().unwrap().to_lowercase()
+        })
+    };
+    let body = crate::mail_text::mail(message).unwrap().text.to_lowercase();
+    let age = crate::contract::now()
+        .saturating_sub(message["internalDate"].as_str().unwrap().parse().unwrap())
+        / 1000;
+    let one = |term: &str| -> bool {
+        let (no, term) = term.strip_prefix('-').map_or((false, term), |t| (true, t));
+        let words = |text: &str, value: &str| {
+            let split = |s: &str| {
+                let s = s.to_lowercase();
+                let words = s.split(|c: char| !c.is_alphanumeric());
+                format!(
+                    " {} ",
+                    words
+                        .filter(|w| !w.is_empty())
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                )
+            };
+            split(text).contains(&split(value))
+        };
+        let found = if let Some(value) = term.strip_prefix('"') {
+            let value = value.strip_suffix('"').expect("an open quote");
+            words(
+                &format!("{} {} {body}", header("From"), header("Subject")),
+                value,
+            )
+        } else {
+            let (field, value) = term
+                .split_once(':')
+                .unwrap_or_else(|| panic!("bare: {term}"));
+            let value = value.trim_matches('"');
+            match field {
+                "from" => words(&header("From"), value),
+                "subject" => words(&header("Subject"), value),
+                "after" => crate::contract::now() / 1000 - age >= value.parse().unwrap(),
+                "before" => crate::contract::now() / 1000 - age < value.parse().unwrap(),
+                "in" | "category" | "is" => {
+                    let label = value.to_uppercase();
+                    let label = if field == "category" {
+                        format!("CATEGORY_{label}")
+                    } else {
+                        label
+                    };
+                    message["labelIds"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|l| *l == label)
+                }
+                other => panic!("not in Gmail's language, or not expected: {other}"),
+            }
+        };
+        found != no
+    };
+    // Terms are parted by spaces outside of quotes. Braces mean "one of".
+    let mut terms: Vec<Vec<String>> = Vec::new();
+    let (mut quoted, mut group, mut term) = (false, false, String::new());
+    for c in query.chars().chain([' ']) {
+        match c {
+            '"' => {
+                quoted = !quoted;
+                term.push(c);
+            }
+            '{' if !quoted => {
+                group = true;
+                terms.push(Vec::new());
+            }
+            ' ' | '}' if !quoted => {
+                if !term.is_empty() {
+                    let term = std::mem::take(&mut term);
+                    if group {
+                        terms.last_mut().unwrap().push(term);
+                    } else {
+                        terms.push(vec![term]);
+                    }
+                }
+                group &= c != '}';
+            }
+            _ => term.push(c),
+        }
+    }
+    assert!(!quoted && !group, "unfinished: {query}");
+    terms.iter().all(|any| any.iter().any(|term| one(term)))
+}
 fn param(url: &Url, name: &str) -> String {
     let mut found = url.query_pairs().filter(|(key, _)| key == name);
     let value = found.next().unwrap_or_else(|| panic!("no {name}")).1;
@@ -154,10 +331,10 @@ fn param(url: &Url, name: &str) -> String {
     value.into_owned()
 }
 
-struct Desk {
-    gmail: Arc<Gmail>,
-    vault: Arc<MemoryVault>,
-    google: Arc<Fake>,
+pub(crate) struct Desk {
+    pub(crate) gmail: Arc<Gmail>,
+    pub(crate) vault: Arc<MemoryVault>,
+    pub(crate) google: Arc<Fake>,
     base: String,
 }
 impl Desk {
@@ -172,11 +349,15 @@ impl Desk {
             seen: Mutex::default(),
             hold: tokio::sync::Semaphore::new(1),
             page: Mutex::default(),
+            mail: Mutex::default(),
         });
         let routes = Router::new()
             .route("/token", post(token))
             .route("/revoke", post(revoke))
             .route("/gmail/v1/users/me/profile", get(profile))
+            .route("/gmail/v1/users/me/messages", get(list))
+            .route("/gmail/v1/users/me/messages/{id}", get(message))
+            .route("/gmail/v1/users/me/threads/{id}", get(thread))
             .with_state(google.clone());
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
@@ -203,10 +384,11 @@ impl Desk {
         };
         let mut gmail = Gmail::new(Google::at(base), vault.clone(), open);
         gmail.sign_in_time = time;
+        gmail.pause = Duration::from_millis(1);
         Arc::new(gmail)
     }
     /// The app after quitting and opening it again.
-    fn reopened(&self) -> Arc<Gmail> {
+    pub(crate) fn reopened(&self) -> Arc<Gmail> {
         Self::started(&self.base, &self.vault, &self.google, SIGN_IN_TIME)
     }
     async fn opened(&self) -> Url {
@@ -224,7 +406,7 @@ impl Desk {
         }
         panic!("the sign-in never ended");
     }
-    async fn connected() -> Self {
+    pub(crate) async fn connected() -> Self {
         let desk = Self::new().await;
         desk.gmail.set_client(ID, SECRET).await.unwrap();
         desk.agree().await;
@@ -467,7 +649,7 @@ async fn what_goes_wrong_is_said_in_plain_words_without_googles_answer() {
             "token",
             200,
             json!({"access_token": "x".repeat(100_000), "expires_in": 1, "token_type": "Bearer"}),
-            Problem::Unexpected,
+            Problem::TooLarge,
         ),
         ("token", 302, json!({}), Problem::Unexpected),
         ("profile", 403, off, Problem::ApiOff),

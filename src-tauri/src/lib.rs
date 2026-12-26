@@ -19,6 +19,9 @@ mod gateway;
 #[cfg(all(target_os = "macos", any(test, debug_assertions)))]
 mod gmail;
 #[cfg(all(target_os = "macos", any(test, debug_assertions)))]
+#[allow(dead_code)] // Until questions about mail use it.
+mod gmail_api;
+#[cfg(all(target_os = "macos", any(test, debug_assertions)))]
 mod gmail_auth;
 mod host;
 #[cfg(test)]
@@ -34,6 +37,9 @@ mod laptop;
 #[cfg(any(test, all(target_os = "ios", debug_assertions)))]
 #[cfg_attr(test, allow(dead_code))]
 mod lock_test;
+#[cfg(all(target_os = "macos", any(test, debug_assertions)))]
+#[allow(dead_code)] // The same.
+mod mail_text;
 mod models;
 mod note_request;
 // Phone tools: the registry and executor the host will use once phone control

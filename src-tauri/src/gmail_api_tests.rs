@@ -1,0 +1,155 @@
+//! Fetching made-up mail from a made-up Google.
+use super::*;
+use crate::gmail::tests::{letter, Desk};
+use serde_json::json;
+
+fn ids(mail: &[Mail]) -> Vec<&str> {
+    mail.iter().map(|m| m.id.as_str()).collect()
+}
+async fn desk(mail: Vec<Value>) -> Desk {
+    let desk = Desk::connected().await;
+    *desk.google.mail.lock().unwrap() = mail;
+    desk
+}
+
+#[tokio::test]
+async fn searching_fetches_headers_and_reading_fetches_the_text() {
+    let desk = desk(vec![
+        letter(
+            "a1",
+            "Sam Lee <sam@example.com>",
+            "Invoice",
+            "The invoice is 420 euros.",
+        ),
+        letter("a2", "Kim <kim@example.com>", "Lunch", "Friday?"),
+        letter(
+            "a3",
+            "Sam Lee <sam@example.com>",
+            "Trip",
+            "We need the invoice too.",
+        ),
+    ])
+    .await;
+    let found = desk.gmail.search("from:\"sam\" \"invoice\"").await.unwrap();
+    assert_eq!(ids(&found), ["a1", "a3"]);
+    assert_eq!(found[0].from.address, "sam@example.com");
+    assert_eq!(found[0].subject, "Invoice");
+    assert!(found[0].date > 0);
+    // The text isn't fetched to look at a list.
+    assert_eq!(desk.google.count("full"), 0);
+
+    let read = desk.gmail.read(&["a3".into(), "a1".into()]).await.unwrap();
+    assert_eq!(ids(&read), ["a3", "a1"]);
+    assert_eq!(read[1].text, "The invoice is 420 euros.");
+    assert!(desk.gmail.search("\"nothing\"").await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn only_so_much_is_fetched() {
+    let many = (0..30).map(|i| letter(&format!("m{i}"), "sam@example.com", "Hi", "text"));
+    let desk = desk(many.collect()).await;
+    let found = desk.gmail.search("\"text\"").await.unwrap();
+    assert_eq!(found.len(), MAX_RESULTS);
+    let ids: Vec<String> = found.into_iter().map(|m| m.id).collect();
+    assert_eq!(desk.gmail.read(&ids).await.unwrap().len(), MAX_READ);
+    assert_eq!(desk.google.count("full"), MAX_READ);
+    assert!(desk.gmail.search("").await.is_err());
+    assert!(desk.gmail.search(&"x".repeat(501)).await.is_err());
+}
+
+#[tokio::test]
+async fn an_id_can_not_lead_to_another_address() {
+    let desk = desk(vec![letter("a1", "sam@example.com", "Hi", "text")]).await;
+    for id in [
+        "",
+        "../profile",
+        "a1?format=raw",
+        "a1/attachments/x",
+        "ä",
+        "a b",
+    ] {
+        assert!(desk.gmail.read(&[id.into()]).await.unwrap().is_empty());
+        assert!(desk.gmail.thread(id).await.is_err());
+    }
+    assert_eq!(desk.google.count("full") + desk.google.count("thread"), 0);
+    // An answer about another message than the one asked for isn't used.
+    let other = letter("b2", "sam@example.com", "Hi", "text");
+    desk.google.say("message", 200, other);
+    assert!(desk.gmail.read(&["a1".into()]).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_thread_comes_oldest_first_and_without_its_text() {
+    let mut second = letter("a2", "me@example.com", "Re: Trip", "Sounds good");
+    let mut first = letter("a1", "sam@example.com", "Trip", "Shall we go?");
+    second["threadId"] = json!("t1");
+    first["threadId"] = json!("t1");
+    let desk = desk(vec![second, first]).await;
+    let thread = desk.gmail.thread("t1").await.unwrap();
+    assert_eq!(ids(&thread), ["a1", "a2"]);
+    let gone = desk.gmail.thread("t2").await.err().unwrap();
+    assert!(gone.contains("isn’t in Gmail any more"));
+}
+
+#[tokio::test]
+async fn a_busy_google_is_asked_three_times_at_most() {
+    let desk = desk(vec![letter("a1", "sam@example.com", "Hi", "text")]).await;
+    let limits = [
+        (429, json!({})),
+        (503, json!({})),
+        (
+            403,
+            json!({"error": {"errors": [{"reason": "userRateLimitExceeded"}]}}),
+        ),
+    ];
+    for (status, body) in limits {
+        let before = desk.google.count("list");
+        desk.google.say("list", status, body);
+        let error = desk.gmail.search("\"text\"").await.err().unwrap();
+        assert_eq!(error, Problem::Busy.to_string());
+        assert_eq!(desk.google.count("list") - before, 3);
+    }
+    // Other refusals aren't repeated, and Google's words aren't passed on.
+    let off = json!({"error": {"message": "private words",
+        "details": [{"reason": "SERVICE_DISABLED"}]}});
+    let before = desk.google.count("list");
+    desk.google.say("list", 403, off);
+    let error = desk.gmail.search("\"text\"").await.err().unwrap();
+    assert_eq!(error, Problem::ApiOff.to_string());
+    assert_eq!(desk.google.count("list") - before, 1);
+}
+
+#[tokio::test]
+async fn a_token_that_ended_early_is_renewed_once() {
+    let desk = desk(vec![]).await;
+    desk.google.say("list", 401, json!({}));
+    let error = desk.gmail.search("\"text\"").await.err().unwrap();
+    assert_eq!(error, Problem::Expired.to_string());
+    assert_eq!(desk.google.count("list"), 2);
+    // One for signing in, and one more.
+    assert_eq!(desk.google.count("token"), 2);
+    // Access that was revoked at Google shows then.
+    desk.google
+        .say("token", 400, json!({"error": "invalid_grant"}));
+    assert!(desk.gmail.search("\"text\"").await.is_err());
+    assert!(desk.gmail.status().await.unwrap().expired);
+}
+
+#[tokio::test]
+async fn huge_broken_and_deleted_messages_do_not_stop_the_others() {
+    let huge = letter("a1", "sam@example.com", "Huge", &"x".repeat(5_000_000));
+    let mut broken = letter("a2", "sam@example.com", "Broken", "");
+    broken["payload"]["body"]["data"] = json!("%%% not base64");
+    broken["snippet"] = json!("");
+    let fine = letter("a3", "sam@example.com", "Fine", "text");
+    let desk = desk(vec![huge, broken, fine]).await;
+    let asked = ["a1", "a2", "a3"].map(String::from);
+    let read = desk.gmail.read(&asked).await.unwrap();
+    assert_eq!(ids(&read), ["a2", "a3"]);
+    assert_eq!(read[0].text, "");
+    let gone = desk.gmail.read(&["a9".into()]).await.unwrap();
+    assert!(gone.is_empty());
+    // An answer that isn't what it should be.
+    desk.google.say("list", 200, json!(["what"]));
+    assert!(desk.gmail.search("\"text\"").await.unwrap().is_empty());
+}

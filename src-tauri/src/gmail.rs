@@ -63,11 +63,13 @@ struct State {
 }
 type OpenPage = Box<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
 pub struct Gmail {
-    google: Google,
+    pub(crate) google: Google,
     vault: Arc<dyn Vault>,
     /// Opens a page in the user's browser.
     open: OpenPage,
     sign_in_time: Duration,
+    /// How long to wait when Google is busy.
+    pub(crate) pause: Duration,
     state: Mutex<State>,
     /// Held while the stored key changes or is used to get an access token, so
     /// that nothing brings back a key that a disconnect has just deleted.
@@ -84,6 +86,7 @@ impl Gmail {
             vault,
             open: Box::new(open),
             sign_in_time: SIGN_IN_TIME,
+            pause: crate::gmail_api::PAUSE,
             state: Mutex::default(),
             changing: AsyncMutex::default(),
         }
@@ -307,7 +310,6 @@ impl Gmail {
         self.state.lock().unwrap().attempt = None;
     }
     /// A token for the Gmail API, fetched again when the old one runs out.
-    #[cfg_attr(not(test), allow(dead_code))] // For fetching mail, which comes next.
     pub async fn access(&self) -> Result<Secret, String> {
         self.load().await?;
         let _changing = self.changing.lock().await;
@@ -344,6 +346,15 @@ impl Gmail {
         let until = Instant::now() + tokens.lasts;
         self.state.lock().unwrap().access = Some((tokens.access.clone(), until));
         Ok(tokens.access)
+    }
+    /// Drops an access token that Google no longer takes, unless there is a
+    /// newer one already.
+    pub(crate) fn forget_access(&self, token: &Secret) {
+        let mut state = self.state.lock().unwrap();
+        let same = |(kept, _): &(Secret, Instant)| kept.expose() == token.expose();
+        if state.access.as_ref().is_some_and(same) {
+            state.access = None;
+        }
     }
     /// Ends the access at Google and deletes the key. What is here is deleted
     /// also when Google can't be reached.
@@ -538,4 +549,4 @@ pub mod commands {
 
 #[cfg(test)]
 #[path = "gmail_tests.rs"]
-mod tests;
+pub(crate) mod tests;
