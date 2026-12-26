@@ -1243,6 +1243,23 @@ impl Host {
                 before.extend([request, answer]);
             }
         }
+        if before.is_empty() && named.is_empty() {
+            if let Some(file) = self.still_open(task, c).filter(wanted) {
+                partly = earlier_turn(c).iter().find_map(|m| m.partly_read.clone());
+                before.push(if self.still_fits(task, c) {
+                    let mut kept = Message::new(
+                        "assistant",
+                        format!("The model still has the text of {file} from your last question. For this answer it can't open or write any file."),
+                    );
+                    kept.name = Some(HOST_NOTE.into());
+                    kept.sources = vec![file];
+                    kept
+                } else {
+                    partly = None;
+                    Message::host_note(&format!("The text of {file} no longer fits in this conversation. If the answer needs it, say so or read the file again. Never guess what it says."))
+                });
+            }
+        }
         if before.is_empty() {
             return Ok(());
         }
@@ -1251,6 +1268,40 @@ impl Host {
         c.messages[at].partly_read = partly;
         c.messages.splice(at..at, before);
         self.persist(task, c, None, "file-opened")
+    }
+    /// The file that the host opened for the question right before this one, if
+    /// this task may use the same folder.
+    fn still_open(&self, task: &Task, c: &Conversation) -> Option<String> {
+        let earlier = earlier_turn(c);
+        let file = earlier.iter().find_map(|m| {
+            let calls = m.tool_calls.iter().flatten();
+            let mut reads = calls.filter(|t| is_host(m) && t.name == "read_file");
+            reads.next()?.arguments["path"].as_str().map(String::from)
+        })?;
+        let tasks = self.store.lock().unwrap().snapshot().ok()?.tasks;
+        let same_folder = tasks.iter().any(|t| {
+            !t.direct
+                && t.grant_id == task.grant_id
+                && earlier.iter().any(|m| m.id == t.assistant_id)
+        });
+        same_folder.then_some(file)
+    }
+    /// Whether the opened file's text can stay beside what came after it. The
+    /// runtime would leave it out without a word.
+    fn still_fits(&self, task: &Task, c: &Conversation) -> bool {
+        let runtime = self.runtime.capabilities_for(&task.settings);
+        let Some(context) = runtime.context_tokens else {
+            return true;
+        };
+        let mut settings = task.settings.clone();
+        settings.system_prompt.push('\n');
+        settings.system_prompt.push_str(tools::STILL_OPEN);
+        let earlier = earlier_turn(c);
+        let from = c.messages.len() - this_turn(c).len() - earlier.len();
+        let read = earlier.iter().position(|m| m.role == "tool").unwrap_or(0);
+        let kept = c.messages[from + read..c.messages.len() - 1].to_vec();
+        let turns = crate::runtime::render(&settings, kept, None);
+        tools::fits_together(context as usize, turns.iter().map(|t| t.content.as_str()))
     }
     /// About how many tokens a file part may take, so that it fits beside the
     /// question, or the next step could not be asked. Without a known context
@@ -1538,6 +1589,10 @@ impl Host {
     ) -> Result<Flow, String> {
         let mut messages = c.messages[..c.messages.len() - 1].to_vec();
         let mut settings = task.settings.clone();
+        let asked = question(c).unwrap_or(0);
+        let still_open = keeps_open(c);
+        let kept = if still_open { earlier_turn(c).len() } else { 0 };
+        forget_opened(&mut messages[..asked - kept]);
         if task.limited {
             // The phone reads the whole answer, so the model gets nothing that
             // the phone may not see: it could be asked to repeat it. That goes
@@ -1557,7 +1612,11 @@ impl Host {
         let opened = opened_by_host(c);
         if opened {
             settings.system_prompt.push('\n');
-            settings.system_prompt.push_str(tools::OPENED);
+            settings.system_prompt.push_str(if still_open {
+                tools::STILL_OPEN
+            } else {
+                tools::OPENED
+            });
         }
         let tools = match &task.grant_id {
             Some(grant_id) if !opened => {
@@ -1655,15 +1714,58 @@ async fn in_time<T: Send + 'static>(
         Ok(Ok(result)) => result,
     }
 }
-/// Whether the host opened a file for the user's latest message, so that the
-/// model works without tools.
+/// Whether the model has the text of a file that the host opened, for the
+/// user's latest message or the one before. It never has tools then: together,
+/// "OK, go ahead" was enough for two models to do what a file told them to.
 fn opened_by_host(c: &Conversation) -> bool {
-    let from = question(c).unwrap_or(c.messages.len());
-    c.messages[from..].iter().any(|m| {
-        m.role == "assistant"
-            && m.name.as_deref() == Some(HOST_NOTE)
-            && m.tool_calls.iter().flatten().any(|t| t.name == "read_file")
-    })
+    let opened =
+        |m: &Message| is_host(m) && m.tool_calls.iter().flatten().any(|t| t.name == "read_file");
+    this_turn(c).iter().any(opened) || keeps_open(c)
+}
+/// Whether the host kept the text of the file it opened for the question before.
+fn keeps_open(c: &Conversation) -> bool {
+    this_turn(c)
+        .iter()
+        .any(|m| is_host(m) && !m.sources.is_empty())
+}
+/// Something the host did, recorded as its own message.
+fn is_host(m: &Message) -> bool {
+    m.role == "assistant" && m.name.as_deref() == Some(HOST_NOTE)
+}
+/// The user's latest message and all that followed it.
+fn this_turn(c: &Conversation) -> &[Message] {
+    &c.messages[question(c).unwrap_or(c.messages.len())..]
+}
+/// The user's message before that, and all that followed it up to the latest.
+fn earlier_turn(c: &Conversation) -> &[Message] {
+    let before = &c.messages[..c.messages.len() - this_turn(c).len()];
+    let asked = |m: &Message| m.role == "user" && !m.is_host_note();
+    &before[before.iter().rposition(asked).unwrap_or(before.len())..]
+}
+/// Takes the text of files that the host opened out of what the model gets,
+/// and keeps their names. The stored conversation keeps the text, and so does
+/// the model for a file that it read by itself.
+fn forget_opened(messages: &mut [Message]) {
+    let mut opened = HashSet::new();
+    for m in messages {
+        if is_host(m) {
+            let calls = m.tool_calls.iter().flatten();
+            opened.extend(
+                calls
+                    .filter(|t| t.name == "read_file")
+                    .map(|t| t.id.clone()),
+            );
+        } else if m.role == "tool"
+            && m.tool_call_id
+                .as_ref()
+                .is_some_and(|id| opened.contains(id))
+        {
+            m.content = format!(
+                "{} was read for the answer that follows. Its text is no longer shown.",
+                m.sources.join(", ")
+            );
+        }
+    }
 }
 /// Whether any file has really been read anywhere in the conversation (a
 /// note in a later turn may rest on what an earlier turn read): a result
@@ -1674,7 +1776,8 @@ fn has_read(c: &Conversation) -> bool {
         .any(|m| m.role == "tool" && !m.is_error && !m.sources.is_empty())
 }
 /// The files whose text the model has seen in this conversation, newest first.
-/// Earlier turns count too: what a file said there is still in front of it.
+/// Earlier turns count too: what a file said there is still in front of it, or
+/// at least the answer it gave from that file.
 fn files_read(c: &Conversation) -> Vec<String> {
     let mut files: Vec<String> = Vec::new();
     let results = c.messages.iter().rev();
@@ -1872,7 +1975,8 @@ fn answer_in(c: &Conversation, message_id: &str) -> Result<(String, String, Vec<
         .ok_or("That answer is not in this conversation.")?;
     let mut sources: Vec<String> = Vec::new();
     for m in &before[start..] {
-        if m.role == "tool" && !m.is_error {
+        // Its own reads, and a file the host kept from the question before.
+        if (m.role == "tool" && !m.is_error) || is_host(m) {
             for path in &m.sources {
                 if !sources.contains(path) {
                     sources.push(path.clone());

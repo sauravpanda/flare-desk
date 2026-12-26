@@ -30,6 +30,8 @@ class FakeHost {
   unreadFile: string | undefined;
   /** A file the app opens itself, and only in part, before the model answers. */
   openedFile: string | undefined;
+  /** A file whose text the host kept from the question before. */
+  keptFile: string | undefined;
   /** The model narrated a call, was nudged, and the task then failed. */
   nudgedFailure = false;
   /** With a grant, the model reads plan.md and answers; nothing is proposed. */
@@ -279,7 +281,8 @@ class FakeHost {
       ];
       return task;
     }
-    const proposes = grant && !this.unreadFile && !this.openedFile;
+    const proposes =
+      grant && !this.unreadFile && !this.openedFile && !this.keptFile;
     const task = {
       id: `task-${n}`,
       ownerDevice: "desktop",
@@ -333,6 +336,17 @@ class FakeHost {
                 },
               ]
             : [
+                ...(this.keptFile
+                  ? [
+                      {
+                        id: "kept",
+                        role: "assistant",
+                        name: "host",
+                        content: `The model still has the text of ${this.keptFile} from your last question. For this answer it can't open or write any file.`,
+                        sources: [this.keptFile],
+                      },
+                    ]
+                  : []),
                 ...(this.openedFile
                   ? [
                       {
@@ -1054,6 +1068,17 @@ test.describe("reviewing a proposed note", () => {
         "Only the first part of plan.md was read for this answer.",
       ),
     ).toBeVisible();
+
+    // The next question still has the file's text, and still no tools.
+    host.openedFile = undefined;
+    host.keptFile = "plan.md";
+    await ask(page, "And where is that?");
+    const line = page.getByLabel("Note from Flare Desk").last();
+    await expect(line).toHaveText(
+      "The model still has the text of plan.md from your last question. For this answer it can't open or write any file.",
+    );
+    await expect(line).toBeVisible();
+    await expect(page.locator("article.message.assistant")).toHaveCount(2);
   });
 
   test("a note nobody asked for says so, names the files read, and is not approved by a stray key", async ({
