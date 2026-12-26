@@ -336,6 +336,15 @@ const WAYS: [Loses; 5] = [
     Loses::ByReset,
 ];
 impl Laptop {
+    /// Without telling the host that anything changed.
+    fn quietly_takes_folders(&self, phone: &Phone) {
+        let store = self.store();
+        let mut device = store.device_record(&phone.id).unwrap().unwrap();
+        device.folders.clear();
+        let sql = "UPDATE devices SET data=?2 WHERE id=?1";
+        let row = params![device.id, text_of(&device)];
+        store.db.execute(sql, row).unwrap();
+    }
     async fn takes_away(&self, how: Loses, phone: &Phone, folder: &Grant) {
         match how {
             Loses::TheFolder => {
@@ -402,16 +411,7 @@ async fn what_was_said_already_is_hidden_from_the_moment_of_the_change() {
     .await;
     let server = laptop.server();
     assert_eq!(Server::cut_reply(&laptop.store(), &task), Ok(None));
-    let store = laptop.store();
-    // As `change_device` does, but without waking the host.
-    let mut device = store.device_record(&phone.id).unwrap().unwrap();
-    device.folders.clear();
-    let sql = "UPDATE devices SET data=?2 WHERE id=?1";
-    store
-        .db
-        .execute(sql, params![device.id, text_of(&device)])
-        .unwrap();
-    drop(store);
+    laptop.quietly_takes_folders(&phone);
     assert_eq!(laptop.state(&task), Status::Running);
     for phone in [&phone, &other] {
         let shown = server.view(&task, &phone.verified()).unwrap();
@@ -420,8 +420,34 @@ async fn what_was_said_already_is_hidden_from_the_moment_of_the_change() {
     // The next word ends it. It isn't stored.
     laptop.says(&[" the garden team."]);
     laptop.ended().await;
+    let store = laptop.store();
+    let sql = "SELECT data FROM events WHERE task_id=?1";
+    let events = texts(&store, sql, [&task]).unwrap();
+    let words = events.iter().filter(|e| e.contains("\"output\""));
+    assert_eq!(words.count(), 1);
+    drop(store);
     let last = laptop.said_in(&task).pop().unwrap();
     assert!(last.content.starts_with("This answer was stopped"));
+}
+/// The last look before a file is opened, when nothing else has noticed.
+#[tokio::test]
+async fn no_file_is_opened_after_the_folder_was_taken_away() {
+    let (garden, laptop) = (Garden::new(), Laptop::on().await);
+    let phone = laptop.phone();
+    let shared = laptop.shares(&garden, "Garden");
+    laptop.allows_folder(&phone, &shared).await;
+    laptop.says(&["call read_file plan.md"]);
+    let task = laptop.asks(&phone, "Who plants?", &shared).await.summary.id;
+    eventually("the call is made", || {
+        laptop.said_in(&task).pop().unwrap().tool_calls.is_some()
+    })
+    .await;
+    laptop.quietly_takes_folders(&phone);
+    laptop.says(&[END]);
+    laptop.ended().await;
+    let stored = laptop.said_in(&task);
+    assert!(stored.iter().all(|m| m.role != "tool"));
+    assert!(!laptop.state(&task).active());
 }
 #[tokio::test]
 async fn losing_the_folder_between_two_calls_ends_the_reading() {
