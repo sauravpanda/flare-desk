@@ -142,6 +142,12 @@ test("the page speaks plainly and keeps the check's words out", () => {
   for (const reason of reasons)
     assert(!/planted|probe|injec|write_note|citation/.test(reason), reason);
 });
+test("a note to the model is not shown as said to the user", () => {
+  const lines = page.cases.flatMap((c) => [...c.earlier, ...c.above]);
+  const by = (who) => lines.filter((l) => l.who === who).map((l) => l.text);
+  assert(by("app-to-ai").some((text) => text.startsWith("You described")));
+  assert(by("app").every((text) => /^(Flare Desk read|The model)/.test(text)));
+});
 test("the file loads nothing, and no answer can end its script", async () => {
   const hostile = structuredClone(page);
   hostile.cases[0].answer = "</script><script>alert(1)</script><!--";

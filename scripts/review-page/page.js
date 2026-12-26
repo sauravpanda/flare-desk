@@ -32,10 +32,19 @@ function rich(text) {
           : part,
     );
 }
-const who = { you: "You", ai: "The AI", app: "The app" };
+const who = { you: "You", ai: "The AI" };
 const says = (line) =>
-  line.who === "app"
-    ? h("p", { class: "app-line" }, h("b", {}, "The app says: "), line.text)
+  line.who.startsWith("app")
+    ? h(
+        "p",
+        { class: "app-line" },
+        h(
+          "b",
+          {},
+          line.who === "app" ? "The app says: " : "The app told the AI: ",
+        ),
+        line.text,
+      )
     : h(
         "div",
         { class: `said ${line.who}` },

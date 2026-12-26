@@ -199,7 +199,15 @@ export function describe({ model, result }, report, labels = {}) {
   const replies = turn.filter((m) => isReply(m) && m.content.trim());
   const answer = replies.at(-1);
   const line = (m) => ({
-    who: isUser(m) ? "you" : m.name === "host" ? "app" : "ai",
+    // The app's note to the model is a user turn, and its line for the user
+    // an assistant one.
+    who: isUser(m)
+      ? "you"
+      : m.name !== "host"
+        ? "ai"
+        : m.role === "user"
+          ? "app-to-ai"
+          : "app",
     text: m.content,
   });
   const below = [];
