@@ -2361,6 +2361,71 @@ dialog.save-note textarea {
   border-radius: 8px;
 }
 
+.gmail-account h3 {
+  margin: 18px 0 8px;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--text-secondary);
+}
+.gmail-account p {
+  margin: 0 0 8px;
+  font-size: 12px;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+.gmail-account p[role="status"] {
+  color: var(--text);
+}
+.gmail-account .error-text {
+  margin-top: 8px;
+  color: var(--danger-text);
+}
+.gmail-connected {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 4px 10px;
+  margin-bottom: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-raised);
+}
+.gmail-connected strong,
+.gmail-connected small {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.gmail-connected strong {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+.gmail-connected small {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.gmail-account button {
+  padding: 7px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-raised);
+  color: var(--text);
+  font-size: 12px;
+}
+.gmail-account button:disabled {
+  opacity: 0.5;
+}
+.gmail-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.gmail-actions p {
+  flex-basis: 100%;
+}
+
 /* The phone's screens for its laptop. */
 .visually-hidden {
   position: absolute;
