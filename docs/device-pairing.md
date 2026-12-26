@@ -230,7 +230,7 @@ It could not make the laptop do anything. Tasks 9 and 10 add what is needed befo
 | `POST /v1/tasks`                  | `view`, `submit`  | `Host::submit_remote`, then the task as it now is                                        |
 | `POST /v1/tasks/{id}/cancel`      | `view`, `cancel`  | `Host::cancel`, then the task as it now is                                               |
 | `GET /v1/operations/{id}`         | `view`, `submit`  | "Did my request arrive?" Returns the task, 404, or `410 deleted`                         |
-| `POST /v1/approvals/{id}/approve` | `view`, `approve` | `Host::approve_remote`, then the task as it now is                                       |
+| `POST /v1/approvals/{id}/approve` | `view`, `approve` | `Host::approve_remote`, then the task as it now is. An exact repeat needs only `view`    |
 | `POST /v1/approvals/{id}/deny`    | `view`, `cancel`  | `Host::deny_remote`, then the task as it now is                                          |
 | `POST /v1/device/keys`            | device key        | Rotation                                                                                 |
 | `POST /v1/device/approval-key`    | `view`            | Offers an approval key, see "Setting up approving"                                       |
