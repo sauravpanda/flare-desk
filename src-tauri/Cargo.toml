@@ -67,6 +67,8 @@ base64 = "0.22"
 [target.'cfg(target_os = "ios")'.dependencies]
 # Already in the tree via wry; used to let the webview draw under the safe areas.
 objc2 = "0.6"
+# For the answer to Face ID or the passcode. In the tree through wry too.
+block2 = "0.6"
 # The Secure Enclave, which holds a phone's identity for paired laptops. The
 # last two are already in the tree through the first.
 security-framework = "3.7"

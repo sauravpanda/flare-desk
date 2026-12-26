@@ -10,13 +10,17 @@ use crate::{
     host::Host,
     keys::{KeyError, KeyStore, Protection},
     remote::UpdateNeeded,
+    review::Review,
 };
 use serde::Serialize;
 use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-use tokio::{sync::Notify, task::JoinHandle};
+use tokio::{
+    sync::{oneshot, Notify},
+    task::JoinHandle,
+};
 
 /// A streamed answer changes with every word. The page isn't told more often.
 const BETWEEN_CHANGES: Duration = Duration::from_millis(50);
@@ -41,11 +45,23 @@ impl From<Problem> for Reason {
             Problem::TooLarge => "too-large",
             Problem::Key(KeyError::Unsupported) => "no-key-store",
             Problem::Key(_) => "key",
+            Problem::ApprovalKey(error) => match error {
+                KeyError::Cancelled => "cancelled",
+                KeyError::Refused => "not-recognized",
+                KeyError::LockedOut => "locked-out",
+                KeyError::NoPasscode => "no-passcode",
+                // Turning the passcode off deletes it.
+                KeyError::Missing | KeyError::Damaged => "approval-key-gone",
+                KeyError::Unsupported => "no-key-store",
+                _ => "approval-key",
+            },
             Problem::Storage => "storage",
             Problem::BadCode => "bad-code",
             Problem::BadName => "bad-name",
             Problem::NotPaired => "not-paired",
             Problem::Unsettled => "unsettled",
+            Problem::ApprovalWaiting => "approval-waiting",
+            Problem::Renewing => "renewing",
             // The laptop's own word, such as "pairing-used".
             Problem::Refused(code) => {
                 let word = serde_json::to_value(code).ok();
@@ -100,6 +116,8 @@ pub struct Shown {
     pub view: View,
     /// Stopping the shown task could be delivered now.
     pub can_stop: bool,
+    /// The notes of the watched task that the user can refuse from here.
+    pub can_deny: Vec<String>,
 }
 /// Everything the screens need. Nothing here is a secret or an address.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -234,6 +252,7 @@ impl Laptops {
             let view = companion.view().borrow().clone();
             Shown {
                 can_stop: view.actions().stop,
+                can_deny: view.actions().deny,
                 view,
             }
         });
@@ -371,6 +390,30 @@ impl Laptops {
     pub async fn send_again(&self, operation: &str) -> Result<Sent, Reason> {
         Ok(self.paired().await?.send_again(operation).await?)
     }
+    pub async fn review(&self, approval: &str) -> Result<Arc<Review>, Reason> {
+        Ok(self.paired().await?.review(approval)?)
+    }
+    pub async fn end_review(&self) -> Result<(), Reason> {
+        self.paired().await?.end_review();
+        Ok(())
+    }
+    pub async fn approving(&self) -> Result<(), Reason> {
+        Ok(self.paired().await?.approving().await?)
+    }
+    pub async fn set_up_approving(&self) -> Result<(), Reason> {
+        Ok(self.paired().await?.set_up_approving().await?)
+    }
+    /// `confirm` shows a dialog of the system, which sends the answer.
+    pub async fn approve(
+        &self,
+        review: &str,
+        confirm: impl FnOnce(&str) -> oneshot::Receiver<bool>,
+    ) -> Result<(), Reason> {
+        Ok(self.paired().await?.approve(review, confirm).await?)
+    }
+    pub async fn deny(&self, approval: &str, binding: &str) -> Result<(), Reason> {
+        Ok(self.paired().await?.deny(approval, binding).await?)
+    }
     pub async fn renew(&self) -> Result<(), Reason> {
         Ok(self.paired().await?.renew().await?)
     }
@@ -426,6 +469,7 @@ impl Laptops {
 pub mod commands {
     use super::*;
     use tauri::{AppHandle, Emitter, Manager};
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 
     pub fn start(app: &tauri::App, host: Arc<Host>) {
         let Ok(data) = app.path().app_data_dir() else {
@@ -453,6 +497,20 @@ pub mod commands {
         let laptops = app.try_state::<Arc<Laptops>>();
         let laptops = laptops.ok_or_else(|| Reason::from(Problem::Storage))?;
         Ok(laptops.inner().clone())
+    }
+    /// The question before Face ID, which the page can neither write nor answer.
+    fn confirm(app: &AppHandle, question: &str) -> oneshot::Receiver<bool> {
+        let (tell, told) = oneshot::channel();
+        let (yes, no) = ("Approve".to_string(), "Cancel".to_string());
+        app.dialog()
+            .message(question)
+            .title("Approve this note?")
+            .buttons(MessageDialogButtons::OkCancelCustom(yes, no))
+            // Nobody listens any more to an answer that comes too late.
+            .show(move |yes| {
+                let _ = tell.send(yes);
+            });
+        told
     }
     #[tauri::command]
     pub async fn companion_status(app: AppHandle) -> Result<Status, Reason> {
@@ -512,6 +570,36 @@ pub mod commands {
     #[tauri::command]
     pub async fn companion_dismiss(app: AppHandle, operation: String) -> Result<(), Reason> {
         laptops(&app)?.dismiss(&operation).await
+    }
+    #[tauri::command]
+    pub async fn companion_review(app: AppHandle, approval: String) -> Result<Review, Reason> {
+        Ok((*laptops(&app)?.review(&approval).await?).clone())
+    }
+    #[tauri::command]
+    pub async fn companion_end_review(app: AppHandle) -> Result<(), Reason> {
+        laptops(&app)?.end_review().await
+    }
+    #[tauri::command]
+    pub async fn companion_approving(app: AppHandle) -> Result<(), Reason> {
+        laptops(&app)?.approving().await
+    }
+    #[tauri::command]
+    pub async fn companion_set_up_approving(app: AppHandle) -> Result<(), Reason> {
+        laptops(&app)?.set_up_approving().await
+    }
+    #[tauri::command]
+    pub async fn companion_approve(app: AppHandle, review: String) -> Result<(), Reason> {
+        let laptops = laptops(&app)?;
+        let ask = move |question: &str| confirm(&app, question);
+        laptops.approve(&review, ask).await
+    }
+    #[tauri::command]
+    pub async fn companion_deny(
+        app: AppHandle,
+        approval: String,
+        binding: String,
+    ) -> Result<(), Reason> {
+        laptops(&app)?.deny(&approval, &binding).await
     }
     #[tauri::command]
     pub async fn companion_renew(app: AppHandle) -> Result<(), Reason> {
