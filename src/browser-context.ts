@@ -44,25 +44,53 @@ export function validateContext(value: unknown): value is PageContext {
   }
 }
 
+/** What was attached, and what the user should know about it before sending. */
+export type Captured = {
+  context: PageContext;
+  /** The whole page was asked for, but some text on it was selected. */
+  onlySelection: boolean;
+  /** The page has visible frames; what they show isn't in the text. */
+  unreadFrames: boolean;
+};
+
 // This function is serialized by Chrome. Keep it self-contained (no module references).
 export function readPageContext(
   kind: "page" | "selection",
   limit: number,
-): PageContext | { error: string } {
+): Captured | { error: string } {
+  const asked = kind;
   try {
     const excluded =
       'script,style,noscript,template,input,textarea,select,[contenteditable]:not([contenteditable="false"]),[hidden],[aria-hidden="true"]';
-    let text = "";
+    const selection = window.getSelection();
+    const editable = [selection?.anchorNode, selection?.focusNode].some(
+      (node) =>
+        (node instanceof Element ? node : node?.parentElement)?.closest(
+          excluded,
+        ),
+    );
+    let text = selection?.toString().trim() ?? "";
+    // Selected text is what the user means, whichever button they used. Text
+    // selected in a field they are writing in doesn't count.
+    if (kind === "page" && text && !editable) kind = "selection";
+    // Tiny ones are counters and the like, without anything to read.
+    const unreadFrames =
+      kind === "page" &&
+      [...document.querySelectorAll("iframe,frame")].some((frame) => {
+        const { width, height } = frame.getBoundingClientRect();
+        return (
+          width >= 100 &&
+          height >= 50 &&
+          !frame.closest('[hidden],[aria-hidden="true"]') &&
+          getComputedStyle(frame).visibility === "visible"
+        );
+      });
     if (kind === "selection") {
-      const selection = window.getSelection();
-      const anchor = selection?.anchorNode?.parentElement;
-      const focus = selection?.focusNode?.parentElement;
-      if (anchor?.closest(excluded) || focus?.closest(excluded))
-        throw new Error("Select text outside an editable field.");
-      text = selection?.toString().trim() ?? "";
+      if (editable) throw new Error("Select text outside an editable field.");
       if (!text)
         throw new Error("Select some text on the page first, then try again.");
     } else {
+      text = "";
       const walker = document.createTreeWalker(
         document.body,
         NodeFilter.SHOW_TEXT,
@@ -90,7 +118,11 @@ export function readPageContext(
         if (text.length > limit) break;
       }
       if (!text)
-        throw new Error("No readable text found. Try selecting text instead.");
+        throw new Error(
+          unreadFrames
+            ? "The text on this page is in a frame, which Flare can’t read. Copy the text into your message instead."
+            : "No readable text found. Try selecting text instead.",
+        );
     }
     if (text.length > limit)
       throw new Error(
@@ -101,7 +133,16 @@ export function readPageContext(
     url.hash = "";
     url.username = "";
     url.password = "";
-    return { kind, title: document.title.slice(0, 200), url: url.href, text };
+    return {
+      context: {
+        kind,
+        title: document.title.slice(0, 200),
+        url: url.href,
+        text,
+      },
+      onlySelection: kind !== asked,
+      unreadFrames,
+    };
   } catch (error) {
     return {
       error:
@@ -116,7 +157,7 @@ const noAccess =
   "Flare can’t see this page yet. Click the Flare toolbar icon while on this tab, then try again. Chrome’s own pages can’t be attached.";
 export async function captureContext(
   kind: "page" | "selection",
-): Promise<PageContext> {
+): Promise<Captured> {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   if (tab?.id === undefined) throw new Error("No active page is available.");
   if (!tab.url) throw new Error(noAccess);
@@ -143,13 +184,13 @@ export async function captureContext(
     });
     if (current?.id !== tab.id || current.url !== tab.url)
       throw new Error("The active page changed. Attach the context again.");
-    if (injection?.result && "error" in injection.result)
-      throw new Error(injection.result.error);
-    if (!validateContext(injection?.result))
+    const result = injection?.result;
+    if (result && "error" in result) throw new Error(result.error);
+    if (!result || !validateContext(result.context))
       throw new Error(
         "No readable context returned. Select a smaller passage and try again.",
       );
-    return injection.result;
+    return result;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     if (/Cannot access|permission|host permission/i.test(message))

@@ -198,6 +198,9 @@ export async function chat(
         stream: true,
         max_tokens: 512,
         temperature: 0.7,
+        // The server's own 1.1 also counts the words of the question, so it
+        // steers answers away from the dates and amounts of an attached page.
+        repeat_penalty: 1.0,
         messages: [
           {
             role: "system",

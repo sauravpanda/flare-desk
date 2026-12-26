@@ -11,6 +11,7 @@ export default function ContextAttachment({
   onChange: (context: PageContext | null) => void;
   busy: boolean;
 }) {
+  const [notes, setNotes] = useState<string[]>([]);
   const [error, setError] = useState("");
   const [capturing, setCapturing] = useState(false);
   const generation = useRef(0);
@@ -38,8 +39,21 @@ export default function ContextAttachment({
     setError("");
     onChange(null);
     try {
-      const context = await captureContext(kind);
-      if (request === generation.current) onChange(context);
+      const captured = await captureContext(kind);
+      if (request !== generation.current) return;
+      setNotes([
+        ...(captured.onlySelection
+          ? [
+              "Only the text you selected is attached, not the whole page. For the whole page, clear the selection and attach again.",
+            ]
+          : []),
+        ...(captured.unreadFrames
+          ? [
+              "This page has frames that Flare can’t read. Check that the text you need is below.",
+            ]
+          : []),
+      ]);
+      onChange(captured.context);
     } catch (e) {
       if (request === generation.current)
         setError(e instanceof Error ? e.message : "Could not read this page.");
@@ -86,6 +100,11 @@ export default function ContextAttachment({
               <X size={14} />
             </button>
           </div>
+          {notes.map((note) => (
+            <p key={note} role="status" className="context-note">
+              {note}
+            </p>
+          ))}
           <span>{value.title}</span>
           <small>{value.url}</small>
           <details open>

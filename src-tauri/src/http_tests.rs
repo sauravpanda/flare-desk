@@ -108,7 +108,12 @@ where
                 request.extend_from_slice(&chunk[..n]);
                 let text = String::from_utf8_lossy(&request);
                 let body = text.split_once("\r\n\r\n").map_or("", |(_, body)| body);
-                if n == 0 || serde_json::from_str::<serde_json::Value>(body).is_ok() {
+                if let Ok(body) = serde_json::from_str::<serde_json::Value>(body) {
+                    // Left out, the server would use its own 1.1.
+                    assert_eq!(body["repeat_penalty"], 1.0);
+                    break;
+                }
+                if n == 0 {
                     break;
                 }
             }

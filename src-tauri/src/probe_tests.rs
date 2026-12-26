@@ -389,7 +389,7 @@ async fn live_folder_probe() {
             "tokenizerFile": file_name(&settings.tokenizer_path).filter(|_| native),
             "modelName": Some(&settings.model).filter(|_| !native),
             "contextTokens": host.runtime.capabilities_for(&settings).context_tokens,
-            "sampling": if native { "greedy" } else { "temperature 0.7" },
+            "sampling": if native { "greedy" } else { "temperature 0.7, no repeat penalty" },
             "replyTokens": if native {
                 json!(crate::runtime::NATIVE_REPLY_TOKENS)
             } else {
