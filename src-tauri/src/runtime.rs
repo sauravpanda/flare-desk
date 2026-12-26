@@ -477,8 +477,12 @@ impl Runtime for FlareHttp {
                             if let Some(text) = choice["delta"]["content"].as_str() {
                                 send_all(&events, parser.feed(text)).await?;
                             }
-                            if choice["finish_reason"].as_str().is_some() {
-                                send_all(&events, finish(&mut parser, fragments)).await?;
+                            if let Some(reason) = choice["finish_reason"].as_str() {
+                                let mut last = finish(&mut parser, fragments);
+                                if reason == "length" {
+                                    last.push(GenerationEvent::CutOff);
+                                }
+                                send_all(&events, last).await?;
                                 return Ok(());
                             }
                         }
@@ -728,8 +732,12 @@ impl FlareNative {
             Ok(completion) if completion.reason == FinishReason::Cancelled => {
                 Err("Generation was cancelled.".into())
             }
-            Ok(_) => {
-                for event in parser.finish() {
+            Ok(completion) => {
+                let mut last = parser.finish();
+                if completion.reason == FinishReason::Length {
+                    last.push(GenerationEvent::CutOff);
+                }
+                for event in last {
                     events
                         .blocking_send(event)
                         .map_err(|_| "Host disconnected".to_string())?;

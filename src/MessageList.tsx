@@ -8,7 +8,7 @@ import {
   useRef,
   type RefObject,
 } from "react";
-import { FilePen, FileX, Flame, Smartphone } from "lucide-react";
+import { FilePen, FileX, Flame, Scissors, Smartphone } from "lucide-react";
 import Markdown, { type Components } from "react-markdown";
 import MailUsed from "./MailUsed";
 import { HostNote, ToolCalls, ToolResult } from "./ToolActivity";
@@ -18,6 +18,9 @@ import type { Message, ToolCall } from "./types";
 // Within this distance of the end, the reader is "at the bottom" and a
 // growing reply keeps them there. Further up, they are reading: leave them.
 export const stickThreshold = 80;
+
+export const cutOffNote =
+  "Flare stopped here because this reply reached its length limit. Ask it to continue if you want the rest.";
 
 export function isNearBottom(
   el: Pick<HTMLElement, "scrollHeight" | "scrollTop" | "clientHeight">,
@@ -39,6 +42,7 @@ export function sameMessage(a: Message, b: Message) {
     !!a.isError === !!b.isError &&
     a.unreadFile === b.unreadFile &&
     a.partlyRead === b.partlyRead &&
+    !!a.cutOff === !!b.cutOff &&
     a.mail?.length === b.mail?.length &&
     sameCalls(a, b) &&
     a.context?.kind === b.context?.kind &&
@@ -342,6 +346,12 @@ export const MessageList = memo(function MessageList({
             <p className="no-write">
               <FileX size={12} aria-hidden="true" />
               <span>No file was written in this task.</span>
+            </p>
+          )}
+          {m.cutOff && (
+            <p className="no-write">
+              <Scissors size={12} aria-hidden="true" />
+              <span>{cutOffNote}</span>
             </p>
           )}
           {m.unreadFile && (

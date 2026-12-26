@@ -118,6 +118,10 @@ pub struct Message {
     /// long and only its first part was read. Recorded by the host.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub partly_read: Option<String>,
+    /// Assistant only: the reply reached its length limit, so it may stop in
+    /// the middle. Reported by the runtime, never guessed from the text.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cut_off: bool,
     /// The host's own notes only: the emails whose text the model got for the
     /// answer that follows. Recorded by the host. Their text isn't stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -156,6 +160,7 @@ impl Message {
             withheld: false,
             phone: None,
             partly_read: None,
+            cut_off: false,
             mail: None,
             tool_call_id: None,
             name: None,
@@ -540,4 +545,6 @@ pub enum GenerationEvent {
     /// A complete call. Runtimes assemble streamed fragments before sending
     /// one; a call they could not parse arrives with an empty name.
     ToolRequest(ToolCall),
+    /// The reply ended at its length limit. Sent last, after any text.
+    CutOff,
 }

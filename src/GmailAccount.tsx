@@ -170,7 +170,7 @@ export default function GmailAccount() {
       {asking ? (
         <div className="gmail-actions">
           <p>
-            This ends Flare Desk’s access at Google and deletes its key from
+            Flare Desk asks Google to end its access, and deletes its key from
             this Mac. Every answer that used your mail is removed too, with all
             later answers in the same conversation. Your own messages stay.
             Copies in your backups are not removed.

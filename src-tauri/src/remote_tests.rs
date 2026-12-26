@@ -739,6 +739,17 @@ fn what_the_host_did_is_not_shown_as_a_reply() {
     assert_eq!(view.messages[1].role, RemoteRole::HostNote);
 }
 #[test]
+fn the_phone_learns_that_an_answer_was_cut_off() {
+    let mut conversation = conversation();
+    conversation.messages[1].cut_off = true;
+    // Only an answer can say it.
+    conversation.messages[0].cut_off = true;
+    let view = view(&task(), &conversation, &[], allowed(&grant()));
+    let wire = serde_json::to_value(&view).unwrap();
+    assert_eq!(wire["messages"][1]["cutOff"], true);
+    assert_eq!(wire["messages"][0].get("cutOff"), None);
+}
+#[test]
 fn the_phone_learns_that_a_named_file_was_not_read() {
     let mut conversation = conversation();
     conversation.messages[1].unread_file = Some("team.md".into());

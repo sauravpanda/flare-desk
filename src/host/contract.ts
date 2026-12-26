@@ -155,7 +155,10 @@ export type Capabilities = {
   toolsNote?: string | null;
 };
 export type RuntimeEvent =
-  { type: "text"; text: string } | { type: "tool-request"; request: unknown };
+  | { type: "text"; text: string }
+  | { type: "tool-request"; request: unknown }
+  /** The reply ended at its length limit. */
+  | { type: "cut-off" };
 export interface Runtime {
   capabilities: Capabilities;
   generate(

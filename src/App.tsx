@@ -63,7 +63,7 @@ import { phoneControl } from "./phone-control";
 import SharedFolders from "./SharedFolders";
 import YourData from "./YourData";
 import { MessageList } from "./MessageList";
-import { modelStore } from "./models";
+import { catalogName, modelStore } from "./models";
 import { phoneQuery, useKeyboardInset, useMediaQuery } from "./phone";
 import { parseAppearance, useTheme, type Appearance } from "./theme";
 
@@ -839,8 +839,11 @@ export default function App() {
                 )}
               {activeTask && (
                 <div className="task-status" aria-label="Task progress">
-                  Task {activeTask.id.slice(0, 8)} · {activeTask.state} · Device{" "}
-                  {activeTask.ownerDevice.slice(0, 8)} · Attempt{" "}
+                  Task {activeTask.id.slice(0, 8)} ·{" "}
+                  {activeTask.state === "completed" && messages.at(-1)?.cutOff
+                    ? "stopped at the length limit"
+                    : activeTask.state}{" "}
+                  · Device {activeTask.ownerDevice.slice(0, 8)} · Attempt{" "}
                   {activeTask.attempt}
                   {activeTask.cancellation ===
                     "client-disconnected-backend-unconfirmed" && (
@@ -1209,16 +1212,16 @@ function SettingsDialog({
       }}
     >
       <form
-        onSubmit={(e) => {
+        onSubmit={async (e) => {
           e.preventDefault();
           try {
-            onSave({
-              ...form,
-              endpoint: normalizeEndpoint(form.endpoint),
-              model: onDevice
-                ? fileName(form.modelPath).replace(/\.gguf$/i, "") || form.model
-                : form.model.trim(),
-            });
+            const endpoint = normalizeEndpoint(form.endpoint);
+            const model = onDevice
+              ? ((await catalogName(form.modelPath)) ??
+                (fileName(form.modelPath).replace(/\.gguf$/i, "") ||
+                  form.model))
+              : form.model.trim();
+            onSave({ ...form, endpoint, model });
           } catch (error) {
             setResult(
               error instanceof Error ? error.message : "Invalid endpoint.",

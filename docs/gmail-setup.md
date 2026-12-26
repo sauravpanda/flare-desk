@@ -68,7 +68,7 @@ A conversation that has used your mail can't use a folder, can't be saved as a n
 
 ## Disconnecting
 
-Choose **Disconnect** in **Settings > Gmail**. This ends the access at Google and deletes the key from your Mac. It also removes every answer that used your mail, and all later answers in the same conversations. Your own messages stay. Copies in your backups are not removed.
+Choose **Disconnect** in **Settings > Gmail**. Flare Desk asks Google to end the access and deletes the key from your Mac. It also removes every answer that used your mail, and all later answers in the same conversations. Your own messages stay. Copies in your backups are not removed.
 
 The app says whether Google ended the access. If Google didn't confirm it, remove the access yourself on Google's [connections page](https://myaccount.google.com/connections).
 

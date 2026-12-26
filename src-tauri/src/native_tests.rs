@@ -52,12 +52,32 @@ async fn complete(
             match event {
                 GenerationEvent::Text(chunk) => text.push_str(&chunk),
                 GenerationEvent::ToolRequest(_) => panic!("no tools were offered"),
+                GenerationEvent::CutOff => {}
             }
         }
         text
     };
     let (result, text) = tokio::join!(future, reader);
     result.map(|()| text)
+}
+
+#[tokio::test]
+async fn a_reply_that_fills_its_length_limit_says_so_last() {
+    let native = engine();
+    let (tx, mut rx) = mpsc::channel(8);
+    let future = native.generate(settings(), vec![user("ace")], None, tx);
+    let reader = async {
+        let mut events = Vec::new();
+        while let Some(event) = rx.recv().await {
+            events.push(event);
+        }
+        events
+    };
+    let (result, events) = tokio::join!(future, reader);
+    result.unwrap();
+    let is_end = |e: &GenerationEvent| matches!(e, GenerationEvent::CutOff);
+    assert!(is_end(events.last().unwrap()));
+    assert_eq!(events.iter().filter(|e| is_end(e)).count(), 1);
 }
 
 #[tokio::test]

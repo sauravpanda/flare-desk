@@ -32,6 +32,10 @@ mod keys;
 #[cfg(any(test, all(mobile, debug_assertions)))]
 #[cfg_attr(test, allow(dead_code))]
 mod laptop;
+// Tries an approval key without a laptop. No release build has it.
+#[cfg(any(test, all(target_os = "ios", debug_assertions)))]
+#[cfg_attr(test, allow(dead_code))]
+mod approval_key_test;
 // Tries a phone's key while the phone is locked. No release build has it.
 #[cfg(any(test, all(target_os = "ios", debug_assertions)))]
 #[cfg_attr(test, allow(dead_code))]
@@ -629,6 +633,8 @@ pub fn run() {
             lock_test::commands::lock_test_start,
             #[cfg(all(target_os = "ios", debug_assertions))]
             lock_test::commands::lock_test_report,
+            #[cfg(all(target_os = "ios", debug_assertions))]
+            approval_key_test::commands::approval_key_test,
         ])
         .run(tauri::generate_context!())
         .expect("failed to run Flare Desk");

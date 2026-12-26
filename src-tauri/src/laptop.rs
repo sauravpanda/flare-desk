@@ -499,18 +499,61 @@ pub mod commands {
         Ok(laptops.inner().clone())
     }
     /// The question before Face ID, which the page can neither write nor answer.
-    fn confirm(app: &AppHandle, question: &str) -> oneshot::Receiver<bool> {
+    pub(crate) fn confirm(
+        app: &AppHandle,
+        title: &str,
+        yes: &str,
+        question: &str,
+    ) -> oneshot::Receiver<bool> {
         let (tell, told) = oneshot::channel();
-        let (yes, no) = ("Approve".to_string(), "Cancel".to_string());
+        let (yes, no) = (yes.to_string(), "Cancel".to_string());
         app.dialog()
             .message(question)
-            .title("Approve this note?")
+            .title(title)
             .buttons(MessageDialogButtons::OkCancelCustom(yes, no))
             // Nobody listens any more to an answer that comes too late.
             .show(move |yes| {
                 let _ = tell.send(yes);
             });
         told
+    }
+    /// Takes the dialog with this title off the screen, if its time ran out
+    /// before anyone answered. It would cover the page.
+    #[cfg(target_os = "ios")]
+    pub(crate) fn close_question(app: &AppHandle, title: &'static str) {
+        use core_foundation::{base::TCFType, string::CFString};
+        use objc2::{class, msg_send, runtime::AnyObject};
+        let Some(window) = app.get_webview_window("main") else {
+            return;
+        };
+        let _ = window.with_webview(move |page| {
+            let screen = page.view_controller() as *mut AnyObject;
+            if screen.is_null() {
+                return;
+            }
+            // SAFETY: this runs on the main thread, and `screen` lives as long as
+            // the window. A message to null does nothing and returns null.
+            unsafe {
+                let shown: *mut AnyObject = msg_send![screen, presentedViewController];
+                if shown.is_null() {
+                    return;
+                }
+                let dialog: bool = msg_send![shown, isKindOfClass: class!(UIAlertController)];
+                let leaves: bool = msg_send![shown, isBeingDismissed];
+                if !dialog || leaves {
+                    return;
+                }
+                let found: *mut AnyObject = msg_send![shown, title];
+                let title = CFString::new(title);
+                let title = title.as_concrete_TypeRef() as *const AnyObject;
+                if !found.is_null() && msg_send![found, isEqual: title] {
+                    let done: *mut AnyObject = std::ptr::null_mut();
+                    let () = msg_send![
+                        screen, dismissViewControllerAnimated: true, completion: done
+                    ];
+                }
+            }
+        });
     }
     #[tauri::command]
     pub async fn companion_status(app: AppHandle) -> Result<Status, Reason> {
@@ -590,8 +633,19 @@ pub mod commands {
     #[tauri::command]
     pub async fn companion_approve(app: AppHandle, review: String) -> Result<(), Reason> {
         let laptops = laptops(&app)?;
-        let ask = move |question: &str| confirm(&app, question);
-        laptops.approve(&review, ask).await
+        const TITLE: &str = "Approve this note?";
+        let mut asked = false;
+        let ask = |question: &str| {
+            asked = true;
+            confirm(&app, TITLE, "Approve", question)
+        };
+        let approved = laptops.approve(&review, ask).await;
+        // A call that was refused at once must not close another one's dialog.
+        if asked {
+            #[cfg(target_os = "ios")]
+            close_question(&app, TITLE);
+        }
+        approved
     }
     #[tauri::command]
     pub async fn companion_deny(

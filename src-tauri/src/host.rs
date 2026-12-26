@@ -1704,6 +1704,10 @@ impl Host {
                         message.tool_calls.get_or_insert_with(Vec::new).push(call);
                         self.persist(task, c, None, "tool-requested")?;
                     },
+                    Some(GenerationEvent::CutOff) => {
+                        let message = c.messages.last_mut().unwrap();
+                        message.cut_off = message.tool_calls.is_none();
+                    },
                     None => channel_open = false,
                 },
                 value = &mut future, if result.is_none() => result = Some(value),
