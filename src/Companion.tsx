@@ -1021,15 +1021,15 @@ function NoteFacts({ approval }: { approval: RemoteApproval }) {
           <span>The last message doesn’t clearly ask for a note.</span>
         </p>
       )}
-      {!!approval.readFiles?.length && (
-        <p className="approval-source">
-          Written after reading {fileList(approval.readFiles)}.
-        </p>
-      )}
       {approval.withoutReading && (
         <p className="approval-warning">
           <AlertTriangle size={13} aria-hidden="true" />
           <span>Written without reading any file in the folder.</span>
+        </p>
+      )}
+      {!!approval.readFiles?.length && (
+        <p className="approval-source">
+          Written after reading {fileList(approval.readFiles)}.
         </p>
       )}
     </>
@@ -1187,6 +1187,17 @@ function ReviewScreen({
       </div>
       <div className="main-content">
         <div className="companion-body note-review">
+          {/* First, so that they are on the screen at any text size. */}
+          {review.hiddenCharacters && (
+            <p className="approval-warning">
+              <AlertTriangle size={13} aria-hidden="true" />
+              <span>
+                Some characters here can’t be seen or change the order of the
+                text. It may not say what it seems to.
+              </span>
+            </p>
+          )}
+          <NoteFacts approval={approval} />
           <dl>
             {facts.map(([label, value]) => (
               <div key={label}>
@@ -1197,16 +1208,6 @@ function ReviewScreen({
               </div>
             ))}
           </dl>
-          <NoteFacts approval={approval} />
-          {review.hiddenCharacters && (
-            <p className="approval-warning">
-              <AlertTriangle size={13} aria-hidden="true" />
-              <span>
-                Some characters here can’t be seen or change the order of the
-                text. It may not say what it seems to.
-              </span>
-            </p>
-          )}
           <section aria-label="The whole note">
             {approval.content.trim() ? (
               <pre>{approval.content}</pre>

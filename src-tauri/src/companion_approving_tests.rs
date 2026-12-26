@@ -57,6 +57,11 @@ fn approval_keys(phone: &Phone) -> usize {
     );
     stored
 }
+fn bodies(laptop: &Laptop, line: &str) -> Vec<Vec<u8>> {
+    let state = laptop.lock();
+    let sent = state.seen.iter().filter(|s| s.line() == line);
+    sent.map(|s| s.body.clone()).collect()
+}
 fn questions(phone: &Phone) -> Vec<String> {
     std::mem::take(&mut phone.keys.keys.asked.lock().unwrap())
 }
@@ -258,12 +263,15 @@ async fn nothing_is_sent_for_a_review_that_ended_or_without_a_key_that_counts() 
     assert_eq!((laptop.seen(APPROVE), phone.unanswered()), (0, None));
 }
 #[tokio::test]
-async fn a_decision_without_an_answer_is_asked_about_and_never_sent_again() {
+async fn a_decision_without_an_answer_is_repeated_exactly_while_it_can_count() {
     for approves in [true, false] {
         let laptop = Laptop::new().await;
-        let phone = Phone::paired(&laptop);
+        let mut phone = Phone::paired(&laptop);
+        // Only a refresh repeats it here.
+        phone.options.limits.repeat = Duration::from_secs(600);
         let companion = waits(&laptop, &phone).await;
         allowed_to_approve(&laptop, &companion).await;
+        questions(&phone);
         let review = companion.review(NOTE).unwrap();
         let line = if approves { APPROVE } else { DENY };
         let decide = || async {
@@ -273,31 +281,80 @@ async fn a_decision_without_an_answer_is_asked_about_and_never_sent_again() {
                 companion.deny(NOTE, "binding-1").await
             }
         };
-        laptop.order(line, [Reply::Cut]);
+        laptop.order(line, [Reply::Cut, Reply::Cut]);
         assert_eq!(decide().await, Err(Problem::Unanswered));
         assert_eq!(delivery(&companion), Some(Delivery::Checking));
         let kept = phone.unanswered().unwrap();
         assert!(!kept.body.contains("signature") && !kept.body.contains("Robin"));
-        // Only one thing at a time, also after a restart.
+        // Only one thing at a time.
         assert_eq!(decide().await, Err(Problem::Unsettled));
-        let view = phone.open(&laptop.host_id).await.view().borrow().clone();
-        let shown = view.unanswered.unwrap();
-        let decision = [Decision::Deny, Decision::Approve][usize::from(approves)];
-        assert_eq!(shown.decision, Some(decision));
-        assert_eq!(shown.task.as_deref(), Some(TASK));
-
+        // It gets through at last, with the same signature, and nobody is asked
+        // again.
+        companion.refresh().await.unwrap();
+        assert_eq!(phone.unanswered(), None);
+        let sent = bodies(&laptop, line);
+        assert_eq!(sent.len(), 3);
+        assert!(sent.iter().all(|body| *body == sent[0]));
+        assert_eq!(questions(&phone).len(), usize::from(approves));
+        assert!(companion.link.deciding.lock().unwrap().is_none());
+    }
+}
+#[tokio::test]
+async fn a_repeated_decision_goes_out_without_anyone_asking() {
+    let laptop = Laptop::new().await;
+    let mut phone = Phone::paired(&laptop);
+    phone.options.limits.repeat = Duration::from_millis(20);
+    let companion = waits(&laptop, &phone).await;
+    laptop.order(DENY, [(); 4].map(|()| Reply::Cut));
+    let result = companion.deny(NOTE, "binding-1").await;
+    assert_eq!(result, Err(Problem::Unanswered));
+    eventually("answered", || phone.unanswered().is_none()).await;
+    assert_eq!(laptop.seen(DENY), 5);
+}
+#[tokio::test]
+async fn a_refused_repeat_never_hides_that_the_note_was_approved() {
+    let laptop = Laptop::new().await;
+    let phone = Phone::paired(&laptop);
+    let companion = waits(&laptop, &phone).await;
+    allowed_to_approve(&laptop, &companion).await;
+    let review = companion.review(NOTE).unwrap();
+    // The first one is carried out, and only its answer is lost.
+    let refused = refuse(409, ErrorCode::SignatureExpired);
+    laptop.order(APPROVE, [Reply::DoneThenCut, refused]);
+    companion.approve(&review.id, |_| true).await.unwrap();
+    assert_eq!((laptop.seen(APPROVE), phone.unanswered()), (2, None));
+}
+#[tokio::test]
+async fn a_decision_that_cannot_count_any_more_is_not_sent_again() {
+    for restarted in [true, false] {
+        let laptop = Laptop::new().await;
+        let mut phone = Phone::paired(&laptop);
+        phone.options.limits.repeat = Duration::from_secs(600);
+        let mut companion = waits(&laptop, &phone).await;
+        allowed_to_approve(&laptop, &companion).await;
+        let review = companion.review(NOTE).unwrap();
+        laptop.order(APPROVE, [Reply::Cut, Reply::Cut]);
+        let result = companion.approve(&review.id, |_| true).await;
+        assert_eq!(result, Err(Problem::Unanswered));
+        if restarted {
+            // The signature is gone, and the phone only asks.
+            companion = phone.open(&laptop.host_id).await;
+            let shown = companion.view().borrow().unanswered.clone().unwrap();
+            assert_eq!(shown.decision, Some(Decision::Approve));
+            assert_eq!(shown.task.as_deref(), Some(TASK));
+            companion.refresh().await.unwrap();
+            assert_eq!(delivery(&companion), Some(Delivery::Checking));
+        }
         laptop.clock.store(LATER, Ordering::SeqCst);
         companion.refresh().await.unwrap();
         assert_eq!(delivery(&companion), Some(Delivery::NotSent));
-        assert_eq!(laptop.seen(line), 1);
+        assert_eq!(laptop.seen(APPROVE), 2);
         // The user can't send the old one, but can decide again.
-        let again = companion.send_again(&kept.id).await;
+        let id = phone.unanswered().unwrap().id;
+        let again = companion.send_again(&id).await;
         assert_eq!(again, Err(Problem::Unsettled));
-        companion.dismiss(&kept.id).await.unwrap();
-        // It arrives, and only the answer is lost.
-        laptop.order(line, [Reply::DoneThenCut]);
-        decide().await.unwrap();
-        assert_eq!((laptop.seen(line), phone.unanswered()), (2, None));
+        companion.dismiss(&id).await.unwrap();
+        assert_eq!(phone.unanswered(), None);
     }
 }
 #[tokio::test]

@@ -627,6 +627,13 @@ test("shows the whole note before asking, and approves what it showed", async ({
   // The buttons come after the end of the note, which has no box of its own.
   const approve = button(page, "Approve");
   await expect(approve).not.toBeInViewport();
+  // Warnings come first, so they are on the screen even with very large text.
+  await screen.evaluate((el) => (el.style.zoom = "2.2"));
+  await page.locator(".note-review").evaluate((el) => el.scrollTo(0, 0));
+  for (const warning of await screen.locator(".approval-warning").all())
+    await expect(warning).toBeInViewport({ ratio: 1 });
+  await expect(approve).not.toBeInViewport();
+  await screen.evaluate((el) => (el.style.zoom = ""));
   const note = screen.locator("pre");
   expect(
     await note.evaluate((el) => el.scrollHeight - el.clientHeight),

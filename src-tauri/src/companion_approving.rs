@@ -33,13 +33,21 @@ pub enum Decision {
     Approve,
     Deny,
 }
-/// What is kept of a decision while it has no answer. Never its signature: it is
-/// not sent again.
+/// What is stored of a decision while it has no answer. Never its signature: a
+/// phone that was restarted only asks what became of the note.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(super) struct Decided {
     pub task: String,
     approval: String,
     pub decision: Decision,
+}
+/// The exact request, while it can still count.
+#[derive(Clone)]
+pub(super) struct Deciding {
+    operation: String,
+    body: Vec<u8>,
+    /// By the gateway's clock.
+    until: u64,
 }
 pub(super) fn decided_in(operation: &Operation) -> Option<Decided> {
     operation.target.strip_prefix("/v1/approvals/")?;
@@ -207,8 +215,8 @@ impl Link {
         })
         .await?
     }
-    /// Sends a decision once. What is kept until the answer comes is only enough
-    /// to ask what became of it.
+    /// Sends a decision. Without an answer it is repeated exactly, for as long as
+    /// it can count, which the laptop answers with what it did the first time.
     async fn decide(
         self: &Arc<Self>,
         decided: Decided,
@@ -221,6 +229,12 @@ impl Link {
             Decision::Deny => "deny",
         };
         let target = format!("/v1/approvals/{}/{word}", decided.approval);
+        let valid = self.client.limits.valid.as_millis() as u64;
+        *self.deciding.lock().unwrap() = Some(Deciding {
+            operation: operation.clone(),
+            body: body.clone(),
+            until: greeting.time.saturating_add(valid),
+        });
         self.record(Some(Operation {
             id: operation,
             target: target.clone(),
@@ -250,21 +264,59 @@ impl Link {
         match self.check().await {
             Ok(Checked::Settled(_)) => return Ok(()),
             Ok(Checked::TooEarly(wait)) => self.ask_later(Some(wait)),
-            _ => {}
+            Ok(_) => {}
+            Err(_) => self.ask_later(Some(self.client.limits.repeat)),
         }
         Err(Problem::Unanswered)
     }
-    /// Asks the laptop whether the note still waits. If it does once the decision
+    /// Repeats a decision. Only its answer counts here: after a refusal, the
+    /// first one may still have been carried out.
+    async fn decide_again(
+        &self,
+        operation: &mut Operation,
+        decided: &Decided,
+        body: Vec<u8>,
+        greeting: Greeting,
+    ) -> Result<Option<RemoteSummary>, Problem> {
+        if decided.decision == Decision::Deny {
+            // Without a signature of its own, each one counts from when it was
+            // sent. An approval only counts from when it was signed.
+            operation.created_at = greeting.time;
+            self.record(Some(operation.clone())).await?;
+        }
+        let call = Call {
+            method: Method::POST,
+            target: &operation.target,
+            body,
+        };
+        let answer = self.client.answer(greeting, call, true, MAX_TASK).await;
+        let task = answer.and_then(|task| same_task(task, &decided.task));
+        Ok(task.ok().map(|task| task.summary))
+    }
+    /// Repeats the decision, or asks the laptop whether the note still waits. If it does once the decision
     /// can't arrive any more, the user can decide again.
     pub(super) async fn check_decision(
         &self,
-        operation: Operation,
+        mut operation: Operation,
         decided: Decided,
     ) -> Result<Checked, Problem> {
         self.delivery(&operation, Delivery::Checking);
+        let mut greeting = self.learn(self.client.greet().await).await?;
+        let deciding = self.deciding.lock().unwrap().clone();
+        let deciding = deciding.filter(|d| d.operation == operation.id && greeting.time < d.until);
+        let repeats = deciding.is_some();
+        if let Some(Deciding { body, .. }) = deciding {
+            let answer = self.decide_again(&mut operation, &decided, body, greeting);
+            if let Some(task) = answer.await? {
+                self.record(None).await?;
+                self.stopped(&task);
+                return Ok(Checked::Settled(Some(task)));
+            }
+            self.delivery(&operation, Delivery::Checking);
+            greeting = self.learn(self.client.greet().await).await?;
+        }
         // The time comes first, as for the other requests.
-        let time = self.learn(self.client.greet().await).await?.time;
-        let left = self.left(&operation, time);
+        let left = self.left(&operation, greeting.time);
         let task = match self.learn(self.client.task(&decided.task).await).await {
             Ok(task) => {
                 let pending = |a: &RemoteApproval| {
@@ -272,6 +324,9 @@ impl Link {
                 };
                 if task.approvals.iter().any(pending) {
                     return Ok(match left {
+                        Some(wait) if repeats => {
+                            Checked::TooEarly(wait.min(self.client.limits.repeat))
+                        }
                         Some(wait) => Checked::TooEarly(wait),
                         None => {
                             self.delivery(&operation, Delivery::NotSent);

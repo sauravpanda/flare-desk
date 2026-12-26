@@ -419,11 +419,11 @@ All of these must hold, and the laptop checks each one:
 1. A dialog of iOS with text from the phone's host: "Create “team-lead.md” in “Project” on “Studio”". It is needed because Face ID shows no text. iOS shows the app's text only with Touch ID and the passcode.
 2. Face ID, Touch ID or the passcode, for that one signature.
 
-The time in the signature is taken after the dialog, just before Face ID. Once the user has confirmed, the phone checks that the note it showed still waits, and sends the decision once.
+The time in the signature is taken after the dialog, just before Face ID. Once the user has confirmed, the phone checks that the note it showed still waits, and sends the decision. If the task changes while the note is shown, the review ends: the phone says so, and the new note has to be read and approved on its own.
 
 The digits for a new approval key are on the phone's screen only while the laptop's newest signed word is that this very key waits. They go eight seconds after that word, or when the app leaves the foreground, so the phone keeps asking while it shows them. It doesn't change its device key meanwhile, because that would end the request.
 
-**After a lost answer.** The phone keeps the operation, the task and the approval's ID, and never the signature. It asks for the task: a note that no longer waits was decided, on either device, and the task shows how. One that still waits after 75 seconds was never decided by that request. The phone then says so and offers nothing to send again, because the user can decide anew from the note itself. Repeating the exact request would get its answer too, but the phone would have to keep the signature for that.
+**After a lost answer.** The phone sends exactly the same request again, signature included, every few seconds until 75 seconds after the first. The laptop answers a repeat with what it did the first time, so nothing is decided twice and nobody is asked again. A refusal of a repeat proves nothing, so the phone then asks for the task: a note that no longer waits was decided, and the task shows how. Only a note that still waits after 75 seconds was never decided by that request. The phone says so, and the user can decide anew from the note itself. The signature is only in the app's memory. If iOS ends the app meanwhile, the phone knows the operation, the task and the approval's ID from its storage, and asks for the task in the same way.
 
 **The phone's approval keys.** The name of a new key is saved before the laptop hears of it, once the user has confirmed its first use. The phone deletes a key only when it has the laptop's signed word that the key neither counts nor waits, when the laptop is forgotten or paired again, or at the start if no record names it.
 

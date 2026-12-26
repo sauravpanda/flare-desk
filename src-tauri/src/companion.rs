@@ -71,6 +71,8 @@ pub struct Limits {
     /// How long digits to compare are shown without a newer answer that this
     /// phone's approval key still waits.
     pub digits: Duration,
+    /// How often to repeat a decision about a note that has no answer.
+    pub repeat: Duration,
     /// How long the laptop may still accept a signed request that was held up
     /// on the way: its own 60 seconds, `MAX_AGE`, and some more to be sure.
     pub valid: Duration,
@@ -90,6 +92,7 @@ impl Default for Limits {
             ask_every: Duration::from_secs(1),
             ask_for: Duration::from_secs(150),
             digits: Duration::from_secs(8),
+            repeat: Duration::from_secs(5),
             valid: Duration::from_secs(75),
             goodbye: Duration::from_secs(5),
         }
@@ -1243,6 +1246,7 @@ impl Companion {
             stream: AtomicU64::new(0),
             asking: Mutex::default(),
             comparing: Mutex::default(),
+            deciding: Mutex::default(),
         };
         Ok(Self {
             link: Arc::new(link),
@@ -1489,6 +1493,9 @@ struct Link {
     asking: Mutex<Option<JoinHandle<()>>>,
     /// Waits to take the digits off the screen.
     comparing: Mutex<Option<JoinHandle<()>>>,
+    /// The decision about a note that has no answer, to repeat it exactly. Only
+    /// here, because it holds the approval's signature.
+    deciding: Mutex<Option<Deciding>>,
 }
 /// What became of an unanswered request.
 enum Checked {
@@ -1794,6 +1801,9 @@ impl Link {
             _ if decided_in(o).is_some() => shown(o, Delivery::Sending),
             _ => shown(o, Delivery::Checking),
         });
+        if operation.is_none() {
+            *self.deciding.lock().unwrap() = None;
+        }
         let (id, device) = (self.client.host_id.clone(), self.client.device.clone());
         let host = self.host.clone();
         blocking(move || {
@@ -2203,7 +2213,7 @@ fn listed(view: &mut View, summary: &RemoteSummary) {
 }
 #[path = "companion_approving.rs"]
 mod approving;
-use approving::{approval_key, decided_in};
+use approving::{approval_key, decided_in, Deciding};
 pub use approving::{Approving, Decision};
 #[cfg(test)]
 #[path = "companion_tests.rs"]

@@ -279,10 +279,14 @@ async fn a_laptop_for_the_simulator() {
         }
         if !there("approval") && !real.host.busy() {
             words += 1;
-            write(
-                "approval",
-                &real.proposes(&shared, &format!("lead-{words}.md")),
-            );
+            let task = real.proposes(&shared, &format!("lead-{words}.md"));
+            let store = real.host.store.lock().unwrap();
+            // With both warnings, to see that they fit.
+            let marked = "UPDATE approvals SET data=json_set(data,'$.unrequested',json('true'),\
+                 '$.withoutReading',json('true')) WHERE json_extract(data,'$.taskId')=?1";
+            assert_eq!(store.db.execute(marked, [&task]).unwrap(), 1);
+            drop(store);
+            write("approval", &task);
         }
         // Lets a phone approve, but not as fast as nobody could compare digits.
         let phones = real.host.store.lock().unwrap().devices().unwrap();
