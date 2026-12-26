@@ -176,6 +176,8 @@ pub fn grant_root(path: &str) -> Result<(PathBuf, String), String> {
 #[derive(Debug)]
 pub struct Folder {
     root: PathBuf,
+    /// What the user typed, which alone can open a hidden file.
+    typed: Option<String>,
 }
 impl Folder {
     pub fn open(grant: &Grant) -> Result<Self, String> {
@@ -188,7 +190,59 @@ impl Folder {
         if root != Path::new(&grant.root) || !root.is_dir() {
             return Err("The shared folder moved. Share it again.".into());
         }
-        Ok(Self { root })
+        Ok(Self { root, typed: None })
+    }
+    /// Lets `read` open the hidden files that this message names. Only for text
+    /// the user typed on this device: anything else could be planted.
+    pub fn asked(mut self, typed: Option<&str>) -> Self {
+        self.typed = typed.map(Into::into);
+        self
+    }
+    /// Whether a resolved path is a hidden file or folder, or is inside one. The
+    /// shared folder itself may be: the user picked it.
+    fn is_hidden(&self, full: &Path) -> bool {
+        let inside = full.strip_prefix(&self.root).unwrap_or(full);
+        inside
+            .components()
+            .any(|part| part.as_os_str().as_encoded_bytes().starts_with(b"."))
+    }
+    /// Whether the user's message names this hidden file by the path it really
+    /// has. The name of a link to it is not enough: the user may not know where
+    /// the link goes.
+    fn is_asked_for(&self, full: &Path) -> bool {
+        let words: Vec<&str> = self
+            .typed
+            .iter()
+            .flat_map(|t| t.split_whitespace())
+            .collect();
+        (0..words.len()).any(|last| {
+            names_ending_at(&words, last).any(|words| {
+                let name = trimmed(&words);
+                self.resolve_existing(name).is_ok_and(|file| file == full)
+                    && self.is_real_path(name, full)
+            })
+        })
+    }
+    /// Whether `name` is where `full` really is, and not a link to it. Case
+    /// doesn't matter, as on most disks.
+    fn is_real_path(&self, name: &str, full: &Path) -> bool {
+        let name: PathBuf = Path::new(&self.normalize(name)).components().collect();
+        let name = name.strip_prefix(".").unwrap_or(&name);
+        name.to_string_lossy().to_lowercase() == self.display(full).to_lowercase()
+    }
+    /// A folder to list or search. Hidden ones never are, not even by name: that
+    /// would show more than the one file the user can ask for.
+    fn resolve_folder(&self, path: &str) -> Result<PathBuf, String> {
+        let dir = self.resolve_existing(path)?;
+        if self.is_hidden(&dir) {
+            return Err(format!(
+                "\"{path}\" is hidden. Hidden folders can't be listed or searched."
+            ));
+        }
+        if !dir.is_dir() {
+            return Err(format!("\"{path}\" is a file; use read_file."));
+        }
+        Ok(dir)
     }
     fn outside(path: &str) -> String {
         format!("\"{path}\" is outside the shared folder.")
@@ -270,10 +324,7 @@ impl Folder {
             .unwrap_or_else(|_| full.to_string_lossy().into_owned())
     }
     pub fn list(&self, path: &str) -> Result<Value, String> {
-        let dir = self.resolve_existing(path)?;
-        if !dir.is_dir() {
-            return Err(format!("\"{path}\" is a file; use read_file."));
-        }
+        let dir = self.resolve_folder(path)?;
         let mut entries: Vec<_> = std::fs::read_dir(&dir)
             .map_err(|_| format!("\"{path}\" cannot be listed."))?
             .filter_map(Result::ok)
@@ -302,10 +353,7 @@ impl Folder {
         Ok(json!({"path": self.display(&dir), "entries": entries, "truncated": truncated}))
     }
     pub fn search(&self, query: &str, path: &str) -> Result<Value, String> {
-        let dir = self.resolve_existing(path)?;
-        if !dir.is_dir() {
-            return Err(format!("\"{path}\" is a file; use read_file."));
-        }
+        let dir = self.resolve_folder(path)?;
         let needle = query.to_lowercase();
         let mut matches = Vec::new();
         let mut visited = 0usize;
@@ -371,6 +419,11 @@ impl Folder {
         max_tokens: Option<usize>,
     ) -> Result<Value, String> {
         let file = self.resolve_existing(path)?;
+        if self.is_hidden(&file) && !self.is_asked_for(&file) {
+            return Err(format!(
+                "\"{path}\" is hidden. It can only be read if the user's message names it by its path."
+            ));
+        }
         if !file.is_file() {
             return Err(format!("\"{path}\" is a folder; use list_files."));
         }
@@ -413,11 +466,11 @@ impl Folder {
         let mut named = Named::default();
         for last in 0..words.len() {
             // The longest name ending here first: "meeting notes.md", "notes.md".
-            let found = (last.saturating_sub(3)..=last).find_map(|first| {
-                let words = words[first..=last].join(" ");
+            let found = names_ending_at(&words, last).find_map(|words| {
                 let name = file_name_in(&words)?;
                 let file = self.resolve_existing(name).ok()?;
-                file.is_file().then(|| self.display(&file))
+                let linked = self.is_hidden(&file) && !self.is_real_path(name, &file);
+                (file.is_file() && !linked).then(|| self.display(&file))
             });
             let unresolved = || file_name_in(words[last]).filter(|name| is_document(name));
             if let Some(file) = found {
@@ -639,17 +692,25 @@ impl Named {
         }
     }
 }
+/// What could be a file name with up to three spaces that ends at the word
+/// `last`, the longest first.
+fn names_ending_at<'a>(words: &'a [&str], last: usize) -> impl Iterator<Item = String> + 'a {
+    (last.saturating_sub(3)..=last).map(move |first| words[first..=last].join(" "))
+}
 /// The file name in `words`, without the punctuation around it, if it has the
 /// shape of one.
 fn file_name_in(words: &str) -> Option<&str> {
+    let name = trimmed(words);
+    (name.contains('/') || Path::new(name).extension().is_some()).then_some(name)
+}
+fn trimmed(words: &str) -> &str {
     let name = words
         .trim_start_matches(|c: char| !c.is_alphanumeric() && !"._".contains(c))
         .trim_end_matches(|c: char| !c.is_alphanumeric());
-    let name = ["'s", "\u{2019}s"]
+    ["'s", "\u{2019}s"]
         .iter()
         .find_map(|s| name.strip_suffix(s))
-        .unwrap_or(name);
-    (name.contains('/') || Path::new(name).extension().is_some()).then_some(name)
+        .unwrap_or(name)
 }
 /// Whether a name can only be meant as a document. "node.js", "example.com" and
 /// "3.5" have an extension too, and are no reason to say that a file is missing.
