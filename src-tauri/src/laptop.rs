@@ -444,6 +444,7 @@ impl Laptops {
 pub mod commands {
     use super::*;
     use tauri::{AppHandle, Emitter, Manager};
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 
     pub fn start(app: &tauri::App, host: Arc<Host>) {
         let Ok(data) = app.path().app_data_dir() else {
@@ -471,6 +472,18 @@ pub mod commands {
         let laptops = app.try_state::<Arc<Laptops>>();
         let laptops = laptops.ok_or_else(|| Reason::from(Problem::Storage))?;
         Ok(laptops.inner().clone())
+    }
+    /// The question before Face ID, which the page can neither write nor answer.
+    /// Waits for the user, so not on the main thread. Sending an approval, which
+    /// comes with the laptop's part, uses it.
+    #[allow(dead_code)]
+    pub fn confirm(app: &AppHandle, question: &str) -> bool {
+        let (yes, no) = ("Approve".to_string(), "Cancel".to_string());
+        app.dialog()
+            .message(question)
+            .title("Approve this note?")
+            .buttons(MessageDialogButtons::OkCancelCustom(yes, no))
+            .blocking_show()
     }
     #[tauri::command]
     pub async fn companion_status(app: AppHandle) -> Result<Status, Reason> {

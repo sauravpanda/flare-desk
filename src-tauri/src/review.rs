@@ -22,7 +22,7 @@ pub struct Review {
     pub laptop: String,
     pub folder: String,
     pub approval: RemoteApproval,
-    /// What the system asks above Face ID.
+    /// What the system asks before Face ID or the passcode.
     pub question: String,
     /// The note or a name has characters that can't be seen, or that change the
     /// order of the text around them.
@@ -71,16 +71,26 @@ impl Review {
         }
         Ok(())
     }
-    /// Asks the user with Face ID or the passcode, and signs this copy. Waits
-    /// for the answer, so it needs a blocking thread.
+    /// Asks the user twice, and signs this copy. Waits for the answers, so it
+    /// needs a blocking thread.
+    ///
+    /// `confirm` shows the question in a dialog of the system. Face ID alone
+    /// shows no text, so without the dialog only the page would say what is
+    /// approved.
     pub fn sign(
         &self,
+        confirm: impl FnOnce(&str) -> bool,
         keys: &dyn KeyStore,
         key: &KeyId,
         host: &str,
         device: &str,
         operation: &str,
     ) -> Result<RemoteApprove, Problem> {
+        // Nothing to ask for without a key.
+        keys.public_key(key).map_err(Problem::ApprovalKey)?;
+        if !confirm(&self.question) {
+            return Err(Problem::ApprovalKey(KeyError::Cancelled));
+        }
         let sign = |text: &[u8]| keys.sign(key, text, Consent::Ask(&self.question));
         RemoteApprove::sign::<KeyError>(host, device, operation, &self.folder, &self.approval, sign)
             .map_err(Problem::ApprovalKey)

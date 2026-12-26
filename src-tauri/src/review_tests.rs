@@ -107,7 +107,14 @@ fn the_user_is_asked_for_what_is_signed() {
     let public = keys.create(&key).unwrap();
     let review = review();
     let signed = review
-        .sign(&keys, &key, HOST, DEVICE, "operation-1")
+        .sign(
+            |text| text == review.question,
+            &keys,
+            &key,
+            HOST,
+            DEVICE,
+            "operation-1",
+        )
         .unwrap();
     assert_eq!(
         *keys.asked.lock().unwrap(),
@@ -127,7 +134,7 @@ fn the_user_is_asked_for_what_is_signed() {
 fn nothing_is_signed_without_the_user() {
     let keys = InMemory::default();
     let key = KeyId::new(KeyRole::Approval, "key-1").unwrap();
-    let sign = || review().sign(&keys, &key, HOST, DEVICE, "operation-1");
+    let sign = || review().sign(|_| true, &keys, &key, HOST, DEVICE, "operation-1");
     // Turning the passcode off deletes the key. Nobody is asked then.
     assert_eq!(sign(), Err(Problem::ApprovalKey(KeyError::Missing)));
     assert!(keys.asked.lock().unwrap().is_empty());
@@ -139,8 +146,17 @@ fn nothing_is_signed_without_the_user() {
     // The phone's own key can't approve.
     let device = KeyId::new(KeyRole::Device, "key-1").unwrap();
     keys.create(&device).unwrap();
-    let result = review().sign(&keys, &device, HOST, DEVICE, "operation-1");
+    let result = review().sign(|_| true, &keys, &device, HOST, DEVICE, "operation-1");
     assert_eq!(result, Err(Problem::ApprovalKey(KeyError::WrongUse)));
+}
+#[test]
+fn face_id_comes_only_after_a_yes_to_the_question() {
+    let keys = InMemory::default();
+    let key = KeyId::new(KeyRole::Approval, "key-1").unwrap();
+    keys.create(&key).unwrap();
+    let result = review().sign(|_| false, &keys, &key, HOST, DEVICE, "operation-1");
+    assert_eq!(result, Err(Problem::ApprovalKey(KeyError::Cancelled)));
+    assert!(keys.asked.lock().unwrap().is_empty());
 }
 #[test]
 fn a_name_cant_rewrite_the_question() {
@@ -165,4 +181,21 @@ fn characters_that_cant_be_seen_are_reported() {
     assert!(!hidden(
         |t| t.approvals[0].content = "a\r\n\t👩\u{200d}💻 ש\u{200f}".into()
     ));
+}
+/// The page has a sentence for each of these words.
+#[test]
+fn each_failure_of_the_approval_key_has_its_own_word() {
+    use KeyError::*;
+    for (error, word) in [
+        (Cancelled, "cancelled"),
+        (Refused, "not-recognized"),
+        (LockedOut, "locked-out"),
+        (NoPasscode, "no-passcode"),
+        (Missing, "approval-key-gone"),
+        (Damaged, "approval-key-gone"),
+        (Unavailable(-1), "approval-key"),
+    ] {
+        let reason = crate::laptop::Reason::from(Problem::ApprovalKey(error));
+        assert_eq!(serde_json::to_value(reason).unwrap(), word);
+    }
 }
