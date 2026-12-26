@@ -15,6 +15,11 @@ mod export;
 #[cfg(all(desktop, any(test, debug_assertions)))]
 #[allow(dead_code)]
 mod gateway;
+// Reading Gmail isn't finished, so release builds don't contain it.
+#[cfg(all(target_os = "macos", any(test, debug_assertions)))]
+mod gmail;
+#[cfg(all(target_os = "macos", any(test, debug_assertions)))]
+mod gmail_auth;
 mod host;
 #[cfg(test)]
 mod http_tests;
@@ -483,6 +488,10 @@ pub fn run() {
             if let Ok(host) = &initialized {
                 phone_access(app, host.clone());
             }
+            #[cfg(all(target_os = "macos", debug_assertions, not(test)))]
+            if let Err(error) = gmail::commands::start(app) {
+                eprintln!("Gmail is off: {error}");
+            }
             #[cfg(all(mobile, debug_assertions))]
             if let Ok(host) = &initialized {
                 laptop::commands::start(app, host.clone());
@@ -556,6 +565,18 @@ pub fn run() {
             phones::phones_ask_folder,
             #[cfg(all(desktop, debug_assertions))]
             phones::phones_stop_folder,
+            #[cfg(all(target_os = "macos", debug_assertions, not(test)))]
+            gmail::commands::gmail_status,
+            #[cfg(all(target_os = "macos", debug_assertions, not(test)))]
+            gmail::commands::gmail_set_client,
+            #[cfg(all(target_os = "macos", debug_assertions, not(test)))]
+            gmail::commands::gmail_remove_client,
+            #[cfg(all(target_os = "macos", debug_assertions, not(test)))]
+            gmail::commands::gmail_sign_in,
+            #[cfg(all(target_os = "macos", debug_assertions, not(test)))]
+            gmail::commands::gmail_cancel,
+            #[cfg(all(target_os = "macos", debug_assertions, not(test)))]
+            gmail::commands::gmail_disconnect,
             #[cfg(all(mobile, debug_assertions))]
             laptop::commands::companion_status,
             #[cfg(all(mobile, debug_assertions))]

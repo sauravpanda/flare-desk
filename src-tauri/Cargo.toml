@@ -56,8 +56,13 @@ qrcode = { version = "0.14", default-features = false }
 libc = "0.2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-# The login keychain, which holds this laptop's identity for paired phones.
+# The login keychain, which holds this laptop's identity for paired phones and
+# the key for Gmail.
 security-framework = "3.7"
+# Both are already in the tree. The first opens the browser for Google's
+# sign-in, the second reads the encoding that Google uses.
+objc2 = "0.6"
+base64 = "0.22"
 
 [target.'cfg(target_os = "ios")'.dependencies]
 # Already in the tree via wry; used to let the webview draw under the safe areas.
