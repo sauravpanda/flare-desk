@@ -489,14 +489,26 @@ fn a_style_is_read_once_however_often_the_parser_repeats_it() {
 fn formats(count: usize) -> String {
     (0..count).map(|i| format!("<b a{i}>")).collect()
 }
+/// How long this thread has worked. Unlike a clock, it doesn't count the time in
+/// which a busy computer did something else.
+fn worked() -> Duration {
+    let mut time = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: it only writes to `time`, which lives until it returns.
+    let result = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut time) };
+    assert_eq!(result, 0);
+    Duration::new(time.tv_sec as u64, time.tv_nsec as u32)
+}
 /// All parts share one limit.
 #[test]
 fn many_slow_parts_take_no_longer_than_one() {
     let slow = format!("{}{}", formats(450), "<p>x".repeat(2000));
     let parts: Vec<_> = (0..99).map(|_| part("text/html", &slow)).collect();
-    let started = Instant::now();
+    let before = worked();
     let mail = read(json!({"mimeType": "multipart/mixed", "parts": parts}));
-    assert!(started.elapsed() < Duration::from_secs(8) && mail.cut);
+    assert!(worked() - before < Duration::from_secs(8) && mail.cut);
     // Nothing is left for a part after the time is up.
     let mut found = Found {
         attachments: Vec::new(),
@@ -578,9 +590,9 @@ fn hostile_messages_take_no_longer_than_others() {
             scope.spawn(move || {
                 for text in texts {
                     for kind in ["text/plain", "text/html"] {
-                        let started = Instant::now();
+                        let before = worked();
                         read(part(kind, text));
-                        let took = started.elapsed();
+                        let took = worked() - before;
                         assert!(
                             took < Duration::from_secs(8),
                             "{kind}: {:?}",

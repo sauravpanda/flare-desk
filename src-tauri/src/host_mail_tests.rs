@@ -336,7 +336,7 @@ async fn a_phone_never_reaches_mail() {
     assert_eq!(room.desk.google.count("list"), 0);
     assert!(!room.prompt().contains(BODY));
 
-    // A conversation with mail isn't there for a phone, whatever it sends.
+    // A conversation with mail looks deleted to a phone, whatever it sends.
     let mine = room.ask(None, "What did Alex say about the invoice?").await;
     let id = &mine.conversation_id;
     let last = room.conversation(id).messages.pop().unwrap().id;
@@ -344,7 +344,7 @@ async fn a_phone_never_reaches_mail() {
         let refused = room
             .host
             .submit_remote("phone", &request(Some(id), after), |_| Ok(()));
-        assert_eq!(refused.unwrap_err(), ErrorCode::NotFound);
+        assert_eq!(refused.unwrap_err(), ErrorCode::Deleted);
     }
 }
 

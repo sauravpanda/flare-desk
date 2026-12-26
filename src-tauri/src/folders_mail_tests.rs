@@ -57,7 +57,12 @@ impl Laptop {
 
 #[tokio::test]
 async fn a_folder_does_not_tell_a_phone_that_a_conversation_used_mail() {
-    let (garden, laptop) = (Garden::new(), Laptop::on().await);
+    // It sends more at once than a phone may.
+    let limits = Limits {
+        burst: 100.0,
+        ..Limits::default()
+    };
+    let (garden, laptop) = (Garden::new(), Laptop::with(limits).await);
     let _desk = laptop.gets_mail().await;
     let phone = laptop.phone();
     let shared = laptop.shares(&garden, "Garden");
@@ -75,29 +80,45 @@ async fn a_folder_does_not_tell_a_phone_that_a_conversation_used_mail() {
     let task = &shown.summary.id;
     laptop.asks_about_mail(laptop.conversation_of(task)).await;
 
-    let before = laptop.history();
-    let steps = laptop.seen.lock().unwrap().len();
+    let deleted = laptop.submit("Hi").id;
+    laptop.stop(&deleted).await;
+    let deleted = laptop.conversation_of(&deleted).id;
+    laptop.store().delete(&deleted).unwrap();
+
     let last = laptop.said_in(task).pop().unwrap().id;
-    let unknown = shown.messages.last().unwrap().id.clone();
+    let earlier = shown.messages.last().unwrap().id.clone();
     // Allowed, not allowed, unknown and none.
     let folders = [Some(shared.id), Some(kitchen.id), Some(id()), None];
-    for folder_id in folders {
-        for after in [&last, &unknown] {
-            let mut answers = Vec::new();
-            for conversation in [shown.summary.conversation_id.clone(), id()] {
-                let next = RemoteSubmit {
-                    folder_id: folder_id.clone(),
-                    conversation_id: Some(conversation),
-                    after: Some(after.clone()),
-                    ..submission("And who else?", None)
-                };
-                let answer = laptop.submits(&phone, &next).await;
-                assert_eq!(answer.error(), ErrorCode::NotFound, "{folder_id:?}");
-                answers.push((answer.status, answer.body));
+    for busy in [true, false] {
+        let running = busy.then(|| laptop.submit("Something long").id);
+        if let Some(running) = &running {
+            eventually("it runs", || laptop.state(running) == Status::Running).await;
+        }
+        let before = laptop.history();
+        for folder_id in &folders {
+            for after in [&last, &earlier] {
+                let mut answers = Vec::new();
+                for conversation in [&shown.summary.conversation_id, &deleted] {
+                    let next = RemoteSubmit {
+                        folder_id: folder_id.clone(),
+                        conversation_id: Some(conversation.clone()),
+                        after: Some(after.clone()),
+                        ..submission("And who else?", None)
+                    };
+                    let answer = laptop.submits(&phone, &next).await;
+                    assert_eq!(answer.error(), ErrorCode::Deleted, "{busy} {folder_id:?}");
+                    answers.push((answer.status, answer.body));
+                }
+                assert_eq!(answers[0], answers[1]);
             }
-            assert_eq!(answers[0], answers[1]);
+        }
+        assert_eq!(laptop.history(), before);
+        if let Some(running) = running {
+            laptop.stop(&running).await;
         }
     }
+    let before = laptop.history();
+    let steps = laptop.seen.lock().unwrap().len();
     // Its own message from before did arrive, so it looks deleted, whether it is
     // sent again, with other words too, or asked about.
     let other = RemoteSubmit {

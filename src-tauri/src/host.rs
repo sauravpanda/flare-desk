@@ -193,7 +193,10 @@ impl Host {
         if let Some(existing) = store.task_by_key(&key).map_err(unavailable)? {
             // The user has asked for their mail there since. To a phone, that is
             // the same as if they had deleted it.
-            if hidden(&store, &existing).map_err(unavailable)? {
+            if store
+                .used_mail(&existing.conversation_id)
+                .map_err(unavailable)?
+            {
                 return Err(ErrorCode::Deleted);
             }
             // Whichever phone it is now: the one that asked may have paired again.
@@ -208,7 +211,11 @@ impl Host {
             Some(id) => id.clone(),
             None => conversation_of(&key),
         };
-        if store.is_deleted(&id).map_err(unavailable)? {
+        // One where the user asked for their mail looks the same to a phone, also
+        // while the laptop is busy.
+        if store.is_deleted(&id).map_err(unavailable)?
+            || store.used_mail(&id).map_err(unavailable)?
+        {
             return Err(ErrorCode::Deleted);
         }
         self.healthy().map_err(unavailable)?;
@@ -230,10 +237,6 @@ impl Host {
                 updated_at: 0,
             },
         };
-        // A conversation with mail in it doesn't exist for a phone.
-        if uses_mail(&snapshot.tasks, &conversation.id) {
-            return Err(ErrorCode::NotFound);
-        }
         if let Some(folder) = &request.folder_id {
             // One answer for every folder it may not use, so that it doesn't
             // learn which ones exist.
@@ -906,7 +909,10 @@ impl Host {
         let approval = store.find_approval(id).map_err(unavailable)?;
         let approval = approval.ok_or(ErrorCode::NotFound)?;
         let task = store.task(&approval.task_id).map_err(unavailable)?;
-        if hidden(store, &task).map_err(unavailable)? {
+        if store
+            .used_mail(&task.conversation_id)
+            .map_err(unavailable)?
+        {
             return Err(ErrorCode::NotFound);
         }
         if approval.state == "pending" {
@@ -1843,14 +1849,6 @@ impl Host {
         self.persist(task, c, Some(Status::Failed), "mail")?;
         Ok(false)
     }
-}
-/// Whether this task's conversation isn't there for a phone.
-fn hidden(store: &Store, task: &Task) -> Result<bool, String> {
-    let conversation = &task.conversation_id;
-    Ok(uses_mail(
-        &store.snapshot_of(conversation)?.tasks,
-        conversation,
-    ))
 }
 /// Whether the user ever asked for their mail in this conversation.
 pub fn uses_mail(tasks: &[Task], conversation: &str) -> bool {

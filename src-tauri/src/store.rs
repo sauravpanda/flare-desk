@@ -232,6 +232,14 @@ impl Store {
         let row = self.db.query_row(sql, [conversation], |r| r.get(0));
         row.map_err(err)
     }
+    /// Whether the user ever asked for their mail in this conversation. Reads
+    /// none of what was said in it.
+    pub fn used_mail(&self, conversation: &str) -> Result<bool, String> {
+        let sql = "SELECT EXISTS(SELECT 1 FROM tasks
+             WHERE json_extract(data,'$.conversationId')=?1 AND json_extract(data,'$.mail'))";
+        let row = self.db.query_row(sql, [conversation], |r| r.get(0));
+        row.map_err(err)
+    }
     pub fn grant(&self, id: &str) -> Result<Grant, String> {
         let raw: String = self
             .db
