@@ -390,7 +390,10 @@ async fn an_answer_that_a_page_had_dropped_is_cleared_too() {
     laptop.says(&["420 euros, wallaby.", END]);
     laptop.asks_about_mail(before.clone()).await;
     let with_mail = laptop.conversation_of(&first);
-    for (copy, last) in [(before, true), (with_mail, false)] {
+    // It dropped the answer before that too, which didn't come from mail.
+    let mut oldest = before;
+    oldest.messages.truncate(1);
+    for (copy, last) in [(oldest, true), (with_mail, false)] {
         laptop.says(&["Fine.", END]);
         let next = laptop.typed(copy, "Go on");
         laptop.host.submit(next).unwrap();
