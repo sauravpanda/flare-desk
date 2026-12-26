@@ -18,6 +18,7 @@ import {
   FileX,
   Flame,
   Laptop,
+  Scissors,
   Square,
   Wrench,
 } from "lucide-react";
@@ -37,7 +38,7 @@ import {
   type RemoteSummary,
   type RemoteTask,
 } from "./host/companion";
-import { markdownComponents, useFollowEnd } from "./MessageList";
+import { cutOffNote, markdownComponents, useFollowEnd } from "./MessageList";
 import { fileList } from "./ToolActivity";
 
 const REFRESH_MS = 10_000;
@@ -702,6 +703,47 @@ function Forget({ name }: { name: string }) {
 }
 
 /** For a person with a real iPhone. docs/real-device-test.md has the steps. */
+/**
+ * For a person with an iPhone, without a laptop. The page notices that it is
+ * hidden in the same way as when it drops the connection to a laptop, so this
+ * shows whether an approval would be lost while iOS asks for the passcode.
+ */
+function ApprovalKeyTest() {
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  async function test() {
+    let left = false;
+    const look = () => {
+      left ||= document.visibilityState === "hidden";
+    };
+    setBusy(true);
+    setText("");
+    document.addEventListener("visibilitychange", look);
+    const result = await lockTest.approvalKey().then(
+      () => "As it should be: the key signed once, and it is deleted.",
+      (error: unknown) => `Not signed: ${String(error)}`,
+    );
+    document.removeEventListener("visibilitychange", look);
+    setText(
+      `${result} ${left ? "Meanwhile the app counted as left, which would end an approval." : "The app stayed open the whole time."}`,
+    );
+    setBusy(false);
+  }
+  return (
+    <>
+      <button
+        type="button"
+        className="secondary"
+        disabled={busy}
+        onClick={() => void test()}
+      >
+        Debug: test an approval key
+      </button>
+      <p role="status">{text}</p>
+    </>
+  );
+}
+
 function LockTest() {
   const [report, setReport] = useState<LockReport | null>(null);
   const { busy, error, run } = useAction();
@@ -754,6 +796,7 @@ function LockTest() {
       </button>
       <p role="status">{text}</p>
       <Alert text={error} />
+      <ApprovalKeyTest />
     </section>
   );
 }
@@ -992,6 +1035,12 @@ const RemoteMessageItem = memo(
           {m.interrupted && !working && (
             <small className="interrupted">Response interrupted</small>
           )}
+          {m.cutOff && (
+            <p className="no-write">
+              <Scissors size={12} aria-hidden="true" />
+              <span>{cutOffNote}</span>
+            </p>
+          )}
           {m.withheld && (
             <p className="no-write">
               <FileX size={12} aria-hidden="true" />
@@ -1022,7 +1071,8 @@ const RemoteMessageItem = memo(
     prev.message.interrupted === next.message.interrupted &&
     prev.message.failed === next.message.failed &&
     prev.message.unreadFile === next.message.unreadFile &&
-    prev.message.withheld === next.message.withheld,
+    prev.message.withheld === next.message.withheld &&
+    prev.message.cutOff === next.message.cutOff,
 );
 
 /** What the laptop's own card says about a note, for the user to weigh. */
@@ -1402,7 +1452,12 @@ function TaskScreen({
         <ScreenTitle>{summary?.title ?? "Task"}</ScreenTitle>
         <p role="status">
           On {name}
-          {summary && ` · ${stateNames[summary.state]}`}
+          {summary &&
+            ` · ${
+              summary.state === "completed" && task?.messages.at(-1)?.cutOff
+                ? "Stopped at the length limit"
+                : stateNames[summary.state]
+            }`}
         </p>
       </div>
       <div className="main-content" ref={scroller}>

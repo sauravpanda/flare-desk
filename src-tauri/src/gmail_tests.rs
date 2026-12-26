@@ -882,9 +882,10 @@ async fn disconnecting_revokes_the_key_and_deletes_it_also_without_google() {
     desk.gmail.remove_client().await.unwrap();
     assert!(desk.vault.items.lock().unwrap().is_empty());
 
-    // A key that is already dead counts as revoked. No answer doesn't.
+    // Only a success counts. That Google doesn't know a token says nothing
+    // about other access.
     for (status, body, revoked) in [
-        (400, json!({"error": "invalid_token"}), true),
+        (400, json!({"error": "invalid_token"}), false),
         (400, json!({"error": "invalid_request"}), false),
         (503, json!({}), false),
     ] {
@@ -949,10 +950,168 @@ async fn a_disconnect_that_finds_no_keychain_leaves_no_access_in_memory() {
     let desk = Desk::connected().await;
     assert!(desk.gmail.state.lock().unwrap().access.is_some());
     *desk.vault.refuse.lock().unwrap() = Some("names");
+    desk.google.say("revoke", 503, json!({}));
     let done = desk.gmail.disconnect().await.unwrap();
     assert!(!done.revoked && !done.deleted);
     assert!(desk.gmail.state.lock().unwrap().access.is_none());
     assert!(desk.gmail.access().await.is_err());
+    // Trying again can still end the access.
+    desk.google.usual("revoke");
+    let done = desk.gmail.disconnect().await.unwrap();
+    assert!(done.revoked && !done.deleted);
+    assert_eq!(desk.google.last("revoke")["token"], ACCESS);
+}
+
+const KEY: &str = "account:alex@example.com";
+
+#[tokio::test]
+async fn a_note_about_an_old_key_does_not_outlive_it() {
+    // The old key goes by hand, with or without the app looking in between.
+    for looked in [true, false] {
+        let mut desk = Desk::connected().await;
+        *desk.vault.refuse.lock().unwrap() = Some("read delete");
+        let done = desk.gmail.disconnect().await.unwrap();
+        assert!(done.revoked && !done.deleted);
+        assert!(desk.folder.unfinished().exists());
+        desk.vault.items.lock().unwrap().remove(KEY);
+        *desk.vault.refuse.lock().unwrap() = None;
+        desk.gmail = desk.reopened();
+        if looked {
+            assert_eq!(desk.gmail.status().await.unwrap().account, None);
+            assert!(!desk.folder.unfinished().exists());
+        }
+        assert_eq!(desk.agree().await.account.as_deref(), Some(ALEX));
+        desk.gmail = desk.reopened();
+        let status = desk.gmail.status().await.unwrap();
+        assert_eq!((status.leftover, status.expired), (None, false));
+        assert!(desk.gmail.access().await.is_ok());
+        // What Google confirmed for the old key says nothing about this one.
+        desk.google.say("revoke", 503, json!({}));
+        let asked = desk.google.count("revoke");
+        assert!(!desk.gmail.disconnect().await.unwrap().revoked);
+        assert_eq!(desk.google.count("revoke"), asked + 1);
+    }
+}
+
+#[tokio::test]
+async fn a_note_that_can_not_be_removed_stops_the_sign_in() {
+    let desk = Desk::new().await;
+    desk.gmail.set_client(ID, SECRET).await.unwrap();
+    // A folder in its place can't be removed as a file.
+    std::fs::create_dir(desk.folder.unfinished()).unwrap();
+    let status = desk.agree().await;
+    assert_eq!(status.account, None);
+    assert!(status.problem.unwrap().contains("own folder"));
+    assert!(!desk.vault.has(KEY));
+    assert_eq!(desk.google.last("revoke")["token"], REFRESH);
+}
+
+#[tokio::test]
+async fn a_missing_key_is_not_called_ended_without_asking_google() {
+    for (status, revoked) in [(200, true), (503, false)] {
+        let desk = Desk::connected().await;
+        desk.vault.items.lock().unwrap().remove(KEY);
+        desk.google.say("revoke", status, json!({}));
+        let done = desk.gmail.disconnect().await.unwrap();
+        assert_eq!((done.revoked, done.deleted), (revoked, true));
+        assert_eq!(desk.google.last("revoke")["token"], ACCESS);
+    }
+    // With no token at all, nothing can be confirmed.
+    let desk = Desk::connected().await;
+    let gmail = desk.reopened();
+    gmail.status().await.unwrap();
+    desk.vault.items.lock().unwrap().remove(KEY);
+    assert!(!gmail.disconnect().await.unwrap().revoked);
+    assert_eq!(desk.google.count("revoke"), 0);
+    // Nor when nothing was connected.
+    assert!(!gmail.disconnect().await.unwrap().revoked);
+    assert_eq!(desk.google.count("revoke"), 0);
+}
+
+/// Connected, but the sign-in has run out.
+async fn run_out() -> Desk {
+    let mut desk = Desk::connected().await;
+    desk.gmail = desk.reopened();
+    desk.google
+        .say("token", 400, json!({"error": "invalid_grant"}));
+    assert!(desk.gmail.access().await.is_err());
+    desk.google.usual("token");
+    desk
+}
+
+#[tokio::test]
+async fn access_from_a_failed_renewal_is_ended_by_the_disconnect() {
+    for cancelled in [false, true] {
+        // How Google answers the first and the second request to end it.
+        for (first, second) in [(200, 503), (503, 200), (503, 503)] {
+            let desk = run_out().await;
+            desk.google.say("revoke", first, json!({}));
+            if cancelled {
+                let gmail = desk.gmail.clone();
+                *desk.vault.meanwhile.lock().unwrap() = Some(Box::new(move || gmail.stop()));
+            } else {
+                *desk.vault.refuse.lock().unwrap() = Some("write");
+            }
+            let page = desk.opened().await;
+            let query = format!("state={}&code={CODE}", param(&page, "state"));
+            visit(&page, &query).await;
+            desk.google.asked("revoke", 1).await;
+            desk.gmail.cancel().await;
+            desk.ended().await;
+            *desk.vault.refuse.lock().unwrap() = None;
+            *desk.vault.meanwhile.lock().unwrap() = None;
+            desk.google.say("revoke", second, json!({}));
+            let done = desk.gmail.disconnect().await.unwrap();
+            assert!(done.deleted);
+            assert_eq!(done.revoked, first == 200 || second == 200);
+            assert_eq!(desk.google.last("revoke")["token"], REFRESH);
+        }
+    }
+}
+
+#[tokio::test]
+async fn ending_access_to_another_account_says_nothing_about_this_one() {
+    let desk = run_out().await;
+    *desk.google.address.lock().unwrap() = "sam@example.com";
+    let status = desk.agree().await;
+    assert!(status.problem.unwrap().contains("another account"));
+    assert_eq!(desk.google.count("revoke"), 1);
+    desk.google.say("revoke", 503, json!({}));
+    assert!(!desk.gmail.disconnect().await.unwrap().revoked);
+    assert_eq!(desk.google.count("revoke"), 2);
+}
+
+#[tokio::test]
+async fn the_placeholder_is_never_sent_as_a_key() {
+    let desk = Desk::connected().await;
+    let items = &desk.vault.items;
+    items.lock().unwrap().insert(KEY.into(), ENDED.into());
+    let done = desk.reopened().disconnect().await.unwrap();
+    assert!(!done.revoked && done.deleted);
+    assert_eq!(desk.google.count("revoke"), 0);
+}
+
+#[tokio::test]
+async fn quitting_while_a_disconnect_waits_does_not_lose_it() {
+    let desk = run_out().await;
+    let held = desk.google.hold.acquire().await.unwrap();
+    let page = desk.opened().await;
+    let query = format!("state={}&code={CODE}", param(&page, "state"));
+    let asked = desk.google.count("token");
+    visit(&page, &query).await;
+    desk.google.asked("token", asked + 1).await;
+    let gmail = desk.gmail.clone();
+    let leaving = tokio::spawn(async move { gmail.disconnect().await });
+    while !desk.folder.unfinished().exists() {
+        assert!(!leaving.is_finished());
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(!leaving.is_finished());
+    let status = desk.reopened().status().await.unwrap();
+    assert_eq!(status.leftover, Some(Leftover { revoked: false }));
+    drop(held);
+    leaving.await.unwrap().unwrap();
+    assert!(!desk.folder.unfinished().exists());
 }
 
 #[tokio::test]
@@ -976,6 +1135,10 @@ async fn a_new_key_that_can_not_be_stored_is_ended() {
         let after = gmail.status().await.unwrap();
         assert!(after.expired && after.problem == Some(said));
         assert!(gmail.access().await.is_err());
+        // The disconnect goes on with the new key, not with the old one.
+        *desk.vault.refuse.lock().unwrap() = None;
+        assert_eq!(gmail.disconnect().await.unwrap().revoked, status == 200);
+        assert_eq!(desk.google.last("revoke")["token"], "next-key");
     }
 }
 

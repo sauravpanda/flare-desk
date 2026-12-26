@@ -66,6 +66,21 @@ describe("SSE decoding", () => {
       ),
     ).resolves.toBeUndefined();
   });
+  it.each([
+    ["length", 1],
+    ["stop", 0],
+  ])("tells a reply that ended with %s apart", async (reason, times) => {
+    const cutOff = vi.fn();
+    await consumeStream(
+      stream(
+        `data: {"choices":[{"delta":{"content":"and"},"finish_reason":"${reason}"}]}\n\n`,
+      ),
+      () => {},
+      undefined,
+      cutOff,
+    );
+    expect(cutOff).toHaveBeenCalledTimes(times);
+  });
   it("reports truncated responses without silently marking them complete", async () => {
     await expect(
       consumeStream(

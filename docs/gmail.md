@@ -100,9 +100,9 @@ In the Keychain, the app always deletes an item and makes a new one. It never ch
 
 After a restart, a follow-up says that the emails have to be fetched again.
 
-**Disconnect** revokes the token at Google first. If Google can't be reached, everything here is still deleted. The app always says whether Google ended the access, and if not, that it has to be removed on Google's [connections page](https://myaccount.google.com/connections). If the Keychain doesn't give out the key, the access token in memory is used to revoke, and the key is deleted without reading it.
+**Disconnect** revokes the token at Google first. If Google can't be reached, everything here is still deleted. The app always says whether Google ended the access, and if not, that it has to be removed on Google's [connections page](https://myaccount.google.com/connections). Only a success from Google counts as ended, now or in an earlier try. An answer that it doesn't know the token doesn't count, and neither does having no token to send. If the key is missing or the Keychain doesn't give it out, a token in memory is used to revoke, and the key is deleted without reading it.
 
-If the key can't be deleted, the account is shown as not disconnected completely, also after a restart. A small file in the app's data folder remembers that, and nothing about the account. The key isn't used any more, and the user can try again.
+If the key can't be deleted, the account is shown as not disconnected completely, also after a restart. A small file in the app's data folder remembers that, and nothing about the account. It is written before anything else, and goes with the key. If the key was deleted by hand, the next start or the next sign-in removes the file. A sign-in fails if it can't. The key isn't used any more, and the user can try again.
 
 Then it clears, from every conversation that used mail, the records and every answer from the first use of mail on, because later answers may repeat it. The user's own questions stay. Finally the database is compacted, so the old text isn't left in its free space. Backups and notes the user saved are outside its reach, and the app says so.
 
