@@ -129,12 +129,28 @@ fn an_approval_key_asks_the_user_for_every_signature() {
     ask("Create a.md").unwrap();
     ask("Create b.md").unwrap();
     assert_eq!(*store.asked.lock().unwrap(), ["Create a.md", "Create b.md"]);
-    store
-        .refuse
-        .store(true, std::sync::atomic::Ordering::SeqCst);
-    assert_eq!(ask("Create c.md"), Err(KeyError::Refused));
+    for refused in [KeyError::Refused, KeyError::Cancelled, KeyError::LockedOut] {
+        *store.refuse.lock().unwrap() = Some(refused);
+        assert_eq!(ask("Create c.md"), Err(refused));
+    }
     // Saying no leaves the key as it was.
     assert_eq!(store.public_key(&id), Ok(public));
+}
+#[test]
+fn each_answer_to_the_question_for_the_user_has_its_own_meaning() {
+    use KeyError::*;
+    for (code, meaning) in [
+        (-1, Refused),
+        (-2, Cancelled),
+        (-4, Cancelled),
+        (-9, Cancelled),
+        (-5, NoPasscode),
+        (-8, LockedOut),
+        (-1004, Refused),
+        (-1020, Unavailable(-1020)),
+    ] {
+        assert_eq!(presence_error(code), meaning, "{code}");
+    }
 }
 #[test]
 fn a_platform_without_a_store_refuses_everything() {

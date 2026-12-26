@@ -142,6 +142,20 @@ export type RemoteApproval = {
     | "unknown"
     | null;
 };
+/**
+ * One note as the host keeps it for the user to read. The host signs this copy
+ * and nothing newer, so this is what has to be on the screen.
+ */
+export type NoteReview = {
+  id: string;
+  task: string;
+  laptop: string;
+  folder: string;
+  approval: RemoteApproval;
+  /** What the system asks above Face ID. */
+  question: string;
+  hiddenCharacters: boolean;
+};
 export type RemoteTask = RemoteSummary & {
   messages: RemoteMessage[];
   approvals: RemoteApproval[];
@@ -298,6 +312,12 @@ class Laptop {
   dismissNotice = () => invoke<void>("companion_dismiss_notice");
   refresh = () => invoke<void>("companion_refresh");
   older = () => invoke<void>("companion_older");
+  review = (approval: string) =>
+    invoke<NoteReview>("companion_review", { approval });
+  endReview = () => invoke<void>("companion_end_review");
+  /** Asks the user with Face ID or the passcode. */
+  approve = (review: string) => invoke<void>("companion_approve", { review });
+  deny = (review: string) => invoke<void>("companion_deny", { review });
   stop = (task: string) => invoke<void>("companion_stop", { task });
   /** `after`: the conversation, and the last message the user saw there. */
   send = (text: string, after: [string, string] | null) =>

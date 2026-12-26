@@ -561,6 +561,151 @@ test("says what has to happen on the laptop, without offering it here", async ({
   await expect(page.getByText(/too long for the phone/)).toBeVisible();
 });
 
+const waitingNote = {
+  id: "a1",
+  kind: "write-note",
+  state: "pending",
+  target: "lead.md",
+  content: `Robin leads.\n${"A line of the note.\n".repeat(80)}The end.`,
+  replacesFile: false,
+  withoutReading: true,
+  unrequested: true,
+  readFiles: ["team.md"],
+  laptopOnly: null as string | null,
+};
+async function openReview(phone: Phone) {
+  const { page } = phone;
+  phone.status.laptop = view({
+    tasks: [summary("t1", "Write it down", "waiting-for-approval")],
+  });
+  phone.conversations = {
+    t1: {
+      folder: "Project (in Work)",
+      messages: [message("m1", "user", "Write")],
+      approvals: [{ ...waitingNote }],
+    },
+  };
+  phone.answers.companion_review = {
+    id: "r1",
+    task: "t1",
+    laptop: "studio",
+    folder: "Project (in Work)",
+    approval: { ...waitingNote },
+    question: "Create “lead.md” in “Project (in Work)” on “studio”",
+    hiddenCharacters: false,
+  };
+  await phone.openLaptop();
+  await page.getByRole("button", { name: /Write it down/ }).click();
+  await button(page, "Read the note").click();
+  await expect(
+    page.getByRole("heading", { name: "Create this note?" }),
+  ).toBeFocused();
+}
+
+test("shows the whole note before asking, and approves what it showed", async ({
+  page,
+}) => {
+  const phone = new Phone(page);
+  await openReview(phone);
+  expect(phone.commands("companion_review")).toEqual([
+    { command: "companion_review", args: { approval: "a1" } },
+  ]);
+  const screen = page.locator(".note-review");
+  for (const text of [
+    "lead.md",
+    "Project (in Work)",
+    "studio",
+    "Robin leads.",
+    "The last message doesn’t clearly ask for a note.",
+    "Written after reading team.md.",
+    "Written without reading any file in the folder.",
+  ])
+    await expect(screen).toContainText(text);
+  // The buttons come after the end of the note, which has no box of its own.
+  const approve = button(page, "Approve");
+  await expect(approve).not.toBeInViewport();
+  const note = screen.locator("pre");
+  expect(
+    await note.evaluate((el) => el.scrollHeight - el.clientHeight),
+  ).toBeLessThanOrEqual(0);
+  // Each way the question can end is told, and none approves anything.
+  for (const [problem, text] of [
+    ["cancelled", /You didn’t confirm it/],
+    ["not-recognized", /recognized you/],
+    ["locked-out", /too many wrong tries/],
+    ["no-passcode", /needs a phone with a passcode/],
+    ["approval-key-gone", /key for approving is gone/],
+  ] as const) {
+    phone.refuse.companion_approve = problem;
+    await approve.click();
+    await expect(page.getByRole("alert")).toHaveText(text);
+  }
+  delete phone.refuse.companion_approve;
+  await approve.click();
+  await expect(
+    page.getByRole("heading", { name: "Write it down" }),
+  ).toBeFocused();
+  const asked = phone.commands("companion_approve");
+  expect(asked).toHaveLength(6);
+  expect(asked[5].args).toEqual({ review: "r1" });
+  expect(phone.commands("companion_end_review")).toHaveLength(1);
+});
+
+test("a note that changed on the laptop can't be approved from the old screen", async ({
+  page,
+}) => {
+  const phone = new Phone(page);
+  await openReview(phone);
+  const screen = page.locator(".note-review");
+  // More of the conversation changes nothing about the note.
+  await phone.change((s) =>
+    s.laptop.task.messages.push(message("m2", "assistant", "Soon")),
+  );
+  await expect(button(page, "Approve")).toBeEnabled();
+  await phone.change((s) => (s.laptop.live = false));
+  await expect(button(page, "Approve")).toBeDisabled();
+  await phone.change((s) => {
+    s.laptop.live = true;
+    s.laptop.task.approvals[0].content = "Someone else leads.";
+  });
+  await expect(page.getByRole("alert")).toHaveText(/This note has changed/);
+  await expect(screen).toContainText("Robin leads.");
+  await expect(screen).not.toContainText("Someone else leads.");
+  await expect(button(page, "Approve")).toHaveCount(0);
+  await expect(button(page, "Don’t create it")).toHaveCount(0);
+  await phone.change((s) => (s.laptop.task.approvals[0].state = "denied"));
+  await expect(page.getByRole("alert")).toHaveText(/already decided/);
+  await button(page, "Back to the task").click();
+  await expect(
+    page.getByRole("heading", { name: "Write it down" }),
+  ).toBeVisible();
+  expect(phone.commands("companion_approve")).toHaveLength(0);
+});
+
+test("a note is refused without Face ID, and hidden characters are named", async ({
+  page,
+}) => {
+  const phone = new Phone(page);
+  await openReview(phone);
+  await expect(page.getByText(/can’t be seen/)).toHaveCount(0);
+  await button(page, "Back to the task").click();
+  phone.answers.companion_review = {
+    ...(phone.answers.companion_review as object),
+    id: "r2",
+    hiddenCharacters: true,
+  };
+  await button(page, "Read the note").click();
+  await expect(page.getByText(/can’t be seen/)).toBeVisible();
+  await button(page, "Don’t create it").click();
+  await expect(
+    page.getByRole("heading", { name: "Write it down" }),
+  ).toBeVisible();
+  expect(phone.commands("companion_deny").map((c) => c.args)).toEqual([
+    { review: "r2" },
+  ]);
+  expect(phone.commands("companion_approve")).toHaveLength(0);
+});
+
 test("each problem with the laptop says what to do", async ({ page }) => {
   const phone = new Phone(page);
   phone.status.laptop = view({ tasks: [] });

@@ -19,6 +19,7 @@ use crate::{
         RemoteChanged, RemoteError, RemoteRevoked, RemoteState, RemoteSubmit, RemoteSummary,
         RemoteTask, RemoteTasks, RemoteUpdate, Request, UpdateNeeded, PROTOCOL,
     },
+    review::Review,
     store::Store,
 };
 use reqwest::{header, Method, Response, StatusCode};
@@ -121,6 +122,9 @@ pub enum Problem {
     TooLarge,
     /// This phone's key can't be used.
     Key(KeyError),
+    /// The user wasn't there to approve, or the key for approving can't be
+    /// used. Nothing was approved.
+    ApprovalKey(KeyError),
     /// This phone's storage failed.
     Storage,
     /// The code isn't one this version can use, or the phone's name isn't one
@@ -1161,6 +1165,8 @@ pub struct Companion {
     /// Where streams run, so that `watch` works from any thread.
     runtime: tokio::runtime::Handle,
     watching: Mutex<Watching>,
+    /// The note the user is reading before approving it.
+    review: Mutex<Option<Arc<Review>>>,
 }
 #[derive(Default)]
 struct Watching {
@@ -1227,6 +1233,7 @@ impl Companion {
             link: Arc::new(link),
             runtime: tokio::runtime::Handle::current(),
             watching: Mutex::default(),
+            review: Mutex::default(),
         })
     }
     pub fn view(&self) -> watch::Receiver<View> {
@@ -1262,6 +1269,7 @@ impl Companion {
         Ok(())
     }
     pub fn unwatch(&self) {
+        self.end_review();
         let mut watching = self.watching.lock().unwrap();
         self.stop(&mut watching);
         watching.task = None;
@@ -1294,6 +1302,24 @@ impl Companion {
             self.watch(&task)?;
         }
         refreshed
+    }
+    /// Keeps the approval as it is shown now, for the user to read and approve.
+    /// There is one at a time.
+    pub fn review(&self, approval: &str) -> Result<Arc<Review>, Problem> {
+        let review = Arc::new(Review::of(&self.link.view.borrow(), approval)?);
+        *self.review.lock().unwrap() = Some(review.clone());
+        Ok(review)
+    }
+    pub fn end_review(&self) {
+        *self.review.lock().unwrap() = None;
+    }
+    /// The copy on the screen, if the laptop still waits for exactly that.
+    pub fn reviewed(&self, review: &str) -> Result<Arc<Review>, Problem> {
+        let kept = self.review.lock().unwrap().clone();
+        let kept = kept.filter(|kept| kept.id == review);
+        let kept = kept.ok_or(Problem::Refused(ErrorCode::ApprovalChanged))?;
+        kept.still_waits(&self.link.view.borrow())?;
+        Ok(kept)
     }
     /// Stops a task. When no answer came, the view says whether it is known to
     /// have arrived, and nothing is sent again without `send_again`.

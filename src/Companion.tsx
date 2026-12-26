@@ -29,6 +29,7 @@ import {
   type LaptopNotice,
   type LaptopView,
   type LockReport,
+  type NoteReview,
   type PairingStage,
   type RemoteApproval,
   type RemoteMessage,
@@ -84,6 +85,19 @@ function explain(error: unknown, laptop = "the laptop") {
     busy: `${laptop} is working on another task, or this conversation waits for an answer there. Send it when that is done.`,
     "conversation-changed": `This conversation has changed on ${laptop}. Read it, then send again.`,
     "too-large": "This is too long to send.",
+    "approval-changed": `This note has changed on ${laptop}. Go back and read it again.`,
+    "already-decided": "This note was already decided.",
+    cancelled: "You didn’t confirm it. Nothing was approved.",
+    "not-recognized":
+      "Neither Face ID nor the passcode recognized you. Nothing was approved.",
+    "locked-out":
+      "There were too many wrong tries. Nothing was approved. Lock the phone, unlock it with your passcode, and try again.",
+    "no-passcode":
+      "Approving needs a phone with a passcode. Set one in the iPhone’s Settings.",
+    "approval-key-gone":
+      "This phone’s key for approving is gone. That happens when the passcode is turned off. Nothing was approved. Set up approving again.",
+    "approval-key":
+      "This phone’s key for approving can’t be used. Nothing was approved. Try again.",
     unsettled: "Settle the request before this one first.",
   };
   return (
@@ -903,13 +917,42 @@ const RemoteMessageItem = memo(
     prev.message.withheld === next.message.withheld,
 );
 
+/** What the laptop's own card says about a note, for the user to weigh. */
+function NoteFacts({ approval }: { approval: RemoteApproval }) {
+  return (
+    <>
+      {approval.unrequested && (
+        <p className="approval-warning">
+          <AlertTriangle size={13} aria-hidden="true" />
+          <span>The last message doesn’t clearly ask for a note.</span>
+        </p>
+      )}
+      {!!approval.readFiles?.length && (
+        <p className="approval-source">
+          Written after reading {fileList(approval.readFiles)}.
+        </p>
+      )}
+      {approval.withoutReading && (
+        <p className="approval-warning">
+          <AlertTriangle size={13} aria-hidden="true" />
+          <span>Written without reading any file in the folder.</span>
+        </p>
+      )}
+    </>
+  );
+}
+
 function PendingApproval({
   approval,
   laptop,
+  onReview,
 }: {
   approval: RemoteApproval;
   laptop: string;
+  onReview: (review: NoteReview) => void;
 }) {
+  const { busy, error, run } = useAction(laptop);
+  const here = approval.laptopOnly === null;
   const why = {
     "not-allowed": "This phone may not approve notes.",
     "needs-key": "This phone isn’t set up to approve yet.",
@@ -918,14 +961,17 @@ function PendingApproval({
     "folder-not-shared": "The folder is no longer shared.",
     "not-offered": "",
     unknown: "",
-  }[approval.laptopOnly ?? "not-allowed"];
+  }[approval.laptopOnly ?? "unknown"];
+  const title = here ? "A note waits for you" : `Approve this on ${laptop}`;
   return (
-    <section className="approval-card" aria-label={`Approve this on ${laptop}`}>
+    <section className="approval-card" aria-label={title}>
       <header>
         <FilePen size={16} aria-hidden="true" />
         <div>
-          <strong>Approve this on {laptop}</strong>
-          <small>{why}</small>
+          <strong>{title}</strong>
+          <small>
+            {here ? "Nothing is written until you approve it." : why}
+          </small>
         </div>
       </header>
       {approval.kind === "write-note" && (
@@ -933,36 +979,172 @@ function PendingApproval({
           <p className="approval-source">
             {approval.replacesFile ? "Replaces" : "Creates"} {approval.target}
           </p>
-          {approval.unrequested && (
-            <p className="approval-warning">
-              <AlertTriangle size={13} aria-hidden="true" />
-              <span>The last message doesn’t clearly ask for a note.</span>
-            </p>
+          {!here && (
+            <>
+              <NoteFacts approval={approval} />
+              <pre>{approval.content}</pre>
+            </>
           )}
-          {!!approval.readFiles?.length && (
-            <p className="approval-source">
-              Written after reading {fileList(approval.readFiles)}.
-            </p>
-          )}
-          {approval.withoutReading && (
-            <p className="approval-warning">
-              <AlertTriangle size={13} aria-hidden="true" />
-              <span>Written without reading any file in the folder.</span>
-            </p>
-          )}
-          <pre>{approval.content}</pre>
         </>
       )}
+      {here && (
+        <div className="approval-actions">
+          <button
+            type="button"
+            className="approve"
+            disabled={busy}
+            onClick={() =>
+              void run(async () =>
+                onReview(await pairedLaptop!.review(approval.id)),
+              )
+            }
+          >
+            Read the note
+          </button>
+        </div>
+      )}
+      <Alert text={error} />
     </section>
+  );
+}
+
+/** Why the laptop doesn't wait for this copy any more, if it doesn't. */
+function reviewEnded(
+  { approval, folder }: NoteReview,
+  task: RemoteTask | null,
+): string {
+  if (!task) return "";
+  const now = task.approvals.find((a) => a.id === approval.id);
+  if (now && now.state !== "pending") return "already-decided";
+  const same =
+    JSON.stringify(now) === JSON.stringify(approval) && task.folder === folder;
+  return same ? "" : "approval-changed";
+}
+
+/**
+ * The whole note, before the user approves it. Everything here comes from the
+ * copy that the host signs, not from the laptop's newest answer.
+ */
+function ReviewScreen({
+  review,
+  laptop,
+  onBack,
+}: {
+  review: NoteReview;
+  laptop: LaptopView;
+  onBack: () => void;
+}) {
+  const { approval, folder } = review;
+  const [asking, setAsking] = useState(false);
+  const { busy, error, run } = useAction(review.laptop);
+  // Not while deciding: the user's own answer ends it too.
+  const ended = busy ? "" : reviewEnded(review, laptop.task);
+  const reachable = laptop.connection === "connected" && laptop.live;
+  const decide = (approve: boolean) =>
+    void run(async () => {
+      setAsking(approve);
+      try {
+        await (approve
+          ? pairedLaptop!.approve(review.id)
+          : pairedLaptop!.deny(review.id));
+        onBack();
+      } finally {
+        setAsking(false);
+      }
+    });
+  const facts = [
+    ["File", approval.target],
+    ["Folder", folder],
+    ["On", review.laptop],
+  ];
+  return (
+    <>
+      <div className="companion-top">
+        <button
+          type="button"
+          className="companion-back"
+          disabled={busy}
+          onClick={onBack}
+        >
+          <ArrowLeft size={16} aria-hidden="true" /> Back to the task
+        </button>
+        <ScreenTitle>Create this note?</ScreenTitle>
+      </div>
+      <div className="main-content">
+        <div className="companion-body note-review">
+          <dl>
+            {facts.map(([label, value]) => (
+              <div key={label}>
+                <dt>{label}</dt>
+                <dd>
+                  <bdi>{value}</bdi>
+                </dd>
+              </div>
+            ))}
+          </dl>
+          <NoteFacts approval={approval} />
+          {review.hiddenCharacters && (
+            <p className="approval-warning">
+              <AlertTriangle size={13} aria-hidden="true" />
+              <span>
+                Some characters here can’t be seen or change the order of the
+                text. It may not say what it seems to.
+              </span>
+            </p>
+          )}
+          <section aria-label="The whole note">
+            {approval.content.trim() ? (
+              <pre>{approval.content}</pre>
+            ) : (
+              <p>The note is empty.</p>
+            )}
+          </section>
+          {/* After the note, so that its end was on the screen. */}
+          {ended ? (
+            <Alert text={explain(ended, review.laptop)} />
+          ) : (
+            <>
+              {laptop.connection !== "connected" && (
+                <ConnectionLine laptop={laptop} />
+              )}
+              <Alert text={error} />
+              <p role="status">
+                {asking && "Waiting for Face ID or your passcode…"}
+              </p>
+              <div className="approval-actions">
+                <button
+                  type="button"
+                  className="approve"
+                  disabled={busy || !reachable}
+                  onClick={() => decide(true)}
+                >
+                  Approve
+                </button>
+                <button
+                  type="button"
+                  className="deny"
+                  disabled={busy || !reachable}
+                  onClick={() => decide(false)}
+                >
+                  Don’t create it
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+      </div>
+    </>
   );
 }
 
 function Conversation({
   task,
   laptop,
+  onReview,
 }: {
   task: RemoteTask;
   laptop: LaptopView;
+  onReview: (review: NoteReview) => void;
 }) {
   const { name } = laptop;
   const last = task.messages.at(-1);
@@ -1006,7 +1188,12 @@ function Conversation({
           task.approvals
             .filter((a) => a.state === "pending")
             .map((a) => (
-              <PendingApproval key={a.id} approval={a} laptop={name} />
+              <PendingApproval
+                key={a.id}
+                approval={a}
+                laptop={name}
+                onReview={onReview}
+              />
             ))
         )}
         {task.error && !task.needsReview && (
@@ -1041,6 +1228,7 @@ function TaskScreen({
   changed,
   onBack,
   onOpen,
+  onReview,
 }: {
   id: string;
   laptop: LaptopView;
@@ -1048,6 +1236,7 @@ function TaskScreen({
   changed: boolean;
   onBack: () => void;
   onOpen: OpenTask;
+  onReview: (review: NoteReview) => void;
 }) {
   const { name } = laptop;
   const scroller = useRef<HTMLDivElement>(null);
@@ -1080,7 +1269,7 @@ function TaskScreen({
       </div>
       <div className="main-content" ref={scroller}>
         {task ? (
-          <Conversation task={task} laptop={laptop} />
+          <Conversation task={task} laptop={laptop} onReview={onReview} />
         ) : (
           <p className="companion-body" role="status">
             {notShownText(laptop)}
@@ -1135,12 +1324,14 @@ export default function Companion() {
     setOpen(task);
     setChanged(changed);
   };
+  const [review, setReview] = useState<NoteReview | null>(null);
   const [returnTo, setReturnTo] = useState<string | null>(null);
   const usable = !!laptop && !pairing && !needsPairing(laptop);
   const id = laptop?.laptop;
   const task = usable && laptop.connection !== "forgotten" ? open : null;
   // Pairing, or losing the laptop, closes what was open.
   if (open && status && !task) setOpen(null);
+  if (review && status && review.task !== task) setReview(null);
   useEffect(() => {
     if (!task) return;
     void pairedLaptop!.show(task).catch(() => {});
@@ -1170,6 +1361,18 @@ export default function Companion() {
     };
   }, [listing, id]);
 
+  if (laptop && task && review?.task === task)
+    return (
+      <ReviewScreen
+        key={review.id}
+        review={review}
+        laptop={laptop}
+        onBack={() => {
+          setReview(null);
+          void pairedLaptop!.endReview().catch(() => {});
+        }}
+      />
+    );
   if (laptop && task)
     return (
       <TaskScreen
@@ -1178,6 +1381,7 @@ export default function Companion() {
         laptop={laptop}
         changed={changed}
         onOpen={openTask}
+        onReview={setReview}
         onBack={() => {
           setReturnTo(task);
           setOpen(null);

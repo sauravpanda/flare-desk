@@ -10,6 +10,7 @@ use crate::{
     host::Host,
     keys::{KeyError, KeyStore, Protection},
     remote::UpdateNeeded,
+    review::Review,
 };
 use serde::Serialize;
 use std::{
@@ -41,6 +42,16 @@ impl From<Problem> for Reason {
             Problem::TooLarge => "too-large",
             Problem::Key(KeyError::Unsupported) => "no-key-store",
             Problem::Key(_) => "key",
+            Problem::ApprovalKey(error) => match error {
+                KeyError::Cancelled => "cancelled",
+                KeyError::Refused => "not-recognized",
+                KeyError::LockedOut => "locked-out",
+                KeyError::NoPasscode => "no-passcode",
+                // Turning the passcode off deletes it.
+                KeyError::Missing | KeyError::Damaged => "approval-key-gone",
+                KeyError::Unsupported => "no-key-store",
+                _ => "approval-key",
+            },
             Problem::Storage => "storage",
             Problem::BadCode => "bad-code",
             Problem::BadName => "bad-name",
@@ -371,6 +382,13 @@ impl Laptops {
     pub async fn send_again(&self, operation: &str) -> Result<Sent, Reason> {
         Ok(self.paired().await?.send_again(operation).await?)
     }
+    pub async fn review(&self, approval: &str) -> Result<Arc<Review>, Reason> {
+        Ok(self.paired().await?.review(approval)?)
+    }
+    pub async fn end_review(&self) -> Result<(), Reason> {
+        self.paired().await?.end_review();
+        Ok(())
+    }
     pub async fn renew(&self) -> Result<(), Reason> {
         Ok(self.paired().await?.renew().await?)
     }
@@ -512,6 +530,14 @@ pub mod commands {
     #[tauri::command]
     pub async fn companion_dismiss(app: AppHandle, operation: String) -> Result<(), Reason> {
         laptops(&app)?.dismiss(&operation).await
+    }
+    #[tauri::command]
+    pub async fn companion_review(app: AppHandle, approval: String) -> Result<Review, Reason> {
+        Ok((*laptops(&app)?.review(&approval).await?).clone())
+    }
+    #[tauri::command]
+    pub async fn companion_end_review(app: AppHandle) -> Result<(), Reason> {
+        laptops(&app)?.end_review().await
     }
     #[tauri::command]
     pub async fn companion_renew(app: AppHandle) -> Result<(), Reason> {
