@@ -3,10 +3,11 @@
 use crate::gmail_auth::{Google, OAuthClient, Problem, Secret, Waiting};
 use serde::Serialize;
 use std::{
+    path::PathBuf,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
-use tokio::sync::{oneshot, Mutex as AsyncMutex};
+use tokio::sync::{oneshot, Mutex as AsyncMutex, Notify};
 
 const SIGN_IN_TIME: Duration = Duration::from_secs(5 * 60);
 /// A new access token is fetched when the old one has less left than this.
@@ -18,15 +19,22 @@ pub trait Vault: Send + Sync {
     /// The names of what is stored. Never asks the user for anything.
     fn names(&self) -> Result<Vec<String>, String>;
     fn read(&self, name: &str) -> Result<Secret, String>;
-    /// Adds or replaces.
+    /// Makes a new item, never one that is there already: whoever made that
+    /// one could have let others read it. If this fails, the old one may be gone.
     fn write(&self, name: &str, value: &Secret) -> Result<(), String>;
-    /// Removing what isn't there succeeds.
+    /// Removing what isn't there succeeds. Never asks the user for the secret.
     fn delete(&self, name: &str) -> Result<(), String>;
 }
 const CLIENT: &str = "client";
 /// The account's address follows, so that it can be shown without reading the
 /// token, which macOS may ask the user about.
 const ACCOUNT: &str = "account:";
+/// Stored instead of a key that no longer works, so that the account is still
+/// known. Google takes it for a key that has expired.
+const ENDED: &str = "ended";
+const CANCELLED: &str = "The sign-in was cancelled.";
+const STILL_THERE: &str = "Disconnecting Gmail didn’t finish. Disconnect it again first.";
+const NOT_REVOKED: &str = "Google didn’t confirm that the access has ended. Remove it at myaccount.google.com/connections.";
 
 /// What the page may know. Never a token, a code or the client's secret.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -38,15 +46,35 @@ pub struct Status {
     /// The account's sign-in no longer works.
     pub expired: bool,
     pub signing_in: bool,
-    /// Why the last sign-in failed.
+    /// What went wrong last.
     pub problem: Option<String>,
+    /// The user disconnected the account, but its key couldn't be deleted.
+    pub leftover: Option<Leftover>,
 }
-/// How a disconnect ended. Everything here is deleted either way.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct Leftover {
+    /// Google confirmed that the access has ended.
+    pub revoked: bool,
+}
+/// How a disconnect ended.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Disconnected {
     /// Google confirmed that the access has ended.
     pub revoked: bool,
+    /// The key is gone from this Mac.
+    pub deleted: bool,
+}
+/// A sign-in, from the click until nothing of it is left to clean up.
+struct Attempt {
+    id: u64,
+    /// Dropping it ends the wait. Gone once the user has cancelled.
+    cancel: Option<oneshot::Sender<()>>,
+}
+/// Why a sign-in failed, and whether access that Google gave has ended.
+struct Failed {
+    problem: String,
+    revoked: bool,
 }
 #[derive(Default)]
 struct State {
@@ -56,8 +84,10 @@ struct State {
     account: Option<String>,
     expired: bool,
     problem: Option<String>,
-    /// The sign-in under way. Dropping it ends the wait.
-    attempt: Option<(u64, oneshot::Sender<()>)>,
+    leftover: Option<Leftover>,
+    /// The next one can't start before this one is cleaned up: its late end at
+    /// Google would end the new access too.
+    attempt: Option<Attempt>,
     attempts: u64,
     access: Option<(Secret, Instant)>,
 }
@@ -65,6 +95,9 @@ type OpenPage = Box<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
 pub struct Gmail {
     pub(crate) google: Google,
     vault: Arc<dyn Vault>,
+    /// There from the start of a disconnect until the key is deleted. A file,
+    /// because the Keychain may be what fails. It says whether Google confirmed.
+    unfinished: PathBuf,
     /// Opens a page in the user's browser.
     open: OpenPage,
     sign_in_time: Duration,
@@ -74,21 +107,26 @@ pub struct Gmail {
     /// Held while the stored key changes or is used to get an access token, so
     /// that nothing brings back a key that a disconnect has just deleted.
     changing: AsyncMutex<()>,
+    /// Told whenever a sign-in has ended.
+    ended: Notify,
 }
 impl Gmail {
     pub fn new(
         google: Google,
         vault: Arc<dyn Vault>,
+        unfinished: PathBuf,
         open: impl Fn(&str) -> Result<(), String> + Send + Sync + 'static,
     ) -> Self {
         Self {
             google,
             vault,
+            unfinished,
             open: Box::new(open),
             sign_in_time: SIGN_IN_TIME,
             pause: crate::gmail_api::PAUSE,
             state: Mutex::default(),
             changing: AsyncMutex::default(),
+            ended: Notify::new(),
         }
     }
     async fn vault<T: Send + 'static>(
@@ -112,6 +150,10 @@ impl Gmail {
             state.client = names.iter().any(|name| name == CLIENT);
             let account = names.iter().find_map(|name| name.strip_prefix(ACCOUNT));
             state.account = account.map(String::from);
+            let note = std::fs::read(&self.unfinished).ok();
+            state.leftover = note.filter(|_| account.is_some()).map(|note| Leftover {
+                revoked: note == b"revoked",
+            });
         }
         Ok(())
     }
@@ -122,8 +164,9 @@ impl Gmail {
             client: state.client,
             account: state.account.clone(),
             expired: state.expired,
-            signing_in: state.attempt.is_some(),
+            signing_in: state.attempt.as_ref().is_some_and(|a| a.cancel.is_some()),
             problem: state.problem.clone(),
+            leftover: state.leftover,
         })
     }
     /// Stores the user's own Google client. Not while an account is connected:
@@ -142,8 +185,12 @@ impl Gmail {
         self.load().await?;
         self.no_account()?;
         let stored = serde_json::json!({ "id": id, "secret": secret }).to_string();
-        self.vault(move |vault| vault.write(CLIENT, &Secret::new(stored)))
-            .await?;
+        let stored = self.vault(move |vault| vault.write(CLIENT, &Secret::new(stored)));
+        if let Err(error) = stored.await {
+            // The old one may be gone.
+            self.state.lock().unwrap().loaded = false;
+            return Err(error);
+        }
         let mut state = self.state.lock().unwrap();
         state.client = true;
         state.problem = None;
@@ -189,24 +236,37 @@ impl Gmail {
             if !state.client {
                 return Err("Enter your Google client first.".into());
             }
+            if state.leftover.is_some() {
+                return Err(STILL_THERE.into());
+            }
             if state.account.is_some() && !state.expired {
                 return Err("Gmail is already connected.".into());
             }
-            if state.attempt.is_some() {
-                return Err("A sign-in is already open in your browser.".into());
+            match &state.attempt {
+                Some(Attempt { cancel: None, .. }) => {
+                    return Err(
+                        "The last sign-in is still being cancelled. Try again in a moment.".into(),
+                    )
+                }
+                Some(_) => return Err("A sign-in is already open in your browser.".into()),
+                None => {}
             }
             state.problem = None;
             state.attempts += 1;
             let (cancel, cancelled) = oneshot::channel();
-            state.attempt = Some((state.attempts, cancel));
-            (state.attempts, cancelled)
+            let id = state.attempts;
+            state.attempt = Some(Attempt {
+                id,
+                cancel: Some(cancel),
+            });
+            (id, cancelled)
         };
         let ready = async {
             let client = self.client().await?;
             let waiting = Waiting::start().await?;
             let page = waiting.page(&self.google, &client)?;
             if !self.current(id) {
-                return Err("The sign-in was cancelled.".into());
+                return Err(CANCELLED.into());
             }
             (self.open)(&page)?;
             Ok::<_, String>((client, waiting))
@@ -214,7 +274,7 @@ impl Gmail {
         let (client, waiting) = match ready.await {
             Ok(ready) => ready,
             Err(error) => {
-                self.finish(id, None);
+                self.finish(None);
                 return Err(error);
             }
         };
@@ -222,7 +282,7 @@ impl Gmail {
         tokio::spawn(async move {
             let (verifier, redirect) = (waiting.verifier.clone(), waiting.redirect.clone());
             let code = tokio::select! {
-                _ = cancelled => return,
+                _ = cancelled => return gmail.finish(None),
                 code = tokio::time::timeout(gmail.sign_in_time, waiting.code()) => {
                     code.unwrap_or(Err(Problem::TimedOut))
                 }
@@ -233,9 +293,17 @@ impl Gmail {
                         .connect(id, &client, &code, &verifier, &redirect)
                         .await
                 }
-                Err(problem) => Err(problem.to_string()),
+                Err(problem) => Err(Failed {
+                    problem: problem.to_string(),
+                    revoked: true,
+                }),
             };
-            gmail.finish(id, connected.err());
+            let current = gmail.current(id);
+            gmail.finish(connected.err().and_then(|failed| match failed {
+                Failed { problem, revoked } if !revoked => Some(format!("{problem} {NOT_REVOKED}")),
+                // The user knows that they cancelled it.
+                failed => current.then_some(failed.problem),
+            }));
         });
         Ok(())
     }
@@ -248,7 +316,7 @@ impl Gmail {
         code: &Secret,
         verifier: &Secret,
         redirect: &str,
-    ) -> Result<(), String> {
+    ) -> Result<(), Failed> {
         let say = |problem: Problem| problem.to_string();
         let tokens = self
             .google
@@ -258,6 +326,10 @@ impl Gmail {
                 // Here it is the code that Google didn't take.
                 Problem::Expired => say(Problem::Unexpected),
                 other => say(other),
+            })
+            .map_err(|problem| Failed {
+                problem,
+                revoked: true,
             })?;
         let stored = async {
             if !tokens.only_read() {
@@ -270,44 +342,93 @@ impl Gmail {
             let address = self.google.address(&tokens.access).await.map_err(say)?;
             let _changing = self.changing.lock().await;
             if !self.current(id) {
-                return Err("The sign-in was cancelled.".into());
+                return Err(CANCELLED.into());
             }
             let before = self.state.lock().unwrap().account.clone();
+            let renewed = before.is_some();
             if before.is_some_and(|before| before != address) {
                 return Err(
                     "That is another account. To change accounts, disconnect Gmail first.".into(),
                 );
             }
             let name = format!("{ACCOUNT}{address}");
-            self.vault(move |vault| vault.write(&name, &refresh))
+            let writing = name.clone();
+            self.vault(move |vault| vault.write(&writing, &refresh))
                 .await?;
-            let mut state = self.state.lock().unwrap();
-            state.account = Some(address);
-            state.expired = false;
-            state.access = Some((tokens.access.clone(), Instant::now() + tokens.lasts));
-            Ok(())
+            {
+                // The write can wait on the user, who may have cancelled.
+                let mut state = self.state.lock().unwrap();
+                if state.waits_for(id) {
+                    state.account = Some(address);
+                    state.expired = false;
+                    state.access = Some((tokens.access.clone(), Instant::now() + tokens.lasts));
+                    return Ok(());
+                }
+            }
+            let undone = self.vault(move |vault| {
+                if renewed && vault.write(&name, &Secret::new(ENDED)).is_ok() {
+                    return Ok(());
+                }
+                vault.delete(&name)
+            });
+            if undone.await.is_err() {
+                self.state.lock().unwrap().account = Some(address);
+                self.leave(Leftover { revoked: false });
+            }
+            Err(CANCELLED.into())
         }
         .await;
-        if stored.is_err() {
-            let token = tokens.refresh.as_ref().unwrap_or(&tokens.access);
-            let _ = self.google.revoke(token).await;
+        let Err(problem) = stored else {
+            return Ok(());
+        };
+        let token = tokens.refresh.as_ref().unwrap_or(&tokens.access);
+        let revoked = self.google.revoke(token).await.is_ok();
+        if revoked && self.state.lock().unwrap().leftover.is_some() {
+            self.leave(Leftover { revoked });
         }
-        stored
+        Err(Failed { problem, revoked })
     }
-    /// Whether this sign-in is still the one the user is waiting for.
+    /// Whether the user is still waiting for this sign-in.
     fn current(&self, id: u64) -> bool {
-        let state = self.state.lock().unwrap();
-        state.attempt.as_ref().is_some_and(|(at, _)| *at == id)
+        self.state.lock().unwrap().waits_for(id)
     }
-    fn finish(&self, id: u64, problem: Option<String>) {
-        if self.current(id) {
-            let mut state = self.state.lock().unwrap();
-            state.attempt = None;
-            state.problem = problem;
+    /// Every sign-in ends here, when nothing of it is left to do.
+    fn finish(&self, problem: Option<String>) {
+        let mut state = self.state.lock().unwrap();
+        state.attempt = None;
+        state.problem = problem;
+        drop(state);
+        self.ended.notify_waiters();
+    }
+    /// Tells the sign-in to stop.
+    fn stop(&self) {
+        if let Some(attempt) = &mut self.state.lock().unwrap().attempt {
+            attempt.cancel = None;
         }
     }
-    pub fn cancel(&self) {
-        self.state.lock().unwrap().attempt = None;
+    /// Stops the sign-in and waits until access that Google already gave has
+    /// ended. The status says so if it didn't.
+    pub async fn cancel(&self) {
+        self.stop();
+        loop {
+            let ended = self.ended.notified();
+            // A new one that was started meanwhile isn't meant.
+            let cleaning = matches!(
+                self.state.lock().unwrap().attempt,
+                Some(Attempt { cancel: None, .. })
+            );
+            if !cleaning {
+                return;
+            }
+            ended.await;
+        }
+    }
+    /// Remembers, also after a restart, that a key is still to be deleted.
+    fn leave(&self, leftover: Leftover) {
+        self.state.lock().unwrap().leftover = Some(leftover);
+        let note: &[u8] = if leftover.revoked { b"revoked" } else { b"" };
+        // If this fails too, it is known until the app quits.
+        let _ = std::fs::write(&self.unfinished, note);
     }
     /// A token for the Gmail API, fetched again when the old one runs out.
     pub async fn access(&self) -> Result<Secret, String> {
@@ -315,6 +436,9 @@ impl Gmail {
         let _changing = self.changing.lock().await;
         let account = {
             let state = self.state.lock().unwrap();
+            if state.leftover.is_some() {
+                return Err(STILL_THERE.into());
+            }
             if let Some((token, until)) = &state.access {
                 if *until > Instant::now() + SPARE {
                     return Ok(token.clone());
@@ -341,7 +465,23 @@ impl Gmail {
         };
         // Google may replace the key.
         if let Some(next) = tokens.refresh.filter(|t| t.expose() != stored.expose()) {
-            self.vault(move |vault| vault.write(&name, &next)).await?;
+            let storing = next.clone();
+            let stored = self.vault(move |vault| vault.write(&name, &storing)).await;
+            if stored.is_err() {
+                // The old key may be gone, and the new one is known only here.
+                let revoked = self.google.revoke(&next).await.is_ok();
+                let mut said =
+                    "The new key for Gmail couldn’t be stored in the Keychain. Sign in again."
+                        .to_string();
+                if !revoked {
+                    said = format!("{said} {NOT_REVOKED}");
+                }
+                let mut state = self.state.lock().unwrap();
+                state.access = None;
+                state.expired = true;
+                state.problem = Some(said.clone());
+                return Err(said);
+            }
         }
         let until = Instant::now() + tokens.lasts;
         self.state.lock().unwrap().access = Some((tokens.access.clone(), until));
@@ -359,32 +499,54 @@ impl Gmail {
     /// Ends the access at Google and deletes the key. What is here is deleted
     /// also when Google can't be reached.
     pub async fn disconnect(&self) -> Result<Disconnected, String> {
-        self.cancel();
+        self.cancel().await;
         let _changing = self.changing.lock().await;
+        // First, so that nothing goes on with it whatever happens below.
+        let access = self.state.lock().unwrap().access.take();
+        let access = access.filter(|(_, until)| *until > Instant::now() + SPARE);
+        self.load().await?;
+        // An earlier try may have got this far.
+        let earlier = self.state.lock().unwrap().leftover;
+        let mut revoked = earlier.is_some_and(|leftover| leftover.revoked);
+        self.leave(Leftover { revoked });
         // What is stored counts, not what this run has seen.
-        let names = self.vault(|vault| vault.names()).await?;
-        let mut revoked = true;
-        for name in names.into_iter().filter(|name| name.starts_with(ACCOUNT)) {
-            let reading = name.clone();
-            let token = self.vault(move |vault| vault.read(&reading)).await;
-            revoked &= match token {
-                Ok(token) => self.google.revoke(&token).await.is_ok(),
-                Err(_) => false,
-            };
-            let deleted = self.vault(move |vault| vault.delete(&name)).await;
-            if let Err(error) = deleted {
-                let mut state = self.state.lock().unwrap();
-                state.access = None;
-                state.expired = true;
-                return Err(error);
+        let mut deleted = true;
+        let mut ended = true;
+        match self.vault(|vault| vault.names()).await {
+            Err(_) => (deleted, ended) = (false, false),
+            Ok(names) => {
+                for name in names.into_iter().filter(|name| name.starts_with(ACCOUNT)) {
+                    let reading = name.clone();
+                    let key = self.vault(move |vault| vault.read(&reading)).await.ok();
+                    // Google ends the whole access with either of them.
+                    let token = key.or_else(|| Some(access.as_ref()?.0.clone()));
+                    ended &= match token {
+                        Some(token) => self.google.revoke(&token).await.is_ok(),
+                        None => false,
+                    };
+                    let gone = self.vault(move |vault| vault.delete(&name)).await;
+                    deleted &= gone.is_ok();
+                }
             }
         }
+        revoked |= ended;
+        if !deleted {
+            self.leave(Leftover { revoked });
+            return Ok(Disconnected { revoked, deleted });
+        }
+        let _ = std::fs::remove_file(&self.unfinished);
         let mut state = self.state.lock().unwrap();
         state.account = None;
         state.expired = false;
         state.problem = None;
-        state.access = None;
-        Ok(Disconnected { revoked })
+        state.leftover = None;
+        Ok(Disconnected { revoked, deleted })
+    }
+}
+impl State {
+    fn waits_for(&self, id: u64) -> bool {
+        let attempt = self.attempt.as_ref();
+        attempt.is_some_and(|attempt| attempt.id == id && attempt.cancel.is_some())
     }
 }
 
@@ -424,15 +586,25 @@ impl Keychain {
         }
     }
 }
-impl Vault for Keychain {
-    fn names(&self) -> Result<Vec<String>, String> {
-        use security_framework::item::{ItemClass, ItemSearchOptions, Limit};
+impl Keychain {
+    /// A search for the app's own items.
+    fn items(&self) -> Result<security_framework::item::ItemSearchOptions, String> {
+        use security_framework::item::{ItemClass, ItemSearchOptions};
         let keychain = (self.open)().map_err(keychain_error)?;
-        // Only what the items are called, which macOS gives out freely.
-        let found = ItemSearchOptions::new()
+        let mut items = ItemSearchOptions::new();
+        items
             .keychains(&[keychain])
             .class(ItemClass::generic_password())
-            .service(&self.service)
+            .service(&self.service);
+        Ok(items)
+    }
+}
+impl Vault for Keychain {
+    fn names(&self) -> Result<Vec<String>, String> {
+        use security_framework::item::Limit;
+        // Only what the items are called, which macOS gives out freely.
+        let found = self
+            .items()?
             .load_attributes(true)
             .limit(Limit::All)
             .search();
@@ -453,28 +625,43 @@ impl Vault for Keychain {
         Ok(Secret::new(value))
     }
     fn write(&self, name: &str, value: &Secret) -> Result<(), String> {
+        self.delete(name)?;
+        // Adding fails when the item exists. Setting would keep its access list.
         let keychain = (self.open)().map_err(keychain_error)?;
         keychain
-            .set_generic_password(&self.service, name, value.expose().as_bytes())
+            .add_generic_password(&self.service, name, value.expose().as_bytes())
             .map_err(keychain_error)
     }
     fn delete(&self, name: &str) -> Result<(), String> {
-        let keychain = (self.open)().map_err(keychain_error)?;
-        let find = || keychain.find_generic_password(&self.service, name);
-        match find() {
-            Ok((_, item)) => item.delete(),
+        use security_framework::item::{Limit, Reference, SearchResult};
+        // Only a reference. Reading the secret first, as the usual search does,
+        // could make macOS ask the user. SecItemDelete refuses an item that
+        // another program made, such as an earlier build of this app.
+        let found = self
+            .items()?
+            .account(name)
+            .load_refs(true)
+            .limit(Limit::All)
+            .search();
+        match found {
             Err(error) if error.code() == NOT_FOUND => return Ok(()),
             Err(error) => return Err(keychain_error(error)),
+            Ok(found) => {
+                for item in found {
+                    if let SearchResult::Ref(Reference::KeychainItem(item)) = item {
+                        item.delete();
+                    }
+                }
+            }
         }
         // The system call reports nothing useful, so look again.
-        match find() {
-            Err(error) if error.code() == NOT_FOUND => Ok(()),
-            Err(error) => Err(keychain_error(error)),
-            Ok(_) => Err(
+        if self.names()?.iter().any(|left| left == name) {
+            return Err(
                 "The Keychain didn’t delete the key for Gmail. Delete it in Keychain Access."
                     .into(),
-            ),
+            );
         }
+        Ok(())
     }
 }
 
@@ -488,7 +675,11 @@ pub mod commands {
     pub fn start(app: &tauri::App) -> Result<(), String> {
         let handle = app.handle().clone();
         let vault = Arc::new(Keychain::login(&app.config().identifier));
-        let gmail = Gmail::new(Google::real()?, vault, move |page| open(&handle, page));
+        let data = app.path().app_data_dir().map_err(|e| e.to_string())?;
+        let unfinished = data.join("gmail-disconnect-unfinished");
+        let gmail = Gmail::new(Google::real()?, vault, unfinished, move |page| {
+            open(&handle, page)
+        });
         app.manage(Arc::new(gmail));
         Ok(())
     }
@@ -538,7 +729,7 @@ pub mod commands {
     }
     #[tauri::command]
     pub async fn gmail_cancel(gmail: Shared<'_>) -> Result<(), String> {
-        gmail.cancel();
+        gmail.cancel().await;
         Ok(())
     }
     #[tauri::command]
