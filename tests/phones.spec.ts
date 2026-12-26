@@ -262,6 +262,7 @@ test("only the laptop's own question lets a phone approve notes", async ({
   const asks = () => (laptop.status.phones[0].asksToApprove = true);
   asks();
   await expect(row).toContainText("Asks to approve notes");
+  await expect(row).toContainText("If you didn’t start this on the phone");
   // The user says no there, and nothing here claims otherwise.
   await compare.click();
   await expect.poll(() => laptop.count("phones_ask_approving")).toBe(1);

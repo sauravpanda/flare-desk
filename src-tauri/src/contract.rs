@@ -427,6 +427,9 @@ pub struct DecidedBy {
     pub device: String,
     /// The phone's ID for this decision, so that a repeat is recognized.
     pub operation: String,
+    /// The hash of the request that approved it, as it was accepted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<String>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

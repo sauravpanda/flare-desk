@@ -238,6 +238,7 @@ async fn an_approval_key_counts_only_after_the_digits_were_compared() {
         assert_eq!(laptop.digits_on(&phone, &again), asked.digits);
     }
     assert_eq!((&*asked.name, &*asked.login), ("Alex's iPhone", LOGIN_NAME));
+    assert!(!asked.replaces);
 
     laptop.access.answer_approving(&asked, ALLOW).await.unwrap();
     let device = laptop.device(&phone);
@@ -292,6 +293,119 @@ async fn whoever_offers_a_key_first_gains_nothing() {
     assert_eq!(laptop.device(&phone).approval_key, None);
     laptop.allows(&phone).await;
     assert_eq!(laptop.device(&phone).approval_key, Some(own));
+}
+/// Whoever has the device key could otherwise go back and forth between two of
+/// them, and get new digits each time until they are the ones on the real phone.
+#[tokio::test]
+async fn no_change_of_the_device_key_frees_the_place_of_a_waiting_key() {
+    let laptop = Laptop::on().await;
+    let phone = laptop.phone();
+    phone.keys.create(&approval_key()).unwrap();
+    let waiting = laptop.offered(&phone).await;
+    let asked = laptop.access.approving_question(&phone.id).await.unwrap();
+    let challenge = || {
+        let server = laptop.server();
+        let offers = server.offers.lock().unwrap();
+        offers[&phone.id].challenge.clone()
+    };
+    assert_eq!(waiting.challenge, Some(challenge()));
+
+    let (mut now, mut next) = (phone.renewed(), phone.renewed());
+    let change = now.proof(&laptop.host_id());
+    let changed = laptop.send(phone.changing(&laptop, &change)).await;
+    changed.read::<KeyChanged>();
+    for device_key in [&now, &next] {
+        device_key.keys.create(&approval_key()).unwrap();
+    }
+    let the_same_key = phone.offer(&laptop);
+    for round in 0..4 {
+        // Neither another key nor the one that waits, by any device key.
+        for offer in [&now.offer(&laptop), &the_same_key] {
+            let call = post(&now, &laptop, "/v1/device/approval-key", offer);
+            let refused = laptop.send(call).await;
+            assert_eq!(refused.error(), ErrorCode::KeyWaiting, "{round}");
+        }
+        assert_eq!(waiting.challenge, Some(challenge()));
+        // No digits to compare, and nothing to allow.
+        let none = laptop.asked_about(&now).await;
+        assert_eq!((none.state, none.challenge), (ApprovalKeyState::None, None));
+        let question = laptop.access.approving_question(&phone.id).await;
+        assert_eq!(question.unwrap_err(), ENDED);
+        if round == 1 {
+            // A yes to a dialog that was open doesn't free the place either.
+            let yes = laptop.access.answer_approving(&asked, ALLOW).await;
+            assert_eq!(yes.unwrap_err(), ENDED);
+        }
+        let change = next.proof(&laptop.host_id());
+        let changed = laptop.send(now.changing(&laptop, &change)).await;
+        changed.read::<KeyChanged>();
+        std::mem::swap(&mut now, &mut next);
+    }
+    assert_eq!(laptop.device(&phone).approval_key, None);
+    // Only time, or the user.
+    laptop.pass(OFFER_MS + 1);
+    let later = laptop.offered(&now).await;
+    assert_eq!(later.state, ApprovalKeyState::Waiting);
+    assert_ne!(later.challenge, waiting.challenge);
+}
+/// The old device key comes back, and with it who offered the key.
+#[tokio::test]
+async fn an_offer_that_ended_with_the_device_key_stays_ended() {
+    let laptop = Laptop::on().await;
+    let (phone, second) = (laptop.phone(), laptop.phone());
+    let second = Phone {
+        id: phone.id.clone(),
+        ..second.renewed()
+    };
+    phone.keys.create(&approval_key()).unwrap();
+    laptop.offered(&phone).await;
+    let asked = laptop.access.approving_question(&phone.id).await.unwrap();
+    for (from, to) in [(&phone, &second), (&second, &phone)] {
+        let change = to.proof(&laptop.host_id());
+        let changed = laptop.send(from.changing(&laptop, &change)).await;
+        changed.read::<KeyChanged>();
+    }
+    assert_eq!(laptop.device(&phone).public_key, phone.public_key());
+    let refused = laptop.send(phone.offering(&laptop)).await;
+    assert_eq!(refused.error(), ErrorCode::KeyWaiting);
+    let yes = laptop.access.answer_approving(&asked, ALLOW).await;
+    assert!(yes.is_err());
+    assert_eq!(laptop.device(&phone).approval_key, None);
+    // "Don't Allow" in a dialog that was open does free the place.
+    let no = laptop.access.answer_approving(&asked, Answer::Refuse);
+    no.await.unwrap();
+    laptop.allows(&phone).await;
+}
+/// Signing can wait for the system's keychain. Until then the desktop window
+/// must be able to read the store, and other phones to be answered.
+#[tokio::test]
+async fn the_laptop_signs_about_approval_keys_without_holding_a_lock() {
+    let laptop = Laptop::on().await;
+    let phone = laptop.phone();
+    phone.keys.create(&approval_key()).unwrap();
+    let (server, held) = (laptop.server(), Arc::new(AtomicBool::new(false)));
+    let seen = held.clone();
+    let signing = move || {
+        // Another thread lets go soon. This one can't until it has signed.
+        let free = || server.offers.try_lock().is_ok() && server.host.store.try_lock().is_ok();
+        let began = Instant::now();
+        while !free() {
+            if began.elapsed() > Duration::from_secs(3) {
+                return seen.store(true, Ordering::SeqCst);
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    *laptop.keys.signing.lock().unwrap() = Some(Box::new(signing));
+    laptop.asked_about(&phone).await;
+    laptop.offered(&phone).await;
+    laptop.asked_about(&phone).await;
+    assert!(!held.load(Ordering::SeqCst), "waiting");
+    laptop.allows(&phone).await;
+    laptop.offered(&phone).await;
+    laptop.asked_about(&phone).await;
+    assert!(!held.load(Ordering::SeqCst), "allowed");
+    *laptop.keys.signing.lock().unwrap() = None;
 }
 /// The dialog is open, and something else takes the place of what it asks about.
 #[tokio::test]
@@ -368,6 +482,7 @@ async fn a_new_approval_key_replaces_the_old_one_only_by_the_dialog() {
     assert_eq!(told(waiting), (Waiting, new.clone(), old.clone()));
     assert_eq!(laptop.device(&phone).approval_key, old);
     let asked = laptop.access.approving_question(&phone.id).await.unwrap();
+    assert!(asked.replaces);
     let no = laptop.access.answer_approving(&asked, Answer::Refuse);
     no.await.unwrap();
     let refused = laptop.asked_about(&phone).await;
@@ -475,38 +590,39 @@ async fn a_phone_approves_a_new_note_once() {
     let by = DecidedBy {
         device: phone.id.clone(),
         operation: request.operation_id.clone(),
+        request: Some(request.hash()),
     };
     assert_eq!(stored.decided_by, Some(by));
 
     // The answer was lost, and the file is gone since: a repeat writes nothing.
     std::fs::remove_file(folder.path().join("lead.md")).unwrap();
+    laptop.pass(10 * WINDOW_MS);
     let again = phone.approves(&laptop, &approval, &request).await;
     let again: RemoteTask = again.read();
     assert_eq!(again.approvals[0].state, RemoteApprovalState::Applied);
-    // Face ID was asked again, so the signature is another one.
-    let sign = |text: &[u8]| phone.present(text);
+    // Anything else with the same operation isn't that request.
     let host = laptop.host_id();
-    // Long ago by now: that doesn't matter for what was stored already.
-    let time = laptop.now() - 10 * WINDOW_MS;
     let signed = |shown: &RemoteApproval| {
-        let operation = &request.operation_id;
+        let (operation, time) = (&request.operation_id, request.time);
+        let sign = |text: &[u8]| phone.present(text);
         RemoteApprove::sign(&host, &phone.id, operation, time, "Project", shown, sign).unwrap()
     };
-    let anew = signed(&shown.approvals[0]);
-    assert_ne!(anew.signature, request.signature);
-    let reply = phone.approves(&laptop, &approval, &anew).await;
-    reply.read::<RemoteTask>();
-    // It has to say the same thing.
     let mut other = shown.approvals[0].clone();
     other.content = "Sam leads the team.".into();
-    let other = phone.approves(&laptop, &approval, &signed(&other)).await;
-    assert_eq!(other.error(), ErrorCode::Invalid);
     let rebound = RemoteApprove {
         binding: "0".repeat(64),
-        ..anew
+        ..request.clone()
     };
-    let rebound = phone.approves(&laptop, &approval, &rebound).await;
-    assert_eq!(rebound.error(), ErrorCode::ApprovalChanged);
+    let later = RemoteApprove {
+        time: laptop.now(),
+        ..request.clone()
+    };
+    // Also when Face ID was asked again: the signature is another one.
+    for other in [signed(&shown.approvals[0]), signed(&other), rebound, later] {
+        assert_ne!(other, request);
+        let reply = phone.approves(&laptop, &approval, &other).await;
+        assert_eq!(reply.error(), ErrorCode::AlreadyDecided);
+    }
     let new = phone.agrees(&laptop, &shown);
     let new = phone.approves(&laptop, &approval, &new).await;
     assert_eq!(new.error(), ErrorCode::AlreadyDecided);
@@ -523,6 +639,54 @@ async fn a_phone_approves_a_new_note_once() {
     assert_eq!(theirs.error(), ErrorCode::AlreadyDecided);
     assert_eq!(folder.files(), 0);
     assert_eq!(laptop.decisions(&approval.task_id), 1);
+}
+/// The note was written and the answer was lost. Whatever the user changed since,
+/// the phone must not hear that it was refused.
+#[tokio::test]
+async fn an_exact_repeat_gets_its_answer_whatever_changed_since() {
+    let (laptop, folder) = (Laptop::on().await, Folder::new());
+    let (phone, _other) = (laptop.approver().await, laptop.phone());
+    let approval = laptop.proposes(&folder.path(), "lead.md");
+    let shown = laptop.shown(&phone, &approval).await;
+    let request = phone.agrees(&laptop, &shown);
+    let reply = phone.approves(&laptop, &approval, &request).await;
+    reply.read::<RemoteTask>();
+    laptop.finished(&approval).await;
+
+    for change in ["another label", "another key", "stopped", "not shared"] {
+        match change {
+            "another label" => {
+                let other = folder.0.join("Other/Project");
+                std::fs::create_dir_all(&other).unwrap();
+                laptop.host.grant_folder(other.to_str().unwrap()).unwrap();
+                let now = laptop.shown(&phone, &approval).await.summary.folder;
+                assert_ne!(now, shown.summary.folder);
+            }
+            "another key" => {
+                phone.new_approval_key();
+                laptop.allows(&phone).await;
+            }
+            "stopped" => laptop.access.stop_approving(&phone.id).await.unwrap(),
+            _ => {
+                let grant = laptop.store().task(&approval.task_id).unwrap().grant_id;
+                laptop.host.revoke_grant(&grant.unwrap()).unwrap();
+            }
+        }
+        let again = phone.approves(&laptop, &approval, &request).await;
+        assert_eq!(again.status, 200, "{change}: {again:?}");
+        let again: RemoteTask = again.read();
+        assert_eq!(again.approvals[0].state, RemoteApprovalState::Applied);
+    }
+    assert_eq!(laptop.decisions(&approval.task_id), 1);
+    // The phone must still be paired, and may still view.
+    laptop.force(&phone, |d| d.capabilities = vec![Capability::Cancel]);
+    let blind = phone.approves(&laptop, &approval, &request).await;
+    assert_eq!(blind.error(), ErrorCode::Forbidden);
+    laptop.force(&phone, |d| d.capabilities = vec![Capability::View]);
+    laptop.access.remove_phone(&phone.id).await.unwrap();
+    let removed = phone.approves(&laptop, &approval, &request).await;
+    // A request with a body hears nothing more than this.
+    assert_eq!(removed.error(), ErrorCode::Unauthorized);
 }
 
 /// One case for each rule. Everything else about the request is as in the first
