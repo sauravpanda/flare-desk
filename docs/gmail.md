@@ -4,7 +4,7 @@ Status: built, in macOS debug builds only, and never tried with a real account. 
 
 ## Decided, and can still be changed
 
-1. **The app uses Gmail's ordinary API** for personal use. Google's rules from 1 February 2027 may not allow that, so it has to be settled before any release. See [Google's rules for AI tools](#googles-rules-for-ai-tools). The fetching sits behind one small interface, so it can be replaced.
+1. **The app uses Gmail's ordinary API** for personal use. Google's rules from 1 February 2027 may not allow that. We looked at Google's MCP server and [recommend switching to it](gmail-mcp.md) before anybody connects a real account. That isn't decided or built yet. The fetching sits behind one small interface, so it can be replaced.
 2. **The guide recommends a Personal project**, with Testing as the fallback. A project can't change its kind later, but the user can make another one.
 3. **Phones never see a conversation that used mail**, not even its other messages.
 
@@ -48,7 +48,7 @@ Read on 25 December 2026: the [AI tools addendum](https://workspace.google.com/t
 **Which way in.** From 1 February 2027, a tool that "is or is driven by" an AI model "must use a Google MCP", and so must one that "systematically retrieves user data for indexing, embedding, or querying by an AI model". The usage tiers page says the same of "external AI agents or similar access tools".
 
 - The only free choice is for _internal_ use, which means one Google Workspace organization whose administrator turns it on. A private Gmail account can't have that.
-- The release notes name one consequence: external agents that call the API directly are held to the Standard limits. The addendum itself lets Google restrict access for storing or misusing data, and names no penalty for this rule.
+- The release notes name one consequence: external agents that call the API directly are held to the Standard limits. The addendum itself lets Google restrict access for storing or misusing data, and names no penalty for this rule. Google's announcement says that "technical enforcement" begins on 1 February, but not what that is ([read on 27 December](gmail-mcp.md#1-terms)).
 - Here the app decides what to fetch, and the model only reads the result. Whether that makes it such a tool is open. The pages say nothing about a program that somebody uses only for themselves.
 
 **How much.** The Standard tier is free and needs no billing account. Its limits are enforced from 1 April 2027.
@@ -58,7 +58,7 @@ Read on 25 December 2026: the [AI tools addendum](https://workspace.google.com/t
 | Requests a day, for a project | None named   | 5,000               |
 | Units a minute, for a user    | 6,000        | 15,000              |
 
-One question makes at most 21 requests: a search, ten messages' headers and ten conversations, for _"What needs a reply?"_. Any other makes at most 16: two searches, ten headers, one conversation and three full messages. When Google is busy, each request is tried up to three times. So even a limit of 5,000 a day would leave room for more than 200 questions. Google's MCP tools count differently, so that would have to be worked out again.
+One question makes at most 21 requests: a search, ten messages' headers and ten conversations, for _"What needs a reply?"_. Any other makes at most 16: two searches, ten headers, one conversation and three full messages. When Google is busy, each request is tried up to three times. So even a limit of 5,000 a day would leave room for more than 200 questions. Google's MCP tools count differently: [about 200 questions a day](gmail-mcp.md#2-access).
 
 **Keeping data.**
 

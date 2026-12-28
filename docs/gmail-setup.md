@@ -4,6 +4,8 @@ This guide makes a small Google Cloud project of your own, so that Flare Desk on
 
 **Not yet tried with a real account.** The steps come from Google's documentation as read on 25 December 2026. Google changes these pages now and then, so a button may have another name. Steps marked with † are ones that Google's documentation doesn't fully describe.
 
+**Wait before you start.** We [recommend changing how the app reaches Gmail](gmail-mcp.md) first. That needs a client marked for AI use, and these steps don't cover it yet.
+
 You need:
 
 - The Google account whose mail you want to read. If your employer or school runs it, they may have to allow this first.
