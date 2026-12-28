@@ -847,7 +847,6 @@ pub mod commands {
         ManagedHost,
     };
     use tauri::{AppHandle, Manager, State};
-    use tauri_plugin_dialog::DialogExt;
 
     type Shared<'a> = State<'a, Arc<Gmail>>;
     pub fn start(app: &tauri::App, host: &Host) -> Result<(), String> {
@@ -918,10 +917,8 @@ pub mod commands {
     /// page learns only whether one was chosen.
     #[tauri::command]
     pub async fn gmail_choose_client(app: AppHandle, gmail: Shared<'_>) -> Result<bool, String> {
-        let chosen = tokio::task::spawn_blocking(move || {
-            let dialog = app.dialog().file().add_filter("Google client", &["json"]);
-            crate::picked(dialog.blocking_pick_file())
-        });
+        let chosen =
+            tokio::task::spawn_blocking(move || crate::pick_file(&app, "Google client", "json"));
         let unavailable = |_| "Flare Desk can’t show your files right now.";
         gmail
             .set_client_from(chosen.await.map_err(unavailable)??)
