@@ -961,9 +961,9 @@ async fn what_google_left_out_is_said_with_the_answer() {
     assert_eq!(task.state, Status::Completed);
     let note = room.note(&task.conversation_id).content;
     for said in [
-        "at least 1 conversation that fits",
+        "at least 1 conversation that may fit",
         "one that fits better may be missing",
-        "There are more",
+        "There are more results",
     ] {
         assert!(note.contains(said), "{note}");
     }
@@ -1061,6 +1061,126 @@ async fn what_the_server_says_about_itself_reaches_no_model() {
     }
     assert_eq!(room.steps(), steps);
     assert!(!room.on_disk("wallaby") && !room.on_disk("text-from-google"));
+}
+
+#[tokio::test]
+async fn a_new_email_that_a_search_does_not_show_is_found() {
+    let old = (now() - 40 * 24 * 60 * 60 * 1000).to_string();
+    let mails = (1..=9).rev().map(|i| {
+        let mut mail = letter(
+            &format!("a{i}"),
+            "Alex <alex@example.com>",
+            "Offsite",
+            &format!("Part {i}."),
+        );
+        mail["threadId"] = json!("t1");
+        if i != 8 {
+            mail["internalDate"] = json!(old);
+        }
+        mail
+    });
+    let room = Room::new(mails.collect()).await;
+    // Google doesn't say which five it shows, so here they are the old ones.
+    let shown: Vec<_> = (1..=5)
+        .map(|i| json!({"id": format!("a{i}"), "internalDate": old}))
+        .collect();
+    let page = json!({"threads": [{"id": "t1", "messageCount": 9, "messages": shown}]});
+    room.desk.google.say("list", 200, given(&page));
+    for question in ["What is new today?", "What did Alex say this week?"] {
+        let task = room.ask(None, question).await;
+        assert_eq!(task.state, Status::Completed, "{:?}", task.error);
+        let note = room.note(&task.conversation_id);
+        let ids: Vec<_> = note.mail.iter().flatten().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, ["a8"], "{}", note.content);
+        // All of it was looked at.
+        assert!(!note.content.contains("every email"), "{}", note.content);
+    }
+    // Something fits, so nothing more is asked for, and the app says so.
+    let mut some = shown.clone();
+    some[0] = json!({"id": "a8", "internalDate": now().to_string()});
+    let page = json!({"threads": [{"id": "t1", "messageCount": 9, "messages": some}]});
+    room.desk.google.say("list", 200, given(&page));
+    let before = room.desk.google.count("thread");
+    let task = room.ask(None, "What is new today?").await;
+    let note = room.note(&task.conversation_id).content;
+    assert!(note.contains("didn’t show every email"), "{note}");
+    assert_eq!(room.desk.google.count("thread"), before);
+    // Even the whole conversation has nothing, as far as Google gives it.
+    let page = json!({"threads": [{"id": "t1", "messageCount": 9, "messages": shown}]});
+    room.desk.google.say("list", 200, given(&page));
+    let thread = json!({"id": "t1", "messageCount": 9, "messages": shown});
+    room.desk.google.say("thread", 200, given(&thread));
+    let task = room.ask(None, "What is new today?").await;
+    let said = room.last(&task.conversation_id);
+    assert!(
+        said.contains("found no") && said.contains("didn’t show every email"),
+        "{said}"
+    );
+}
+
+#[tokio::test]
+async fn empty_pages_do_not_hide_that_there_is_more() {
+    let room = Room::new(vec![]).await;
+    for token in [json!("next"), json!(5), json!("x".repeat(3000))] {
+        let page = json!({ "nextPageToken": token });
+        room.desk.google.say("list", 200, given(&page));
+        for question in [
+            "What did Alex say about the invoice?",
+            "What needs a reply?",
+            "What came in today?",
+        ] {
+            let task = room.ask(None, question).await;
+            let said = room.last(&task.conversation_id);
+            assert!(
+                said.contains("found no") && said.contains("There are more results"),
+                "{said}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_whole_conversation_comes_with_what_is_missing() {
+    let room = Room::new(vec![letter(
+        "a1",
+        "Alex <alex@example.com>",
+        "Offsite",
+        "In March.",
+    )])
+    .await;
+    let page = json!({"nextPageToken": "next", "threads": [
+        {"id": "ta1", "messages": [{"id": "a1", "sender": "alex@example.com"}]},
+        {"id": "t2", "messages": []}]});
+    room.desk.google.say("list", 200, given(&page));
+    let thread = json!({"id": "ta1", "messages": [{"id": "a1"}], "omittedContent":
+        {"omittedReasonCounts": [{"omittedCount": 2}]}});
+    room.desk.google.say("thread", 200, given(&thread));
+    let task = room
+        .ask(None, "Summarise the thread about the offsite")
+        .await;
+    let note = room.note(&task.conversation_id).content;
+    for said in [
+        "There are more results",
+        "1 email couldn’t be read",
+        "at least 2 emails of this conversation",
+    ] {
+        assert!(note.contains(said), "{said}: {note}");
+    }
+    assert!(!note.contains("all of it"), "{note}");
+}
+
+#[tokio::test]
+async fn an_email_from_another_day_does_not_count_as_today() {
+    let mut mail = invoice();
+    // The search is a day too long, so it finds this one.
+    mail["internalDate"] = json!((now() - 30 * 60 * 60 * 1000).to_string());
+    let room = Room::new(vec![mail]).await;
+    let task = room.ask(None, "What came in today?").await;
+    assert!(room.last(&task.conversation_id).contains("found no"));
+    let task = room.ask(None, "What did Alex say today?").await;
+    assert!(room.last(&task.conversation_id).contains("found no"));
+    let task = room.ask(None, "What did Alex say yesterday?").await;
+    assert_eq!(room.note(&task.conversation_id).mail.unwrap().len(), 1);
 }
 
 #[path = "mail_probe_tests.rs"]

@@ -37,7 +37,7 @@ The page turns on Google's interfaces for Calendar, Drive and other services too
 
 Google now shows a **client ID**, which ends in `.apps.googleusercontent.com`, and a **client secret**.
 
-**Google shows the secret only once.** Copy it right away. If you lose it, open the client under **Google Auth Platform > Clients**, add a new secret, and disable the old one.
+**Google shows the secret only once.** Copy it right away. If you lose it, open the client under **Google Auth Platform > Clients**, add a new secret, and [delete the old one](#disconnecting).
 
 In Flare Desk, open **Settings** and scroll to **Gmail (developer preview)**. Enter both and choose **Save client**. They are kept in your Mac's Keychain. Don't put them in a file in this repository or in a bug report.
 
@@ -47,8 +47,8 @@ The secret is still in your clipboard, so copy something else afterwards. If you
 
 Open [**Google Auth Platform > Clients**](https://console.cloud.google.com/auth/clients), check that your project is selected at the top, and open the client.
 
-- Its type has to be **Desktop**. A type can't be changed, so make a new client if it is another one.†
-- **Use this client for an AI-powered agent** has to be selected. If it isn't, select it and save. If Google doesn't let you, make a new client with it.
+- Its type has to be **Desktop**. A type can't be changed, so make a new client if it is another one, and [delete the old one](#disconnecting).†
+- **Use this client for an AI-powered agent** has to be selected. If it isn't, select it and save. If Google doesn't let you, make a new client with it and [delete the old one](#disconnecting).
 
 ## 4. Connect
 
@@ -73,7 +73,7 @@ You can also ask "What needs a reply?", which looks at the last two weeks of you
 
 The model gets the text of at most three emails, or the beginnings of up to ten. The list says **Only a part of it was read** or **Quoted text was left out** where that is so. Flare Desk can't always tell, because Google hands out a finished text.
 
-**"Found no mail" isn't certain.** Google keeps some mail from apps: spam, confidential and encrypted mail, and mail that looks suspicious to it. It doesn't always say so. If something matters, search in Gmail itself. Of a long conversation, a search shows Flare Desk only up to five emails.
+**"Found no mail" isn't certain.** Google keeps some mail from apps: spam, confidential and encrypted mail, and mail that looks suspicious to it. It doesn't always say so. If something matters, search in Gmail itself. Of a long conversation, a search shows Flare Desk only up to five emails. If none of them fits, it looks at the others too. If one does, a better one may be missing, and the app says so.
 
 **Check the answer against the emails.** The models are small. They leave things out. **Anyone can send you an email, and what a stranger writes can mislead the model** into a false answer. The model has no tools while it reads your mail, so it can't act on such a text, but it can repeat it. In our tests the Better model did better than Fast. Never enter a password or pay because an answer says so.
 
@@ -92,6 +92,12 @@ If Settings says **Not disconnected completely**, the key is still in the Keycha
 If the app says that the answers couldn't be removed yet, free some space on your disk. It tries again before your next question about mail and when it next opens.
 
 To remove everything, also choose **Remove client**, and delete the project in the Google Cloud console.
+
+**If you replace something, delete the old one.** An old client or secret keeps working until you delete it, so nobody should be able to find and use it later.
+
+- **A new secret:** once Flare Desk works with it, disable the old one in the client under **Google Auth Platform > Clients**, and then delete it.
+- **A new client:** disconnect first. Then delete the old client under **Google Auth Platform > Clients**.
+- **A new project:** disconnect first. Then delete the old project in the Google Cloud console, under **IAM & Admin > Settings**. Check that nothing else uses it.
 
 ## When something goes wrong
 

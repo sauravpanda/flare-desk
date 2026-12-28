@@ -43,7 +43,7 @@ pub enum Ask {
 }
 
 /// Words that say nothing about what a mail holds.
-const STOP: &str = " a about above actually after again ago all also am an and another any anybody changed come comes coming \
+const STOP: &str = " a about came arrive arrived arrives receive received above actually after again ago all also am an and another any anybody changed come comes coming \
 anyone anything are around as at back be because been before being best between both but by can can't \
 cannot could couldn't date day days detail details did didn't do does doesn't doing don't done during \
 each earlier either else email emailed emails ever every everything exactly exchange few find first \
@@ -102,8 +102,9 @@ impl Word {
 }
 
 /// What the question asks for. `earlier` says whether the last answer used
-/// mail, `now` is in seconds since 1970.
-pub fn ask(question: &str, earlier: bool, now: u64) -> Ask {
+/// mail, `now` is in seconds since 1970. `zone` says how many seconds the
+/// user's clock is ahead of UTC at a time.
+pub fn ask(question: &str, earlier: bool, now: u64, zone: &dyn Fn(u64) -> i64) -> Ask {
     let question = question.replace(['\u{2018}', '\u{2019}'], "'");
     let question = question.replace(['\u{201c}', '\u{201d}'], "\"");
     // What the user put in quotes stays together.
@@ -128,7 +129,7 @@ pub fn ask(question: &str, earlier: bool, now: u64) -> Ask {
             used: false,
         })
         .collect();
-    let span = span(&mut words, now);
+    let span = span(&mut words, now, zone);
     let from = sender(&mut words);
     let lower: Vec<&str> = words.iter().map(|w| w.lower.as_str()).collect();
     let text = format!(" {} ", lower.join(" "));
@@ -291,7 +292,7 @@ fn sender(words: &mut [Word]) -> Option<String> {
     (!name.is_empty()).then_some(name)
 }
 /// The time that the question names. Rough, and rather too long than too short.
-fn span(words: &mut [Word], now: u64) -> Option<Span> {
+fn span(words: &mut [Word], now: u64, zone: &dyn Fn(u64) -> i64) -> Option<Span> {
     let since = |days: u64| {
         Some(Span {
             after: Some(now.saturating_sub(days * DAY)),
@@ -313,14 +314,18 @@ fn span(words: &mut [Word], now: u64) -> Option<Span> {
                 let Some(month) = MONTHS.iter().position(|m| *m == month) else {
                     continue;
                 };
-                let (year, this) = month_of(now);
+                let (year, this) = month_of(now.saturating_add_signed(zone(now)));
                 let year = if month as u64 > this { year - 1 } else { year };
-                let after = month_start(year, month as u64);
+                // The user's own midnight.
+                let start = |month: usize| {
+                    let start = month_start(year, month as u64);
+                    start.saturating_add_signed(-zone(start))
+                };
                 words[at].used = true;
                 let open = words[at - 1].lower == "since";
                 Some(Span {
-                    after: Some(after),
-                    before: (!open).then(|| month_start(year, month as u64 + 1)),
+                    after: Some(start(month)),
+                    before: (!open).then(|| start(month + 1)),
                 })
             }
             _ => None,
@@ -365,14 +370,20 @@ fn term(text: &str) -> String {
     words.trim_matches(|c: char| !c.is_alphanumeric()).into()
 }
 
+/// One day longer at both ends: a day begins at midnight, but Google doesn't
+/// say in which time zone. `Span::fits` takes out what is too much.
 fn dates(span: Option<Span>, now: Option<u64>) -> String {
     let span = span.unwrap_or(Span {
         // A year, unless the question says otherwise.
         after: now.map(|now| now.saturating_sub(365 * DAY)),
         before: None,
     });
-    let after = span.after.map(|t| format!(" after:{}", date(t)));
-    let before = span.before.map(|t| format!(" before:{}", date(t)));
+    let after = span
+        .after
+        .map(|t| format!(" after:{}", date(t.saturating_sub(DAY))));
+    let before = span
+        .before
+        .map(|t| format!(" before:{}", date(t + 2 * DAY - 1)));
     after.unwrap_or_default() + &before.unwrap_or_default()
 }
 /// A day in the only form that Google documents for its server. "after" counts
@@ -383,9 +394,13 @@ fn date(time: u64) -> String {
     format!("{year}/{:02}/{day:02}", month + 1)
 }
 impl Span {
-    pub fn holds(&self, time: u64) -> bool {
+    fn holds(&self, time: u64) -> bool {
         self.after.is_none_or(|after| time >= after)
             && self.before.is_none_or(|before| time < before)
+    }
+    /// Whether an email is from this time, as far as it says.
+    pub fn fits(&self, mail: &Mail) -> bool {
+        mail.date == 0 || self.holds(mail.date / 1000)
     }
 }
 impl Search {
@@ -418,18 +433,24 @@ impl Search {
             (None, _) => format!("mail with {words}"),
         }
     }
+    /// Whether an email is from the sender and the time that were named.
+    pub fn fits(&self, mail: &Mail) -> bool {
+        let from = format!("{} {}", mail.from.name, mail.from.address).to_lowercase();
+        let named = |name: &String| from.contains(&name.to_lowercase());
+        self.from.as_ref().is_none_or(named) && self.in_time(mail)
+    }
+    fn in_time(&self, mail: &Mail) -> bool {
+        self.span.is_none_or(|span| span.fits(mail))
+    }
     /// Google gives several emails of each conversation, also ones that don't
-    /// fit. Those go if another one of the conversation does.
+    /// fit. Those go if another one of the conversation does. An email from
+    /// another time always goes, because the search is a little too wide.
     pub fn narrow(&self, found: &mut Vec<Mail>) {
-        let name = self.from.as_ref().map(|name| name.to_lowercase());
-        let fits = |mail: &Mail| {
-            let from = format!("{} {}", mail.from.name, mail.from.address).to_lowercase();
-            name.as_ref().is_none_or(|name| from.contains(name))
-                && self.span.is_none_or(|span| span.holds(mail.date / 1000))
-        };
-        let threads = found.iter().filter(|mail| fits(mail));
+        let threads = found.iter().filter(|mail| self.fits(mail));
         let threads: std::collections::HashSet<_> = threads.map(|m| m.thread.clone()).collect();
-        found.retain(|mail| fits(mail) || !threads.contains(&mail.thread));
+        found.retain(|mail| {
+            self.fits(mail) || self.in_time(mail) && !threads.contains(&mail.thread)
+        });
     }
     /// Puts what fits the question best first. Gmail gives the newest first,
     /// which decides between equals.

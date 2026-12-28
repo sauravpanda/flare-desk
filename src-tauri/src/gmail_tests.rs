@@ -83,6 +83,7 @@ pub(crate) struct Fake {
     claims: Mutex<Value>,
     /// Answers for the next requests to a path, instead of the usual ones.
     instead: Mutex<HashMap<&'static str, (u16, Value)>>,
+    open: Mutex<Option<String>>,
     seen: Mutex<Vec<(&'static str, HashMap<String, String>)>>,
     /// Holds every answer about a token until released.
     pub(crate) hold: tokio::sync::Semaphore,
@@ -101,6 +102,10 @@ impl Fake {
             return (status, [("location", "/revoke")], Json(body)).into_response();
         }
         (status, Json(body)).into_response()
+    }
+    /// Answers a search with these events, and then keeps the connection open.
+    pub(crate) fn stream(&self, events: &str) {
+        *self.open.lock().unwrap() = Some(events.into());
     }
     pub(crate) fn say(&self, path: &'static str, status: u16, body: Value) {
         self.instead.lock().unwrap().insert(path, (status, body));
@@ -253,6 +258,12 @@ async fn mcp(
     let gone = || Json(failed("NOT_FOUND", "")).into_response();
     match kind {
         "list" => {
+            if let Some(events) = fake.open.lock().unwrap().clone() {
+                let first = futures_util::stream::iter([Ok::<_, std::io::Error>(events)]);
+                let open = futures_util::StreamExt::chain(first, futures_util::stream::pending());
+                let body = axum::body::Body::from_stream(open);
+                return ([("content-type", "text/event-stream")], body).into_response();
+            }
             let output = search(&mail, &asked);
             if fake.instead.lock().unwrap().contains_key("list") {
                 return fake.answer("list", Value::Null);
@@ -465,6 +476,7 @@ impl Desk {
             ),
             claims: Mutex::default(),
             instead: Mutex::default(),
+            open: Mutex::default(),
             seen: Mutex::default(),
             hold: tokio::sync::Semaphore::new(1),
             page: Mutex::default(),

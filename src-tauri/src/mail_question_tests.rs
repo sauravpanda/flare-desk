@@ -4,6 +4,11 @@ use super::*;
 /// 25 December 2026, noon in UTC.
 const NOW: u64 = 1_798_200_000;
 
+/// For somebody whose clock shows UTC.
+fn ask(question: &str, earlier: bool, now: u64) -> Ask {
+    super::ask(question, earlier, now, &|_| 0)
+}
+
 fn search(question: &str) -> (Option<String>, Vec<String>) {
     match ask(question, false, NOW) {
         Ask::Search(search) => (search.from, search.words),
@@ -168,7 +173,7 @@ fn the_question_can_not_write_search_language() {
     for query in [found.query(NOW), found.wider()] {
         // Outside of the quotes there is only what this file puts there.
         let outside: String = query.split('"').step_by(2).collect();
-        let outside = outside.replace("after:2025/12/25", "");
+        let outside = outside.replace("after:2025/12/24", "");
         assert!(outside.chars().all(|c| " {}".contains(c)), "{query}");
         assert!(query.len() < 500);
     }
@@ -191,11 +196,11 @@ fn searches_are_written_for_gmail() {
     };
     assert_eq!(
         found.query(NOW),
-        "from:\"Alex Kim\" \"invoice\" \"tax\" after:2025/12/25"
+        "from:\"Alex Kim\" \"invoice\" \"tax\" after:2025/12/24"
     );
     assert_eq!(found.wider(), "\"Alex Kim\" {\"invoice\" \"tax\"}");
     assert!(inbox(None, NOW).starts_with("in:inbox -category:promotions "));
-    assert!(inbox(None, NOW).ends_with(" after:2026/12/11"));
+    assert!(inbox(None, NOW).ends_with(" after:2026/12/10"));
     // Google documents only this form of a date.
     let march = Span {
         after: Some(1_772_323_200),
@@ -203,7 +208,7 @@ fn searches_are_written_for_gmail() {
     };
     assert_eq!(
         dates(Some(march), None),
-        " after:2026/03/01 before:2026/04/01"
+        " after:2026/02/28 before:2026/04/02"
     );
     assert_eq!(date(1_709_251_199), "2024/02/29");
     assert_eq!(date(0), "1970/01/01");
@@ -279,4 +284,101 @@ fn a_mail_can_not_pose_as_another_one() {
     });
     assert_eq!(text.matches("===").count(), 4);
     assert!(text.contains("From: alex@example.com\n"));
+}
+
+#[test]
+fn no_time_zone_of_googles_leaves_a_day_out() {
+    // Midnight of a date such as 2026/12/27, for a clock that is ahead.
+    let midnight = |date: &str, ahead: i64| {
+        let numbers: Vec<u64> = date.split('/').map(|n| n.parse().unwrap()).collect();
+        let day = month_start(numbers[0], numbers[1] - 1) + (numbers[2] - 1) * DAY;
+        day.saturating_add_signed(-ahead * 3600)
+    };
+    for start in [NOW, NOW - NOW % DAY, NOW - NOW % DAY - 1] {
+        let span = Span {
+            after: Some(start),
+            before: Some(start + DAY),
+        };
+        let query = dates(Some(span), None);
+        let (after, before) = query.split_once(" before:").unwrap();
+        let after = after.strip_prefix(" after:").unwrap();
+        for ahead in -12..=14 {
+            assert!(midnight(after, ahead) <= start, "{query} {ahead}");
+            assert!(midnight(before, ahead) >= start + DAY, "{query} {ahead}");
+        }
+    }
+}
+
+#[test]
+fn a_month_begins_at_the_users_midnight() {
+    let ahead = |hours: i64| {
+        let found = super::ask("What did Alex send in March?", false, NOW, &|_| {
+            hours * 3600
+        });
+        let Ask::Search(Search { span, .. }) = found else {
+            panic!("{found:?}");
+        };
+        span.unwrap()
+    };
+    // Midnight in the east is earlier.
+    assert_eq!(ahead(9).after, Some(1_772_323_200 - 9 * 3600));
+    assert_eq!(ahead(-8).before, Some(1_775_001_600 + 8 * 3600));
+    // 1 March there, while it is still February in UTC.
+    let found = super::ask("mail from Alex in March", false, 1_772_323_100, &|_| 3600);
+    let Ask::Search(Search { span, .. }) = found else {
+        panic!("{found:?}");
+    };
+    assert_eq!(span.unwrap().after, Some(1_772_323_200 - 3600));
+}
+
+#[test]
+fn every_example_in_the_guides_is_understood() {
+    let named = |from: &str, words: &[&str]| {
+        Ask::Search(Search {
+            from: Some(from.into()),
+            words: words.iter().map(|w| w.to_string()).collect(),
+            ..Search::default()
+        })
+    };
+    let today = Some(Span {
+        after: Some(NOW - DAY),
+        before: None,
+    });
+    // Whether an answer from mail comes before it.
+    let examples = [
+        (
+            "What did Alex say about the invoice?",
+            false,
+            named("Alex", &["invoice"]),
+        ),
+        ("When is it due?", true, Ask::FollowUp),
+        ("Why is it cheaper?", true, Ask::FollowUp),
+        ("Summarise this thread", true, Ask::Thread),
+        ("What needs a reply?", false, Ask::NeedsReply),
+        ("What came in today?", false, Ask::Recent(today)),
+    ];
+    for (question, earlier, meant) in &examples {
+        assert_eq!(ask(question, *earlier, NOW), *meant, "{question}");
+    }
+    for question in ["What arrived today?", "Which emails did I receive today?"] {
+        assert_eq!(ask(question, false, NOW), Ask::Recent(today), "{question}");
+    }
+    // No guide has one that isn't above.
+    let setup = include_str!("../../docs/gmail-setup.md");
+    let asking = setup.split("\n## ").find(|part| part.starts_with("Asking"));
+    let design = include_str!("../../docs/gmail.md").lines();
+    let design: Vec<_> = design.filter(|line| line.starts_with("- _\"")).collect();
+    let mut seen = 0;
+    for guide in [asking.unwrap(), &design.join("\n")] {
+        for line in guide.lines() {
+            for said in line.split('"').skip(1).step_by(2) {
+                if said.ends_with('?') || said.starts_with("Summarise") {
+                    let known = examples.iter().any(|(question, ..)| *question == said);
+                    assert!(known, "{said}");
+                    seen += 1;
+                }
+            }
+        }
+    }
+    assert!(seen >= 10, "{seen}");
 }

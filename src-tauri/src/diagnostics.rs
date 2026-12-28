@@ -73,12 +73,13 @@ fn error_category(error: &str) -> &'static str {
         .map_or("other", |(_, category)| category)
 }
 fn cancellation(value: &str) -> &'static str {
-    const KNOWN: [&str; 6] = [
+    const KNOWN: [&str; 7] = [
         "none",
         "requested",
         "confirmed",
         "client-disconnected-backend-unconfirmed",
         "unknown-after-restart",
+        "unknown-after-crash",
         "imported",
     ];
     known(&KNOWN, value)

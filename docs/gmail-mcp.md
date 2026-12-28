@@ -119,7 +119,7 @@ Google's [command-line tool](https://developers.google.com/workspace/guides/work
 - The permissions `gmail.readonly` and `openid email`, no more and no less. `openid` is what makes Google send the address with the sign-in.
 - The address comes from that sign-in, so it needs no request to Gmail.
 - The app builds its own link to an email instead of using Google's. Then there is nothing to check.
-- Dates in a search are written as `2026/12/27`, the only form that Google documents for this server.
+- Dates in a search are written as `2026/12/27`, the only form that Google documents for this server. It doesn't name the time zone, so the app searches a day more at both ends and leaves out the rest itself.
 - The app says when Google kept something back, and never calls "nothing found" certain.
 - A client without the mark gets the same answer as an ended sign-in, so the message names both.
 

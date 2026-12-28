@@ -84,6 +84,7 @@ pub fn mail(message: &Value, thread: &str, full: bool) -> Option<Mail> {
             .parse()
             .ok()
             .or_else(|| moment(text("date")))
+            .filter(|&date: &u64| date <= MAX_DATE)
             .unwrap_or(0),
         own: labelled("SENT"),
         automatic: ["PROMOTIONS", "SOCIAL", "UPDATES", "FORUMS"]
@@ -114,8 +115,8 @@ pub fn mail(message: &Value, thread: &str, full: bool) -> Option<Mail> {
         let preview = html_to_text(preview, found.until).0;
         let preview: Vec<_> = preview.into_iter().map(|line| line.text).collect();
         mail.text = line(&preview.join(" "), 300);
-        // Gmail knows a text that isn't here.
-        found.incomplete |= full && !mail.text.is_empty();
+        // The text was asked for and isn't here, whether or not it has one.
+        found.incomplete |= full;
     }
     if let Some((end, _)) = mail.text.char_indices().nth(MAX_TEXT) {
         mail.text.truncate(end);
@@ -161,8 +162,10 @@ fn from(message: &Value) -> Sender {
     from.suspicious |= other;
     from
 }
+/// The latest time that a page can show, in milliseconds.
+const MAX_DATE: u64 = 8_640_000_000_000_000;
 /// A time such as `2026-12-27T09:30:00Z`, in milliseconds.
-fn moment(text: &str) -> Option<u64> {
+pub fn moment(text: &str) -> Option<u64> {
     let (day, time) = text.strip_suffix('Z')?.split_once('T')?;
     let numbers = |text: &str, mark: char| -> Option<[u64; 3]> {
         let digits = |n: &&str| n.len() <= 4 && n.bytes().all(|b| b.is_ascii_digit());

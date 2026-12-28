@@ -486,7 +486,10 @@ fn a_text_that_is_not_whole_is_said_to_be() {
     assert!(listed.text == "It's fine" && !listed.cut);
     // An email without any text.
     let empty = full(&json!({"id": "a1"}));
-    assert!(empty.text.is_empty() && !empty.cut);
+    // Its text was asked for, and there is none.
+    assert!(empty.text.is_empty() && empty.cut);
+    let shown = mail(&json!({"id": "a1"}), "t1", false).unwrap();
+    assert!(!shown.cut);
 }
 
 #[test]
@@ -657,4 +660,13 @@ fn hostile_messages_take_no_longer_than_others() {
             });
         }
     });
+}
+
+#[test]
+fn a_date_that_no_page_can_show_is_dropped() {
+    let date = |message: Value| mail(&message, "t1", false).unwrap().date;
+    let at = |ms: &str| date(json!({"id": "a1", "internalDate": ms}));
+    assert_eq!(at("8640000000000000"), 8_640_000_000_000_000);
+    assert_eq!(at("8640000000000001"), 0);
+    assert_eq!(at(&u64::MAX.to_string()), 0);
 }

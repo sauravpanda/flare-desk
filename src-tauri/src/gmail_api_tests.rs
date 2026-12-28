@@ -39,7 +39,7 @@ async fn searching_fetches_previews_and_reading_fetches_the_text() {
     let found = found.await.unwrap();
     assert_eq!(ids(&found.mail), ["a1", "a3"]);
     assert_eq!((found.missing, found.withheld), (0, 0));
-    assert!(!found.more && !found.partly);
+    assert!(!found.more && found.partly.is_empty());
     assert_eq!(found.mail[0].from.name, "Sam Lee");
     assert_eq!(found.mail[0].from.address, "sam@example.com");
     assert_eq!(found.mail[0].subject, "Invoice");
@@ -70,7 +70,9 @@ async fn only_so_much_is_fetched() {
 
     // Also if the server gives more than it was asked for.
     let thread = |i: usize| {
-        let messages: Vec<_> = (0..50).map(|j| json!({"id": format!("a{j}")})).collect();
+        let messages: Vec<_> = (0..50)
+            .map(|j| json!({"id": format!("a{i}x{j}")}))
+            .collect();
         json!({"id": format!("t{i}"), "messages": messages})
     };
     let threads: Vec<_> = (0..100).map(thread).collect();
@@ -78,9 +80,9 @@ async fn only_so_much_is_fetched() {
     desk.google.say("list", 200, page);
     let found = search(&desk).await.unwrap();
     assert_eq!(found.mail.len(), MAX_RESULTS * MAX_SHOWN);
-    assert!(found.partly);
+    assert!(found.partly.len() == MAX_RESULTS && found.more);
     // The last ones, as the newest are last.
-    assert_eq!(found.mail[0].id, "a49");
+    assert_eq!(found.mail[0].id, "a0x49");
     let long: Vec<_> = (0..500).map(|j| json!({"id": format!("a{j}")})).collect();
     let long = given(&json!({"id": "tm1", "messages": long}));
     desk.google.say("thread", 200, long);
@@ -143,11 +145,17 @@ async fn an_empty_page_is_not_the_end() {
     assert_eq!(desk.google.last("list")["pageToken"], "next");
     assert!(found.mail.is_empty() && found.more);
     assert_eq!(found.withheld, 2 * MAX_PAGES as u64);
-    // Not a token.
-    for odd in [json!(""), json!(5), json!("x".repeat(3000)), Value::Null] {
+    // One that can't be sent back still says that there are more.
+    for (odd, more) in [
+        (json!(""), false),
+        (Value::Null, false),
+        (json!(5), true),
+        (json!({"next": "x"}), true),
+        (json!("x".repeat(3000)), true),
+    ] {
         let before = desk.google.count("list");
         desk.google.say("list", 200, page(odd));
-        assert!(!search(&desk).await.unwrap().more);
+        assert_eq!(search(&desk).await.unwrap().more, more);
         assert_eq!(desk.google.count("list") - before, 1);
     }
 }
@@ -267,6 +275,18 @@ async fn an_answer_in_another_form_is_not_taken_for_nothing_found() {
         text("No results."),
         text("[]"),
         given(&json!([])),
+        // What isn't an object has nothing to take out of it.
+        json!({"id": 1, "result": ["x"]}),
+        json!({"id": 1, "result": "x"}),
+        json!({"id": 1, "result": 5}),
+        json!({"id": 1, "result": true}),
+        // Something else than an empty result.
+        given(&json!({"error": {"message": "text-from-google"}})),
+        given(&json!({"error": "text-from-google"})),
+        given(&json!({"threads": [], "error": {"code": 500}})),
+        given(&json!({"message": "text-from-google"})),
+        given(&json!({"Threads": []})),
+        given(&json!({"threads": null})),
         given(&json!({"threads": "none"})),
         given(&json!({"threads": {"id": "t1"}})),
         failed("UNKNOWN", ""),
@@ -277,19 +297,38 @@ async fn an_answer_in_another_form_is_not_taken_for_nothing_found() {
         let error = search(&desk).await.err();
         assert_eq!(error, Some(Problem::Unexpected.to_string()), "{answer}");
     }
+    // An error in there that is known here is told as what it is.
+    let blocked = json!({"error": {"details": [{"reason": "AdminPolicyBlock"}]}});
+    desk.google.say("list", 200, given(&blocked));
+    let error = search(&desk).await.err();
+    assert_eq!(error, Some(Problem::Administrator.to_string()));
     // An empty object is what Google documents for it.
-    desk.google.say("list", 200, text("{}"));
-    assert!(search(&desk).await.unwrap().mail.is_empty());
+    let other = json!({"resultCountEstimate": "0", "nextPageToken": ""}).to_string();
+    for nothing in ["{}", &other] {
+        desk.google.say("list", 200, text(nothing));
+        assert!(search(&desk).await.unwrap().mail.is_empty());
+    }
 }
 
 #[test]
 fn the_answer_is_found_among_events() {
     let answer = json!({"id": 1, "result": {}});
-    let found = |events: &str| from_events(events.as_bytes()) == Some(answer.clone());
+    let read = |events: &[u8]| {
+        let mut reader = Events::default();
+        reader.next(events).or_else(|| reader.next(b"\n\n"))
+    };
+    let found = |events: &str| {
+        // However it is cut into parts.
+        let mut reader = Events::default();
+        let mut bytes = events.as_bytes().chunks(1).chain([&b"\n\n"[..]]);
+        read(events.as_bytes()) == Some(answer.clone())
+            && bytes.find_map(|part| reader.next(part)) == Some(answer.clone())
+    };
     for events in [
         "data: {\"id\": 1, \"result\": {}}",
         "data:{\"id\":1,\ndata:\"result\":{}}\n\n",
         ": hello\r\nevent: message\r\nid: 7\r\ndata: {\"id\":1,\"result\":{}}\r\n\r\n",
+        "data: {\"id\":1,\"method\":\"ping\"}\n\ndata: {\"id\":1,\"result\":{}}\n\n",
         "data: nonsense\n\ndata: {\"id\":2,\"result\":{}}\n\ndata: {\"id\":1,\"result\":{}}\n\n",
     ] {
         assert!(found(events), "{events}");
@@ -300,13 +339,14 @@ fn the_answer_is_found_among_events() {
         "data:\n\n",
         "{\"id\":1,\"result\":{}}",
         "data: {\"id\":\"1\"}\n\n",
+        "data: {\"id\":1}\n\n",
     ] {
-        assert!(from_events(events.as_bytes()).is_none(), "{events}");
+        assert!(read(events.as_bytes()).is_none(), "{events}");
     }
-    assert!(from_events(b"data: \xff\n\n").is_none());
+    assert!(read(b"data: \xff\n\n").is_none());
     // Many small ones take no longer than a large one.
     let before = std::time::Instant::now();
-    assert!(from_events("data: 1\n\n".repeat(MAX_ANSWER / 9).as_bytes()).is_none());
+    assert!(read("data: 1\n\n".repeat(MAX_ANSWER / 9).as_bytes()).is_none());
     assert!(before.elapsed() < Duration::from_secs(20));
 }
 
@@ -339,4 +379,66 @@ async fn a_mail_that_takes_long_to_clean_holds_nothing_up() {
     }
     assert!(reading.await.unwrap().unwrap().mail[0].cut);
     assert!(longest < Duration::from_secs(1), "{longest:?}");
+}
+
+#[tokio::test]
+async fn nothing_is_awaited_after_the_answer() {
+    let desk = desk(vec![]).await;
+    let page = json!({"threads": [{"id": "t1", "messages": [{"id": "a1"}]}]});
+    // A request of the server's with the same number isn't the answer.
+    let other = json!({"jsonrpc": "2.0", "id": 1, "method": "ping"});
+    let events = format!("data: {other}\n\ndata: {}\n\n", given(&page));
+    desk.google.stream(&events);
+    let found = tokio::time::timeout(Duration::from_secs(10), search(&desk)).await;
+    assert_eq!(ids(&found.expect("it waited").unwrap().mail), ["a1"]);
+}
+
+#[tokio::test]
+async fn an_email_that_comes_twice_counts_once() {
+    let mut mail = letter("a1", "sam@example.com", "Hi", "text");
+    mail["threadId"] = json!("t1");
+    let desk = desk(vec![mail]).await;
+    let mail = |id: &str| json!({ "id": id });
+    let page = json!({"threads": [
+        {"id": "t1", "messageCount": 2, "messages": [mail("a1"), mail("a1"), mail("a2")]},
+        {"id": "t1", "messages": [mail("a3")]},
+        // Says fewer than it shows.
+        {"id": "t2", "messageCount": 1,
+            "messages": [mail("b1"), mail("b2"), mail("b3"), mail("b4"), mail("b5"), mail("b6")]}]});
+    desk.google.say("list", 200, given(&page));
+    let found = search(&desk).await.unwrap();
+    assert_eq!(ids(&found.mail), ["a2", "a1", "b6", "b5", "b4", "b3", "b2"]);
+    assert_eq!(found.partly, ["t2"]);
+    let thread = json!({"id": "t1", "messages": [mail("a1"), mail("a1"), mail("a2")],
+        "omittedContent": {"omittedReasonCounts": [{"omittedCount": 2}]}});
+    desk.google.say("thread", 200, given(&thread));
+    let thread = desk.gmail.thread("t1").await.unwrap();
+    assert_eq!(ids(&thread.mail), ["a1", "a2"]);
+    assert_eq!((thread.count, thread.withheld), (2, 2));
+}
+
+#[tokio::test]
+async fn a_conversation_is_completed_only_if_nothing_shown_fits() {
+    let mails = (1..=9).rev().map(|i| {
+        let mut mail = letter(&format!("a{i}"), "sam@example.com", "Trip", "text");
+        mail["threadId"] = json!("t1");
+        mail
+    });
+    let desk = desk(mails.collect()).await;
+    let mut found = search(&desk).await.unwrap();
+    assert_eq!((found.mail.len(), found.partly.len()), (5, 1));
+    let complete = desk.gmail.complete(&mut found, |mail| mail.id == "a7");
+    complete.await.unwrap();
+    assert_eq!((found.mail.len(), desk.google.count("thread")), (5, 0));
+    let complete = desk.gmail.complete(&mut found, |mail| mail.id == "a2");
+    complete.await.unwrap();
+    assert_eq!((found.mail.len(), desk.google.count("thread")), (9, 1));
+    // The newest first, as in the search.
+    assert_eq!((found.mail[0].id.as_str(), found.partly.len()), ("a9", 0));
+    // One that can't be read is counted, and what was shown stays.
+    let mut found = search(&desk).await.unwrap();
+    desk.google.say("thread", 200, json!({}));
+    desk.gmail.complete(&mut found, |_| false).await.unwrap();
+    assert_eq!((found.mail.len(), found.missing), (5, 1));
+    assert_eq!(found.partly, ["t1"]);
 }
