@@ -168,7 +168,7 @@ fn the_question_can_not_write_search_language() {
     for query in [found.query(NOW), found.wider()] {
         // Outside of the quotes there is only what this file puts there.
         let outside: String = query.split('"').step_by(2).collect();
-        let outside = outside.replace(&format!("after:{}", NOW - 365 * DAY), "");
+        let outside = outside.replace("after:2025/12/25", "");
         assert!(outside.chars().all(|c| " {}".contains(c)), "{query}");
         assert!(query.len() < 500);
     }
@@ -189,13 +189,24 @@ fn searches_are_written_for_gmail() {
     ) else {
         panic!();
     };
-    let year = NOW - 365 * DAY;
     assert_eq!(
         found.query(NOW),
-        format!("from:\"Alex Kim\" \"invoice\" \"tax\" after:{year}")
+        "from:\"Alex Kim\" \"invoice\" \"tax\" after:2025/12/25"
     );
     assert_eq!(found.wider(), "\"Alex Kim\" {\"invoice\" \"tax\"}");
     assert!(inbox(None, NOW).starts_with("in:inbox -category:promotions "));
+    assert!(inbox(None, NOW).ends_with(" after:2026/12/11"));
+    // Google documents only this form of a date.
+    let march = Span {
+        after: Some(1_772_323_200),
+        before: Some(1_775_001_600),
+    };
+    assert_eq!(
+        dates(Some(march), None),
+        " after:2026/03/01 before:2026/04/01"
+    );
+    assert_eq!(date(1_709_251_199), "2024/02/29");
+    assert_eq!(date(0), "1970/01/01");
 }
 
 fn mail(id: &str, subject: &str, text: &str) -> Mail {

@@ -5,12 +5,11 @@
 use super::*;
 use crate::{
     gmail::{Disconnected, Gmail},
-    gmail_api::{Fetched, MAX_RESULTS},
+    gmail_api::{Fetched, Place, Thread, View, MAX_READ, MAX_RESULTS},
     mail_question::{ask, for_model, inbox, Ask, Search, Span, FOUND, LISTED},
     mail_text::{is_id, Mail},
     tools::estimate_tokens,
 };
-use futures_util::{stream, StreamExt, TryStreamExt};
 use std::{future::Future, pin::Pin, time::Duration};
 
 /// For everything before the model.
@@ -278,34 +277,25 @@ impl Host {
         let mut before = c.messages[..asked].iter().rev();
         let earlier = before.find_map(|m| m.mail.as_ref().filter(|mail| !mail.is_empty()));
         let now = now() / 1000;
-        let same = |ids: &[MailSource]| ids.iter().map(|m| m.id.clone()).collect::<Vec<_>>();
         match ask(&c.messages[asked].content, earlier.is_some(), now) {
             Ask::Search(search) => self.search_mail(gmail, search, now).await,
             Ask::Recent(span) => {
-                let found = gmail.search(&inbox(span, now)).await?;
-                Ok(self.listed(found, "the newest emails in your inbox", span, now))
+                let mut found = gmail.search(&inbox(span, now), View::Some).await?;
+                // Of each conversation, only what came in at that time.
+                let span = span.unwrap_or(fortnight(now));
+                let fits = |m: &Mail| !m.own && (m.date == 0 || span.holds(m.date / 1000));
+                found.mail.retain(fits);
+                found.mail.sort_by_key(|mail| std::cmp::Reverse(mail.date));
+                found.more |= found.mail.len() > MAX_RESULTS;
+                found.mail.truncate(MAX_RESULTS);
+                Ok(self.listed(found, "the newest emails in your inbox", span))
             }
             Ask::NeedsReply => {
-                let found = gmail.search(&inbox(None, now)).await?;
-                let mut threads: Vec<String> = Vec::new();
-                for mail in found.mail.into_iter().filter(|m| !m.automatic) {
-                    if !threads.contains(&mail.thread) {
-                        threads.push(mail.thread);
-                    }
-                }
-                let each = threads
-                    .into_iter()
-                    .map(|id| async move { gmail.thread(&id).await });
-                let threads: Vec<_> = stream::iter(each).buffered(4).try_collect().await?;
-                let last = threads.into_iter().filter_map(|mut mails| mails.pop());
-                let waiting = last.filter(|mail| !mail.own && !mail.automatic).collect();
+                let mut found = gmail.search(&inbox(None, now), View::Last).await?;
+                found.mail.retain(|mail| !mail.own && !mail.automatic);
                 let what =
-                    "emails in your inbox whose conversation doesn’t end with a message of yours";
-                let waiting = Fetched {
-                    mail: waiting,
-                    missing: found.missing,
-                };
-                Ok(self.listed(waiting, what, None, now))
+                    "emails in your inbox that you could answer and whose conversation doesn’t end with a message of yours";
+                Ok(self.listed(found, what, fortnight(now)))
             }
             Ask::Thread => {
                 let last = earlier.and_then(|mail| mail.first());
@@ -313,16 +303,17 @@ impl Host {
                 self.whole_thread(gmail, &thread, String::new()).await
             }
             Ask::FollowUp => {
-                let ids = same(earlier.map_or(&[][..], |mail| mail));
-                let list = ids.len() > crate::gmail_api::MAX_READ;
-                let Fetched { mail, missing } = if list {
-                    gmail.headers(&ids).await?
+                let same = earlier.into_iter().flatten();
+                let same: Vec<Place> = same.map(|m| (m.id.clone(), m.thread.clone())).collect();
+                let list = same.len() > MAX_READ;
+                let Fetched { mail, missing, .. } = if list {
+                    gmail.headers(&same).await?
                 } else {
-                    gmail.read(&ids).await?
+                    gmail.read(&same).await?
                 };
                 if mail.is_empty() {
                     return Ok(Found::Nothing(
-                        "The emails from the last answer aren’t in Gmail any more, or can’t be read."
+                        "The emails from the last answer aren’t in Gmail any more, or Google doesn’t show them to Flare Desk."
                             .into(),
                     ));
                 }
@@ -344,54 +335,61 @@ impl Host {
         now: u64,
     ) -> Result<Found, String> {
         let shown = search.shown();
-        let Fetched {
-            mail: mut found,
-            mut missing,
-        } = gmail.search(&search.query(now)).await?;
+        let mut found = gmail.search(&search.query(now), View::Some).await?;
         let when = match search.span {
-            Some(span) => self.when(Some(span)),
+            Some(span) => self.when(span),
             None => " from the last year".into(),
         };
         let mut note = format!("Flare Desk searched Gmail for {shown}{when}.");
-        if found.is_empty() && missing == 0 {
-            Fetched {
-                mail: found,
-                missing,
-            } = gmail.search(&search.wider()).await?;
-            let when = self.when(search.span);
-            if found.is_empty() && missing == 0 {
-                return Ok(Found::Nothing(format!("Flare Desk found no {shown}{when}, also with a wider search. Try another word or name.")));
+        if found.mail.is_empty() && found.missing == 0 {
+            let withheld = found.withheld;
+            found = gmail.search(&search.wider(), View::Some).await?;
+            // The wider search finds the same ones again.
+            found.withheld = found.withheld.max(withheld);
+            let when = search.span.map_or(String::new(), |span| self.when(span));
+            if found.mail.is_empty() && found.missing == 0 {
+                return Ok(Found::Nothing(format!(
+                    "Flare Desk found no {shown}{when}, also with a wider search. Try another word or name.{}{NOT_SURE}",
+                    left_out(&found)
+                )));
             }
             note = format!("Flare Desk found no {shown}{when}, so it looked for mail that has only some of this. It may be about something else.");
         }
+        note.push_str(&left_out(&found));
+        if found.partly {
+            note.push_str(" Google shows only a few emails of a long conversation in a search, so one that fits better may be missing.");
+        }
+        let Fetched {
+            mail: mut found,
+            missing,
+            more,
+            ..
+        } = found;
         if found.is_empty() {
             return Ok(Found::Nothing(format!("{note} {NONE_READ}")));
         }
+        search.narrow(&mut found);
         search.rank(&mut found);
         if search.whole {
             return self.whole_thread(gmail, &found[0].thread, note).await;
         }
         let count = found.len();
-        found.truncate(crate::gmail_api::MAX_READ);
-        let ids: Vec<_> = found.into_iter().map(|mail| mail.id).collect();
-        let Fetched {
-            mail,
-            missing: unreadable,
-        } = gmail.read(&ids).await?;
-        missing += unreadable;
+        found.truncate(MAX_READ);
+        let places: Vec<_> = found.into_iter().map(|m| (m.id, m.thread)).collect();
+        let read = gmail.read(&places).await?;
+        let (mail, missing) = (read.mail, missing + read.missing);
         if mail.is_empty() {
             return Ok(Found::Nothing(format!("{note} {NONE_READ}")));
         }
         note.push_str(&if count == mail.len() {
             format!(" The model got {}.", emails(count))
         } else {
-            let of = if count == MAX_RESULTS {
-                format!("the newest {count}")
-            } else {
-                format!("the {count}")
-            };
-            format!(" The model got {} of {of} it found.", mail.len())
+            let got = mail.len();
+            format!(" The model got {got} of the {count} emails in the conversations it found.")
         });
+        if more {
+            note.push_str(MORE);
+        }
         note.push_str(&unread(missing));
         Ok(Found::Mail {
             note,
@@ -407,11 +405,11 @@ impl Host {
         id: &str,
         note: String,
     ) -> Result<Found, String> {
-        let thread = gmail.thread(id).await?;
-        let count = thread.len();
-        let first = count.saturating_sub(crate::gmail_api::MAX_READ);
-        let ids: Vec<_> = thread[first..].iter().map(|mail| mail.id.clone()).collect();
-        let Fetched { mail, missing } = gmail.read(&ids).await?;
+        let Thread { mail, count } = gmail.thread(id).await?;
+        let first = mail.len().saturating_sub(MAX_READ);
+        let last = mail.into_iter().skip(first);
+        let places: Vec<_> = last.map(|mail| (mail.id, mail.thread)).collect();
+        let Fetched { mail, missing, .. } = gmail.read(&places).await?;
         let Some(last) = mail.last() else {
             return Ok(Found::Nothing(
                 "This email conversation couldn’t be read.".into(),
@@ -433,40 +431,40 @@ impl Host {
             list: false,
         })
     }
-    fn listed(&self, found: Fetched, what: &str, span: Option<Span>, now: u64) -> Found {
-        let when = self.when(Some(span.unwrap_or(Span {
-            after: Some(now.saturating_sub(14 * 24 * 60 * 60)),
-            before: None,
-        })));
-        let Fetched { mail, missing } = found;
-        if mail.is_empty() {
+    fn listed(&self, found: Fetched, what: &str, span: Span) -> Found {
+        const SORTED: &str = "that Gmail sorts as promotions, social, updates or forums";
+        let when = self.when(span);
+        let more = if found.more { MORE } else { "" };
+        let more = format!("{more}{}{}", left_out(&found), unread(found.missing));
+        if found.mail.is_empty() {
             return Found::Nothing(format!(
-                "Flare Desk found no {what}{when}. Newsletters and automatic mail don’t count.{}",
-                unread(missing),
+                "Flare Desk found no {what}{when}. Mail {SORTED} doesn’t count.{more}{NOT_SURE}",
                 what = what.trim_start_matches("the newest ")
             ));
         }
         Found::Mail {
-            note: format!("Flare Desk looked at {what}{when}, without newsletters and automatic mail. The model got only the beginning of each.{}", unread(missing)),
-            mail,
+            note: format!("Flare Desk looked at {what}{when}, without mail {SORTED}. The model got only the beginning of each.{more}"),
+            mail: found.mail,
             words: Vec::new(),
             list: true,
         }
     }
-    fn when(&self, span: Option<Span>) -> String {
+    fn when(&self, span: Span) -> String {
         let date = |time: u64| self.day(time * 1000)[..10].to_string();
-        match span.map(|span| (span.after, span.before)) {
-            Some((Some(after), Some(before))) => {
+        match (span.after, span.before) {
+            (Some(after), Some(before)) => {
                 format!(" from {} to {}", date(after), date(before))
             }
-            Some((Some(after), None)) => format!(" since {}", date(after)),
+            (Some(after), None) => format!(" since {}", date(after)),
             _ => String::new(),
         }
     }
     /// A time as the clock on the wall shows it.
     fn day(&self, ms: u64) -> String {
-        let day = self.store.lock().unwrap().local_time(ms);
-        day.unwrap_or_else(|_| "unknown   ".into())
+        let known = (ms > 0).then(|| self.store.lock().unwrap().local_time(ms));
+        known
+            .and_then(Result::ok)
+            .unwrap_or_else(|| "unknown   ".into())
     }
     /// Ends the access to Gmail and clears what came from it. Quitting halfway
     /// leaves the rest for the next start.
@@ -533,6 +531,28 @@ impl Host {
     }
 }
 const NONE_READ: &str = "But the emails it found couldn’t be read.";
+/// Google's documentation says so. An app can't tell when it happens.
+const NOT_SURE: &str = " There may still be some: Google keeps spam, confidential, encrypted and suspicious mail from apps, often without saying so. To be sure, search in Gmail itself.";
+const MORE: &str = " There are more that it didn’t look at.";
+/// Said if Google says that it kept something back.
+fn left_out(found: &Fetched) -> String {
+    match found.withheld {
+        0 => String::new(),
+        // The number is the server's, so it may be anything.
+        1 => " Google kept back at least 1 conversation that fits, for safety reasons of its own."
+            .into(),
+        n => format!(
+            " Google kept back at least {} conversations that fit, for safety reasons of its own.",
+            n.min(999)
+        ),
+    }
+}
+fn fortnight(now: u64) -> Span {
+    Span {
+        after: Some(now.saturating_sub(14 * 24 * 60 * 60)),
+        before: None,
+    }
+}
 /// Said after what was found.
 fn unread(missing: usize) -> String {
     match missing {

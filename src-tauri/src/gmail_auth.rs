@@ -16,8 +16,13 @@ use tokio::{
     sync::mpsc,
 };
 
-/// The only permission this app ever asks for.
-pub const SCOPE: &str = "https://www.googleapis.com/auth/gmail.readonly";
+/// All that this app ever asks for: reading mail, and the account's address.
+/// `openid` is what makes Google send the address with the sign-in.
+pub const SCOPE: &str = "openid email https://www.googleapis.com/auth/gmail.readonly";
+/// Google's longer name for `email`, which its answer uses.
+const EMAIL: &str = "https://www.googleapis.com/auth/userinfo.email";
+/// How far this computer's clock may be off.
+const CLOCK: u64 = 5 * 60;
 const MAX_ANSWER: usize = 64 * 1024;
 const MAX_REQUEST: usize = 8 * 1024;
 /// Browsers open connections that they never use.
@@ -42,9 +47,18 @@ pub enum Problem {
     Busy,
     /// The refresh token no longer works.
     Expired,
+    /// Gmail didn't take a token that Google had just given out.
+    NotAccepted,
     /// Google doesn't accept the client ID and secret.
     Client,
     ApiOff,
+    /// Gmail said no, and not why.
+    NotAllowed,
+    /// The account's administrator said no.
+    Administrator,
+    /// Google wants the user to approve the reading in a form that this app
+    /// doesn't have.
+    Confirm,
     /// The user said no on Google's page.
     Refused,
     /// Google gave another permission than the one asked for.
@@ -61,9 +75,13 @@ impl fmt::Display for Problem {
             Self::Busy => "Google is busy. Try again in a minute.",
             Self::Expired => "Your sign-in to Gmail has ended. Sign in again in Settings.",
             Self::Client => "Google doesn’t accept this client ID and secret. Check both in your Google Cloud project.",
-            Self::ApiOff => "The Gmail API is off in your Google Cloud project. Turn it on, wait a few minutes and try again.",
+            Self::NotAccepted => "Gmail doesn’t accept your sign-in. In your Google Cloud project, check that your client is marked for an AI-powered agent. Then sign in again in Settings.",
+            Self::ApiOff => "The Gmail API or the Gmail MCP API is off in your Google Cloud project. Turn on both, wait a few minutes and try again.",
+            Self::NotAllowed => "Google didn’t let Flare Desk read your mail. In your Google Cloud project, check that the Gmail API and the Gmail MCP API are on, and that your client is marked for an AI-powered agent. If all of that is right, this may not be available for your account yet. Google says that this can take up to 10 days.",
+            Self::Administrator => "The administrator of your Google account doesn’t let apps like Flare Desk read its mail.",
+            Self::Confirm => "Google wants you to approve this first, in a way that Flare Desk doesn’t support. No mail was read.",
             Self::Refused => "Gmail wasn’t connected, because access was not allowed on Google’s page.",
-            Self::Scope => "Gmail wasn’t connected. Google has to give permission to read mail, and nothing else.",
+            Self::Scope => "Flare Desk can’t use this sign-in. Google has to give permission to read your mail and to see your email address, no more and no less. Sign in again and allow both.",
             Self::TimedOut => "The sign-in took too long. Try again.",
             Self::TooLarge => "Google’s answer is too large to read.",
             Self::Unexpected => "Google gave an answer that Flare Desk doesn’t understand. Try again.",
@@ -82,7 +100,9 @@ pub struct Google {
     pub sign_in: String,
     token: String,
     revoke: String,
-    pub api: String,
+    /// Google's MCP server for Gmail, in the form that asks the user itself
+    /// before anything risky. See docs/gmail-mcp.md.
+    pub mail: String,
     pub http: Client,
 }
 impl Google {
@@ -91,7 +111,7 @@ impl Google {
             sign_in: "https://accounts.google.com/o/oauth2/v2/auth".into(),
             token: "https://oauth2.googleapis.com/token".into(),
             revoke: "https://oauth2.googleapis.com/revoke".into(),
-            api: "https://gmail.googleapis.com".into(),
+            mail: "https://gmailmcp.googleapis.com/mcp/v1self".into(),
             http: client(true)?,
         })
     }
@@ -102,13 +122,13 @@ impl Google {
             sign_in: format!("{base}/auth"),
             token: format!("{base}/token"),
             revoke: format!("{base}/revoke"),
-            api: base.into(),
+            mail: format!("{base}/mcp/v1self"),
             http: client(false).unwrap(),
         }
     }
     #[cfg(test)]
     pub fn addresses(&self) -> [&str; 4] {
-        [&self.sign_in, &self.token, &self.revoke, &self.api]
+        [&self.sign_in, &self.token, &self.revoke, &self.mail]
     }
     pub async fn exchange(
         &self,
@@ -158,6 +178,7 @@ impl Google {
             refresh_token: Option<String>,
             scope: Option<String>,
             token_type: String,
+            id_token: Option<String>,
         }
         let answer: Answer = serde_json::from_slice(&body).map_err(|_| Problem::Unexpected)?;
         // It goes into a header.
@@ -172,6 +193,7 @@ impl Google {
             lasts: Duration::from_secs(answer.expires_in.min(24 * 60 * 60)),
             refresh: answer.refresh_token.filter(|t| !t.is_empty()).map(Secret),
             scope: answer.scope,
+            id: answer.id_token.map(Secret),
         })
     }
     /// Ends the access at Google. A token that Google no longer knows is
@@ -187,36 +209,54 @@ impl Google {
         // Also when Google doesn't know the token: another one may still work.
         Err(trouble(status))
     }
-    /// The address of the account that a token belongs to, as Gmail knows it.
-    pub async fn address(&self, access: &Secret) -> Result<String, Problem> {
-        let url = format!("{}/gmail/v1/users/me/profile", self.api);
-        let sent = self.http.get(url).bearer_auth(access.expose()).send().await;
-        let response = sent.map_err(|_| Problem::Offline)?;
-        let status = response.status();
-        let body = read(response, MAX_ANSWER).await?;
-        let body: Value = serde_json::from_slice(&body).unwrap_or_default();
-        if !status.is_success() {
-            return Err(refused(status, &body));
-        }
-        let address = body["emailAddress"].as_str().unwrap_or_default();
-        let plain = |c: char| !c.is_control() && !c.is_whitespace();
-        if address.len() > 320 || !address.contains('@') || !address.chars().all(plain) {
-            return Err(Problem::Unexpected);
-        }
-        Ok(address.into())
-    }
 }
 pub struct Tokens {
     pub access: Secret,
     pub lasts: Duration,
     pub refresh: Option<Secret>,
     pub scope: Option<String>,
+    /// Google's statement about who signed in.
+    id: Option<Secret>,
 }
 impl Tokens {
-    /// Whether they allow reading mail and nothing else.
-    pub fn only_read(&self) -> bool {
-        let scope = self.scope.as_deref().unwrap_or_default();
-        scope.split_whitespace().eq([SCOPE])
+    /// Whether they allow what the app asked for, no more and no less.
+    pub fn as_asked(&self) -> bool {
+        let given = self.scope.as_deref().unwrap_or_default();
+        let given = given.split_whitespace();
+        let mut given: Vec<_> = given
+            .map(|s| if s == EMAIL { "email" } else { s })
+            .collect();
+        given.sort_unstable();
+        given.dedup();
+        let mut asked: Vec<_> = SCOPE.split(' ').collect();
+        asked.sort_unstable();
+        given == asked
+    }
+    /// The address of the account that signed in, if Google's statement is
+    /// about this very sign-in. It came straight from Google over HTTPS, so
+    /// its signature says nothing new (OpenID Connect Core, 3.1.3.7).
+    pub fn address(&self, client: &OAuthClient, nonce: &Secret, now: u64) -> Option<String> {
+        let mut parts = self.id.as_ref()?.expose().split('.');
+        let (_, said, _) = (parts.next()?, parts.next()?, parts.next()?);
+        if parts.next().is_some() {
+            return None;
+        }
+        let said = URL_SAFE_NO_PAD.decode(said).ok()?;
+        let said: Value = serde_json::from_slice(&said).ok()?;
+        let from_google = ["https://accounts.google.com", "accounts.google.com"]
+            .iter()
+            .any(|google| said["iss"] == *google);
+        let for_us = said["aud"] == client.id.as_str()
+            && (said["azp"].is_null() || said["azp"] == client.id.as_str());
+        let this_time = said["nonce"] == nonce.expose()
+            && said["exp"].as_u64()? > now.saturating_sub(CLOCK)
+            && said["iat"].as_u64()? < now.saturating_add(CLOCK);
+        // Google's own example has it as text.
+        let verified = said["email_verified"] == true || said["email_verified"] == "true";
+        let address = said["email"].as_str()?;
+        let plain = |c: char| !c.is_control() && !c.is_whitespace();
+        let usable = address.len() <= 320 && address.contains('@') && address.chars().all(plain);
+        (from_google && for_us && this_time && verified && usable).then(|| address.into())
     }
 }
 /// HTTPS only, and no redirect is followed: it could take a token elsewhere.
@@ -247,33 +287,48 @@ fn trouble(status: StatusCode) -> Problem {
         Problem::Unexpected
     }
 }
-/// What a refusal from the Gmail API means. Only the reason codes are read.
+/// What a refusal means. Only codes are read, and the app's own words are said.
 pub fn refused(status: StatusCode, body: &Value) -> Problem {
     let error = &body["error"];
-    let listed = |list: &str, reason: &str| {
-        let mut reasons = error[list].as_array().into_iter().flatten();
-        reasons.any(|e| e["reason"] == reason)
-    };
+    if error["code"] == NEEDS_FORM {
+        return Problem::Confirm;
+    }
     match status {
         StatusCode::UNAUTHORIZED => Problem::Expired,
-        StatusCode::FORBIDDEN
-            if listed("errors", "accessNotConfigured") || listed("details", "SERVICE_DISABLED") =>
-        {
-            Problem::ApiOff
-        }
-        StatusCode::FORBIDDEN
-            if [
-                "rateLimitExceeded",
-                "userRateLimitExceeded",
-                "dailyLimitExceeded",
-            ]
-            .iter()
-            .any(|reason| listed("errors", reason)) =>
-        {
-            Problem::Busy
-        }
+        // So Google answers if the project hasn't turned on the MCP server: with
+        // a description of all its tools, which nothing here looks at.
+        StatusCode::FORBIDDEN if body["result"]["tools"].is_array() => Problem::ApiOff,
+        StatusCode::FORBIDDEN => reason(error).unwrap_or(Problem::NotAllowed),
+        // Fixed in the code, so it is Google that doesn't have it.
+        StatusCode::NOT_FOUND => Problem::NotAllowed,
         status => trouble(status),
     }
+}
+/// The MCP specification's code for "this needs a form that the app lacks".
+const NEEDS_FORM: i64 = -32021;
+/// What Google's codes for a refusal mean, if they are known here.
+pub fn reason(error: &Value) -> Option<Problem> {
+    let lists = ["errors", "details"].map(|list| error[list].as_array().into_iter().flatten());
+    let reasons = lists.into_iter().flatten().take(20);
+    let known = reasons.filter_map(|e| match e["reason"].as_str()? {
+        "accessNotConfigured" | "SERVICE_DISABLED" => Some(Problem::ApiOff),
+        "AdminPolicyBlock" => Some(Problem::Administrator),
+        "UserDeniedAction" => Some(Problem::Confirm),
+        "rateLimitExceeded"
+        | "userRateLimitExceeded"
+        | "dailyLimitExceeded"
+        | "RATE_LIMIT_EXCEEDED" => Some(Problem::Busy),
+        _ => None,
+    });
+    let status = || match error["status"].as_str()? {
+        "UNAUTHENTICATED" => Some(Problem::Expired),
+        "PERMISSION_DENIED" => Some(Problem::NotAllowed),
+        "RESOURCE_EXHAUSTED" | "UNAVAILABLE" | "INTERNAL" | "DEADLINE_EXCEEDED" => {
+            Some(Problem::Busy)
+        }
+        _ => None,
+    };
+    known.into_iter().next().or_else(status)
 }
 
 /// 256 random bits as 43 characters that need no escaping.
@@ -288,6 +343,8 @@ fn random() -> Result<Secret, String> {
 pub struct Waiting {
     listener: TcpListener,
     state: Secret,
+    /// Comes back in Google's statement about who signed in.
+    pub nonce: Secret,
     pub verifier: Secret,
     pub redirect: String,
 }
@@ -301,6 +358,7 @@ impl Waiting {
         Ok(Self {
             listener,
             state: random()?,
+            nonce: random()?,
             verifier: random()?,
             redirect: format!("http://127.0.0.1:{port}"),
         })
@@ -314,6 +372,7 @@ impl Waiting {
             ("response_type", "code"),
             ("scope", SCOPE),
             ("state", self.state.expose()),
+            ("nonce", self.nonce.expose()),
             ("code_challenge", &URL_SAFE_NO_PAD.encode(challenge)),
             ("code_challenge_method", "S256"),
             // Shows which account it is, and always gives a refresh token.

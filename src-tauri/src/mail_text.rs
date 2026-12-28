@@ -1,20 +1,16 @@
-//! Turns a message from the Gmail API into plain text for a small model. All
-//! of it is untrusted: whoever wrote the mail chose every byte. Nothing here
-//! loads anything, and no HTML leaves this file. The design is in
+//! Turns a message from Google's MCP server into plain text for a small model.
+//! All of it is untrusted: whoever wrote the mail chose every byte. Nothing
+//! here loads anything, and no HTML leaves this file. The design is in
 //! docs/gmail.md.
-use crate::mail_html::{html_to_text, Line};
-use base64::{
-    alphabet,
-    engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig},
-    Engine,
+use crate::{
+    mail_html::{html_to_text, Line},
+    mail_question::month_start,
 };
 use reqwest::Url;
 use serde_json::Value;
 use std::time::{Duration, Instant};
 
-const MAX_PARTS: usize = 100;
-const MAX_DEPTH: usize = 10;
-/// Of all parts together, before they are cleaned.
+/// Bytes of a text before it is cleaned.
 const MAX_SOURCE: usize = 1024 * 1024;
 /// Of the text that is kept from one message.
 const MAX_TEXT: usize = 20_000;
@@ -23,6 +19,10 @@ const MAX_TIME: Duration = Duration::from_secs(3);
 const MAX_NAME: usize = 100;
 const MAX_SUBJECT: usize = 200;
 const MAX_ATTACHMENTS: usize = 10;
+/// Bytes of Gmail's short preview that are looked at.
+const MAX_PREVIEW: usize = 2000;
+/// Entries of a message's other lists that are looked at.
+const MAX_ENTRIES: usize = 200;
 /// Longer links, and those with parameters, say little and may name the reader.
 const MAX_LINK: usize = 60;
 
@@ -42,7 +42,8 @@ pub struct Mail {
     pub thread: String,
     pub from: Sender,
     pub subject: String,
-    /// When Gmail got it, in milliseconds. Not what the sender claims.
+    /// When Gmail got it, in milliseconds. If Google leaves that out, the date
+    /// that it gives for the message. 0 if there is none.
     pub date: u64,
     /// The cleaned text, or Gmail's short preview if only headers were fetched.
     pub text: String,
@@ -55,52 +56,66 @@ pub struct Mail {
     pub attachments: Vec<String>,
     /// The user wrote it.
     pub own: bool,
-    /// A newsletter, a receipt or another message that no person wrote.
+    /// Gmail sorts it as a promotion, an update or the like, or its address
+    /// takes no replies.
     pub automatic: bool,
 }
-/// Reads a message in the form the API gives it. `None` if it has no usable ID.
-pub fn mail(message: &Value) -> Option<Mail> {
-    let id = |name: &str| message[name].as_str().filter(|id| is_id(id));
-    let payload = &message["payload"];
-    let header = |name: &str| header(payload, name);
-    let labelled = |label: &str| {
-        let mut labels = message["labelIds"].as_array().into_iter().flatten();
-        labels.any(|l| l == label)
+/// Reads a message in the form the server gives it. `full` says that its text
+/// was asked for, not only the preview. `None` if it has no usable ID.
+pub fn mail(message: &Value, thread: &str, full: bool) -> Option<Mail> {
+    let text = |name: &str| message[name].as_str().unwrap_or("");
+    let list = |name: &str| {
+        let list = message[name].as_array().into_iter().flatten();
+        list.take(MAX_ENTRIES)
     };
+    let labelled = |label: &str| list("labelIds").any(|l| l == label);
+    let from = from(message);
+    let name = from.address.to_lowercase();
+    let name = name
+        .split('@')
+        .next()
+        .unwrap_or("")
+        .replace(['-', '_', '.'], "");
     let mut mail = Mail {
-        id: id("id")?.into(),
-        thread: id("threadId")?.into(),
-        from: sender(header("From").unwrap_or_default()),
-        subject: line(header("Subject").unwrap_or_default(), MAX_SUBJECT),
-        date: message["internalDate"]
-            .as_str()
-            .and_then(|date| date.parse().ok())
+        id: Some(text("id")).filter(|id| is_id(id))?.into(),
+        thread: Some(thread).filter(|id| is_id(id))?.into(),
+        subject: line(text("subject"), MAX_SUBJECT),
+        date: text("internalDate")
+            .parse()
+            .ok()
+            .or_else(|| moment(text("date")))
             .unwrap_or(0),
         own: labelled("SENT"),
-        automatic: ["List-Unsubscribe", "List-Id"]
+        automatic: ["PROMOTIONS", "SOCIAL", "UPDATES", "FORUMS"]
             .iter()
-            .any(|name| header(name).is_some())
-            || header("Auto-Submitted").is_some_and(|v| !v.trim().eq_ignore_ascii_case("no"))
-            || header("Precedence").is_some_and(|v| {
-                let bulk = ["bulk", "list", "junk"];
-                bulk.iter().any(|b| v.trim().eq_ignore_ascii_case(b))
-            }),
+            .any(|group| labelled(&format!("CATEGORY_{group}")))
+            || ["noreply", "donotreply", "mailerdaemon"]
+                .iter()
+                .any(|no| name.contains(no)),
+        from,
         ..Mail::default()
     };
-    let until = Instant::now() + MAX_TIME;
     let mut found = Found {
-        attachments: Vec::new(),
         incomplete: false,
         quoted: false,
-        parts: 0,
-        source: 0,
-        until,
+        until: Instant::now() + MAX_TIME,
     };
-    mail.text = text_of(payload, 0, &mut found);
+    if full {
+        // A mail program shows the HTML if there is one, and the other text may
+        // say something else.
+        mail.text = from_html(text("htmlBody"), &mut found);
+        if mail.text.is_empty() {
+            mail.text = from_plain(text("plaintextBody"), &mut found);
+        }
+    }
     if mail.text.is_empty() {
-        let preview = html_to_text(message["snippet"].as_str().unwrap_or(""), until).0;
+        let preview = text("snippet");
+        let preview = &preview[..floor(preview, MAX_PREVIEW)];
+        let preview = html_to_text(preview, found.until).0;
         let preview: Vec<_> = preview.into_iter().map(|line| line.text).collect();
         mail.text = line(&preview.join(" "), 300);
+        // Gmail knows a text that isn't here.
+        found.incomplete |= full && !mail.text.is_empty();
     }
     if let Some((end, _)) = mail.text.char_indices().nth(MAX_TEXT) {
         mail.text.truncate(end);
@@ -108,157 +123,101 @@ pub fn mail(message: &Value) -> Option<Mail> {
     }
     mail.cut = found.incomplete;
     mail.quoted = found.quoted;
-    mail.attachments = found.attachments;
-    if mail.attachments.len() > MAX_ATTACHMENTS {
-        let more = mail.attachments.split_off(MAX_ATTACHMENTS).len();
-        mail.attachments.push(format!("and {more} more"));
+    let attached = message["attachments"].as_array().map_or(0, Vec::len);
+    let names = list("attachments").take(MAX_ATTACHMENTS);
+    mail.attachments = names
+        .map(
+            |file| match line(file["filename"].as_str().unwrap_or(""), MAX_NAME) {
+                name if name.is_empty() => "unnamed".into(),
+                name => name,
+            },
+        )
+        .collect();
+    if attached > MAX_ATTACHMENTS {
+        mail.attachments
+            .push(format!("and {} more", attached - MAX_ATTACHMENTS));
     }
     Some(mail)
+}
+/// Who wrote it. Google gives the address and the name apart.
+fn from(message: &Value) -> Sender {
+    let from = sender(message["sender"].as_str().unwrap_or(""));
+    if !from.name.is_empty() {
+        return from;
+    }
+    let names = message["addressDisplayNames"].as_array();
+    let names = names.into_iter().flatten().take(MAX_ENTRIES);
+    let mut names = names.filter_map(|entry| {
+        let address = line(entry["emailAddress"].as_str()?, 320);
+        let same = address.to_lowercase() == from.address.to_lowercase();
+        entry["displayName"].as_str().filter(|_| same)
+    });
+    let Some(name) = names.next() else {
+        return from;
+    };
+    // The same address with another name, such as among the recipients.
+    let other = names.any(|n| n != name);
+    let mut from = known_as(name, &from.address);
+    from.suspicious |= other;
+    from
+}
+/// A time such as `2026-12-27T09:30:00Z`, in milliseconds.
+fn moment(text: &str) -> Option<u64> {
+    let (day, time) = text.strip_suffix('Z')?.split_once('T')?;
+    let numbers = |text: &str, mark: char| -> Option<[u64; 3]> {
+        let digits = |n: &&str| n.len() <= 4 && n.bytes().all(|b| b.is_ascii_digit());
+        let mut numbers = text
+            .split(mark)
+            .map(|n| Some(n).filter(digits)?.parse().ok());
+        let found = [numbers.next()??, numbers.next()??, numbers.next()??];
+        numbers.next().is_none().then_some(found)
+    };
+    let [year, month, day] = numbers(day, '-')?;
+    let [hour, minute, second] = numbers(time.split('.').next()?, ':')?;
+    let real = year >= 1970
+        && (1..=12).contains(&month)
+        && (1..=31).contains(&day)
+        && hour < 24
+        && minute < 60
+        && second <= 60;
+    let days = || month_start(year, month - 1) + (day - 1) * 24 * 60 * 60;
+    real.then(|| (days() + hour * 3600 + minute * 60 + second) * 1000)
 }
 /// IDs go into addresses, so nothing but plain letters and digits may pass.
 pub fn is_id(id: &str) -> bool {
     (1..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric())
 }
-fn header<'a>(part: &'a Value, name: &str) -> Option<&'a str> {
-    let mut headers = part["headers"].as_array().into_iter().flatten();
-    let named = |h: &&Value| {
-        h["name"]
-            .as_str()
-            .is_some_and(|n| n.eq_ignore_ascii_case(name))
-    };
-    headers.find(named)?["value"].as_str()
-}
 
 struct Found {
-    attachments: Vec<String>,
     incomplete: bool,
     quoted: bool,
-    parts: usize,
-    /// Bytes of text so far.
-    source: usize,
     /// When to stop reading HTML.
     until: Instant,
 }
-/// The cleaned text of a part and all that is in it.
-fn text_of(part: &Value, depth: usize, found: &mut Found) -> String {
-    found.parts += 1;
-    if found.parts > MAX_PARTS || depth > MAX_DEPTH {
-        found.incomplete = true;
-        return String::new();
-    }
-    let kind = part["mimeType"].as_str().unwrap_or("").to_ascii_lowercase();
-    let name = part["filename"].as_str().unwrap_or("");
-    let attached = header(part, "Content-Disposition")
-        .is_some_and(|d| d.trim().to_ascii_lowercase().starts_with("attachment"));
-    if !name.is_empty() || attached || kind == "message/rfc822" {
-        let name = line(name, MAX_NAME);
-        found.attachments.push(if name.is_empty() {
-            "unnamed".into()
-        } else {
-            name
-        });
-        return String::new();
-    }
-    let parts = || part["parts"].as_array().into_iter().flatten();
-    match kind.as_str() {
-        "text/plain" => {
-            let text = body(part, found);
-            let text = text.replace("\r\n", "\n").replace('\r', "\n");
-            let lines = text.split('\n').map(|line| Line {
-                text: line.into(),
-                reply: false,
-            });
-            clean(lines.collect(), found)
-        }
-        "text/html" => {
-            let html = body(part, found);
-            let (lines, incomplete) = html_to_text(&html, found.until);
-            let text = clean(lines, found);
-            // A reader sees something else than text then, or nothing.
-            found.incomplete |= incomplete || text.is_empty() && !html.trim().is_empty();
-            text
-        }
-        // The same mail in several forms. A mail program shows the last one it
-        // can, and another one may say something else.
-        "multipart/alternative" => {
-            let mut text = String::new();
-            for part in parts().rev() {
-                let before = (found.incomplete, found.quoted);
-                let other = text_of(part, depth + 1, found);
-                if text.is_empty() {
-                    text = other;
-                } else {
-                    (found.incomplete, found.quoted) = before;
-                }
-            }
-            text
-        }
-        // An invitation comes with a text that says the same.
-        "text/calendar" => String::new(),
-        _ => {
-            found.incomplete |= kind.starts_with("text/");
-            let texts = parts().map(|part| text_of(part, depth + 1, found));
-            let texts: Vec<_> = texts.filter(|text| !text.is_empty()).collect();
-            texts.join("\n\n")
-        }
-    }
+fn from_plain(text: &str, found: &mut Found) -> String {
+    let text = source(text, found);
+    let text = text.replace("\r\n", "\n").replace('\r', "\n");
+    let lines = text.split('\n').map(|line| Line {
+        text: line.into(),
+        reply: false,
+    });
+    clean(lines.collect(), found)
 }
-fn body(part: &Value, found: &mut Found) -> String {
-    let body = &part["body"];
-    let Some(data) = body["data"].as_str() else {
-        // Gmail hands out very long texts separately, like attachments.
-        found.incomplete |= body["attachmentId"].is_string();
-        return String::new();
-    };
-    let kind = header(part, "Content-Type").unwrap_or("");
-    let (mut text, whole) = decode(data, kind);
-    let end = floor(&text, MAX_SOURCE.saturating_sub(found.source));
-    found.incomplete |= !whole || end < text.len();
-    text.truncate(end);
-    found.source += end;
+fn from_html(html: &str, found: &mut Found) -> String {
+    let html = source(html, found);
+    let (lines, incomplete) = html_to_text(html, found.until);
+    let text = clean(lines, found);
+    // A reader sees something else than text then, or nothing.
+    found.incomplete |= incomplete || text.is_empty() && !html.trim().is_empty();
     text
 }
-/// Google's URL-safe base64, with or without the padding. Says whether all of
-/// it could be read. What couldn't is marked with a replacement character.
-fn decode(data: &str, kind: &str) -> (String, bool) {
-    let config = GeneralPurposeConfig::new()
-        .with_decode_padding_mode(DecodePaddingMode::Indifferent)
-        .with_decode_allow_trailing_bits(true);
-    let engine = GeneralPurpose::new(&alphabet::URL_SAFE, config);
-    let Ok(bytes) = engine.decode(data.trim()) else {
-        return (String::new(), false);
-    };
-    let bytes = match String::from_utf8(bytes) {
-        // Encodings that switch with an escape character pass for plain text.
-        Ok(text) => {
-            let whole = !text.contains(['\u{fffd}', '\u{1b}']);
-            return (text, whole);
-        }
-        Err(error) => error.into_bytes(),
-    };
-    let kind = kind.to_ascii_lowercase();
-    let charset = kind.split_once("charset=").map_or("", |(_, name)| name);
-    let charset = charset.trim_start_matches('"');
-    let charset = charset.split(['"', ';', ' ']).next().unwrap_or("");
-    // Like browsers, which read all of these as the last one.
-    if ["us-ascii", "iso-8859-1", "latin1", "windows-1252"].contains(&charset) {
-        let text: String = bytes.into_iter().map(western).collect();
-        let whole = !text.contains('\u{fffd}');
-        return (text, whole);
-    }
-    (String::from_utf8_lossy(&bytes).into(), false)
-}
-/// A byte of Windows' encoding for western Europe.
-fn western(byte: u8) -> char {
-    const OTHERS: [char; 32] = [
-        '€', '\u{fffd}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{fffd}', 'Ž',
-        '\u{fffd}', '\u{fffd}', '‘', '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ',
-        '\u{fffd}', 'ž', 'Ÿ',
-    ];
-    match byte {
-        0x80..=0x9f => OTHERS[usize::from(byte - 0x80)],
-        _ => byte.into(),
-    }
+/// As much of a text as is read.
+fn source<'a>(text: &'a str, found: &mut Found) -> &'a str {
+    let end = floor(text, MAX_SOURCE);
+    // The marks of letters that couldn't be read, and of an encoding that
+    // passes for plain text.
+    found.incomplete |= end < text.len() || text.contains(['\u{fffd}', '\u{1b}']);
+    &text[..end]
 }
 fn floor(text: &str, mut end: usize) -> usize {
     if end >= text.len() {
@@ -301,6 +260,9 @@ fn sender(from: &str) -> Sender {
         Some((name, rest)) => (name, rest.split('>').next().unwrap_or("")),
         None => ("", from.as_str()),
     };
+    known_as(name, address)
+}
+fn known_as(name: &str, address: &str) -> Sender {
     let name = line(name.trim().trim_matches('"').trim(), MAX_NAME);
     let address = line(address.trim(), 320);
     let lower = address.to_lowercase();

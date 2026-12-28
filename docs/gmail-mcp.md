@@ -1,6 +1,6 @@
-# Should Gmail go through Google's MCP server?
+# Gmail through Google's MCP server
 
-**Recommendation: switch, before anybody connects a real account.** Nothing is built yet. [Reading Gmail](gmail.md) describes the app as it is today, which uses Gmail's ordinary API.
+**Decided on 27 December 2026, and built.** The app reads Gmail through Google's MCP server and no longer uses the ordinary API. [Reading Gmail](gmail.md) describes how it works. This page keeps the reasons, and what only a real account can show. "Today" and "now" below mean the app before the switch.
 
 All of Google's pages were read on 27 December 2026, without signing in. Each section separates what **Google says** from what **we infer**. This is a reading by a developer, not legal advice.
 
@@ -33,7 +33,7 @@ The price: we lose some headers, the original form of most messages, and the sim
 | Rule                                                                                                                                                                                                              | Where we stand                                                                                                                                                                               |
 | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | No permanent copies, nothing kept after disconnecting, no training or evaluation ([policy](https://developers.google.com/workspace/workspace-api-user-data-developer-policy), addendum)                           | Unchanged. How long answers and records may stay is [still open](gmail.md#googles-rules-for-ai-tools)                                                                                        |
-| Protection against planted orders: Google's Model Armor, or our own if we document it so that users can accept the risk ([security guide](https://developers.google.com/workspace/guides/configure-mcp-security)) | Our own: the model has no tools while it reads. The [threats](gmail.md#threats) and the guide describe what remains. The app itself should say so too                                        |
+| Protection against planted orders: Google's Model Armor, or our own if we document it so that users can accept the risk ([security guide](https://developers.google.com/workspace/guides/configure-mcp-security)) | Our own: the model has no tools while it reads. The [threats](gmail.md#threats) and the guide describe what remains. The app says so too, before connecting and with each answer             |
 | User data is encrypted where it is stored (policy)                                                                                                                                                                | **Possibly a gap.** The sign-in key is in the Keychain, but the app doesn't encrypt its history, which holds answers and records. The policy doesn't say whether an encrypted disk is enough |
 | Google's review of a public app that reads mail                                                                                                                                                                   | Not needed while each user makes their own [Personal project](https://support.google.com/cloud/answer/15549945). A client shared by all users would need it                                  |
 | No client ID or secret in an open source project (API terms)                                                                                                                                                      | Met. Each user enters their own                                                                                                                                                              |
@@ -116,6 +116,7 @@ Google's [command-line tool](https://developers.google.com/workspace/guides/work
 
 ## 5. What only a real account can show
 
+- Where the server puts a tool's result, and what its refusals look like. The app takes both forms that the protocol allows.
 - That the server accepts a Personal project, a desktop client and only the read-only permission together. Google documents each of them, but shows no example with all three.
 - Whether the HTML arrives unchanged, and how well our cleaning works on it.
 - Which messages of a conversation a search returns, and which date they carry.
@@ -124,11 +125,15 @@ Google's [command-line tool](https://developers.google.com/workspace/guides/work
 - What Google's page shows when the app asks for both permissions.
 - What "technical enforcement" does to an app that stays with the ordinary API. That shows only after 1 February.
 
-## Recommendation
+## What was built
 
-**Switch to Google's MCP server, and do it before the user connects their account.** Until then, the user shouldn't make a Google project: the client has to be marked for AI use, and the [guide](gmail-setup.md) doesn't have that step yet.
-
-The first sign-in is then also the test of section 5. Before a release, two questions stay open with either way in: encrypting the history, and how long answers may be kept.
+- Three tools, fixed in the code: `search_threads`, `get_thread` and `get_message`, at `https://gmailmcp.googleapis.com/mcp/v1self`. The app never asks which tools there are.
+- The permissions `gmail.readonly` and `openid email`, no more and no less. `openid` is what makes Google send the address with the sign-in.
+- The address comes from that sign-in, so it needs no request to Gmail.
+- The app builds its own link to an email instead of using Google's. Then there is nothing to check.
+- Dates in a search are written as `2026/12/27`, the only form that Google documents for this server.
+- The app says when Google kept something back, and never calls "nothing found" certain.
+- A client without the mark gets the same answer as an ended sign-in, so the message names both.
 
 **What would change our mind**
 

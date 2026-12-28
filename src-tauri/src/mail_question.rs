@@ -340,7 +340,8 @@ fn month_of(time: u64) -> (u64, u64) {
     let month = (0..12).rev().find(|m| month_start(year, *m) <= time);
     (year, month.unwrap_or(0))
 }
-fn month_start(year: u64, month: u64) -> u64 {
+/// When a month begins, in seconds since 1970. `month` is from 0.
+pub fn month_start(year: u64, month: u64) -> u64 {
     let (year, month) = (year + month / 12, month % 12);
     let leap = |y: u64| y % 4 == 0 && y % 100 != 0 || y % 400 == 0;
     let lengths = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
@@ -370,9 +371,22 @@ fn dates(span: Option<Span>, now: Option<u64>) -> String {
         after: now.map(|now| now.saturating_sub(365 * DAY)),
         before: None,
     });
-    let after = span.after.map(|t| format!(" after:{t}"));
-    let before = span.before.map(|t| format!(" before:{t}"));
+    let after = span.after.map(|t| format!(" after:{}", date(t)));
+    let before = span.before.map(|t| format!(" before:{}", date(t)));
     after.unwrap_or_default() + &before.unwrap_or_default()
+}
+/// A day in the only form that Google documents for its server. "after" counts
+/// from its beginning, and "before" up to there.
+fn date(time: u64) -> String {
+    let (year, month) = month_of(time);
+    let day = (time - month_start(year, month)) / DAY + 1;
+    format!("{year}/{:02}/{day:02}", month + 1)
+}
+impl Span {
+    pub fn holds(&self, time: u64) -> bool {
+        self.after.is_none_or(|after| time >= after)
+            && self.before.is_none_or(|before| time < before)
+    }
 }
 impl Search {
     pub fn query(&self, now: u64) -> String {
@@ -403,6 +417,19 @@ impl Search {
             (Some(name), false) => format!("mail from “{name}” with {words}"),
             (None, _) => format!("mail with {words}"),
         }
+    }
+    /// Google gives several emails of each conversation, also ones that don't
+    /// fit. Those go if another one of the conversation does.
+    pub fn narrow(&self, found: &mut Vec<Mail>) {
+        let name = self.from.as_ref().map(|name| name.to_lowercase());
+        let fits = |mail: &Mail| {
+            let from = format!("{} {}", mail.from.name, mail.from.address).to_lowercase();
+            name.as_ref().is_none_or(|name| from.contains(name))
+                && self.span.is_none_or(|span| span.holds(mail.date / 1000))
+        };
+        let threads = found.iter().filter(|mail| fits(mail));
+        let threads: std::collections::HashSet<_> = threads.map(|m| m.thread.clone()).collect();
+        found.retain(|mail| fits(mail) || !threads.contains(&mail.thread));
     }
     /// Puts what fits the question best first. Gmail gives the newest first,
     /// which decides between equals.

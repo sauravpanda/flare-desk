@@ -237,7 +237,9 @@ test("an ended sign-in can be renewed, cancelled and fail", async ({
   });
   await host.open();
   const gmail = section(page);
-  await expect(gmail.getByText("Your sign-in has ended.")).toBeVisible();
+  await expect(
+    gmail.getByText("Your sign-in doesn’t work any more."),
+  ).toBeVisible();
   const again = gmail.getByRole("button", { name: "Sign in again" });
   await again.click();
   await gmail.getByRole("button", { name: "Cancel sign-in" }).click();
