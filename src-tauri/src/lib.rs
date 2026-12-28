@@ -318,6 +318,20 @@ fn picked(path: Option<FilePath>) -> Result<Option<PathBuf>, String> {
     })
     .transpose()
 }
+/// Lets the user pick one file for the host to read. It takes its turn with the
+/// questions that only the user may answer: it fails while one is open, and
+/// none comes until it is closed and a moment has passed.
+#[cfg(all(target_os = "macos", debug_assertions, not(test)))]
+fn pick_file(
+    app: &tauri::AppHandle,
+    kind: &str,
+    extension: &str,
+) -> Result<Option<PathBuf>, String> {
+    phones::alone(false, || {
+        let dialog = app.dialog().file().add_filter(kind, &[extension]);
+        picked(dialog.blocking_pick_file())
+    })?
+}
 /// Saves the history to a file the user picks. The host opens the dialog, so
 /// the page never names a path to write. Returns false when it was cancelled.
 #[tauri::command]

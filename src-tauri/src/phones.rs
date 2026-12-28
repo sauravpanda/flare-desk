@@ -240,7 +240,7 @@ fn spaced(digits: &str) -> String {
 const PAUSE: Duration = Duration::from_millis(1500);
 /// Shows one dialog at a time, whatever it asks, with a pause after each. If
 /// another one is open, it waits for that or fails.
-fn alone<T>(wait: bool, show: impl FnOnce() -> T) -> Result<T, String> {
+pub(crate) fn alone<T>(wait: bool, show: impl FnOnce() -> T) -> Result<T, String> {
     static LAST: Mutex<Option<Instant>> = Mutex::new(None);
     let mut last = if wait {
         LAST.lock().unwrap_or_else(|e| e.into_inner())
@@ -422,6 +422,19 @@ mod tests {
         let gmail = include_str!("gmail.rs");
         assert_eq!(gmail.matches("crate::phones::allowed(").count(), 1);
         assert!(!gmail.contains("blocking_show") && !gmail.contains("tauri_plugin_dialog"));
+    }
+    /// Gmail's file picker is a sheet on the same window as the questions.
+    #[test]
+    fn a_file_picker_never_comes_with_a_question() {
+        let gmail = include_str!("gmail.rs");
+        assert_eq!(gmail.matches("crate::pick_file(").count(), 1);
+        assert!(!gmail.contains(".dialog()") && !gmail.contains("blocking_pick"));
+        let shell = include_str!("lib.rs");
+        let (_, pick) = shell.split_once("\nfn pick_file(").unwrap();
+        let pick = pick.split("\n}").next().unwrap();
+        let (before, _) = pick.split_once(".blocking_pick_file(").unwrap();
+        // Refused while a question is open, instead of waiting behind it.
+        assert!(before.contains("phones::alone(false, "), "{pick}");
     }
     #[test]
     fn dialogs_come_one_after_another_with_a_pause() {
