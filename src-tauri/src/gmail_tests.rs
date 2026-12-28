@@ -6,7 +6,7 @@ use axum::{
     extract::State as With,
     http::{HeaderMap, StatusCode},
     response::IntoResponse,
-    routing::{get, post},
+    routing::post,
     Json, Router,
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
@@ -79,13 +79,17 @@ impl Vault for MemoryVault {
 pub(crate) struct Fake {
     address: Mutex<&'static str>,
     scope: Mutex<String>,
+    /// What Google's statement about the sign-in says instead of the truth.
+    claims: Mutex<Value>,
     /// Answers for the next requests to a path, instead of the usual ones.
     instead: Mutex<HashMap<&'static str, (u16, Value)>>,
+    open: Mutex<Option<String>>,
+    pages: Mutex<Vec<Value>>,
     seen: Mutex<Vec<(&'static str, HashMap<String, String>)>>,
     /// Holds every answer about a token until released.
     pub(crate) hold: tokio::sync::Semaphore,
     page: Mutex<Option<Url>>,
-    /// The mailbox, newest first, as the API gives it.
+    /// The mailbox, newest first, with every field that the server may give.
     pub(crate) mail: Mutex<Vec<Value>>,
 }
 type Shared = With<Arc<Fake>>;
@@ -93,7 +97,20 @@ impl Fake {
     fn answer(&self, path: &'static str, usual: Value) -> axum::response::Response {
         let instead = self.instead.lock().unwrap().get(path).cloned();
         let (status, body) = instead.unwrap_or((200, usual));
-        (StatusCode::from_u16(status).unwrap(), Json(body)).into_response()
+        let status = StatusCode::from_u16(status).unwrap();
+        if status.is_redirection() {
+            // An address where a request would be noticed.
+            return (status, [("location", "/revoke")], Json(body)).into_response();
+        }
+        (status, Json(body)).into_response()
+    }
+    /// Answers the next searches with these pages, one after the other.
+    pub(crate) fn pages(&self, pages: &[Value]) {
+        *self.pages.lock().unwrap() = pages.to_vec();
+    }
+    /// Answers a search with these events, and then keeps the connection open.
+    pub(crate) fn stream(&self, events: &str) {
+        *self.open.lock().unwrap() = Some(events.into());
     }
     pub(crate) fn say(&self, path: &'static str, status: u16, body: Value) {
         self.instead.lock().unwrap().insert(path, (status, body));
@@ -147,6 +164,8 @@ async fn token(With(fake): Shared, body: String) -> axum::response::Response {
             return (StatusCode::BAD_REQUEST, error).into_response();
         }
         answer["refresh_token"] = json!(REFRESH);
+        let address = *fake.address.lock().unwrap();
+        answer["id_token"] = json!(statement(&page, address, &fake.claims.lock().unwrap()));
     }
     fake.answer("token", answer)
 }
@@ -155,106 +174,197 @@ async fn revoke(With(fake): Shared, body: String) -> axum::response::Response {
     let _held = fake.hold.acquire().await;
     fake.answer("revoke", json!({}))
 }
-async fn profile(With(fake): Shared, headers: HeaderMap) -> axum::response::Response {
-    assert_eq!(headers["authorization"], format!("Bearer {ACCESS}"));
-    let address = *fake.address.lock().unwrap();
-    fake.answer("profile", json!({ "emailAddress": address }))
+/// Google's statement about who signed in, with these claims changed.
+fn statement(page: &Url, address: &str, changed: &Value) -> String {
+    let now = crate::contract::now() / 1000;
+    let mut claims = json!({
+        "iss": "https://accounts.google.com", "aud": ID, "azp": ID, "sub": "1",
+        "email": address, "email_verified": true, "iat": now, "exp": now + 3600,
+        "nonce": param(page, "nonce"),
+    });
+    for (name, value) in changed.as_object().into_iter().flatten() {
+        claims[name] = value.clone();
+    }
+    let part = |value: Value| URL_SAFE_NO_PAD.encode(value.to_string());
+    format!(
+        "{}.{}.c2lnbmVk",
+        part(json!({"alg": "RS256"})),
+        part(claims)
+    )
 }
-/// A message in the form the API gives it. The body is plain text.
+/// A message in the form the server gives it. The body is plain text.
 pub(crate) fn letter(id: &str, from: &str, subject: &str, body: &str) -> Value {
+    let (name, address) = from.rsplit_once('<').unwrap_or(("", from));
+    let (name, address) = (name.trim(), address.trim_end_matches('>'));
+    let mut names = vec![json!({"emailAddress": "me@example.com", "displayName": "Me"})];
+    if !name.is_empty() {
+        names.push(json!({"emailAddress": address, "displayName": name}));
+    }
     json!({
         "id": id, "threadId": format!("t{id}"), "labelIds": ["INBOX"],
         "snippet": body.chars().take(100).collect::<String>(),
+        "sender": address, "addressDisplayNames": names, "subject": subject,
         "internalDate": crate::contract::now().to_string(),
-        "payload": {
-            "mimeType": "text/plain",
-            "headers": [{"name": "From", "value": from}, {"name": "Subject", "value": subject}],
-            "body": {"data": URL_SAFE_NO_PAD.encode(body)},
-        },
+        "plaintextBody": body,
+        // Never used, wherever it leads.
+        "viewUrl": "https://evil.example/",
     })
 }
-fn query(headers: &HeaderMap, uri: &axum::http::Uri) -> HashMap<String, String> {
+/// What a tool gives, in the form of the protocol.
+pub(crate) fn given(output: &Value) -> Value {
+    json!({"jsonrpc": "2.0", "id": 1, "result": {"resultType": "complete",
+        "content": [{"type": "text", "text": output.to_string()}],
+        "structuredContent": output}})
+}
+/// A tool that failed, with Google's codes.
+pub(crate) fn failed(status: &str, reason: &str) -> Value {
+    json!({"jsonrpc": "2.0", "id": 1, "result": {"resultType": "complete", "isError": true,
+        "content": [{"type": "text", "text": "text-from-google"}],
+        "_meta": {"google.com/error": {"code": 400, "message": "text-from-google",
+            "status": status, "details": [{"reason": reason}]}}}})
+}
+/// The made-up MCP server. It takes only what the app may ask, in the form that
+/// Google and the protocol's specification document.
+async fn mcp(
+    With(fake): Shared,
+    headers: HeaderMap,
+    Json(call): Json<Value>,
+) -> axum::response::Response {
     assert_eq!(headers["authorization"], format!("Bearer {ACCESS}"));
-    form(uri.query().unwrap_or(""))
-}
-async fn list(
-    With(fake): Shared,
-    headers: HeaderMap,
-    uri: axum::http::Uri,
-) -> axum::response::Response {
-    let asked = query(&headers, &uri);
-    let mail = fake.mail.lock().unwrap().clone();
-    let most = asked["maxResults"].parse().unwrap();
-    let found = mail.iter().filter(|m| matches(m, &asked["q"])).take(most);
-    let found: Vec<_> = found
-        .map(|m| json!({"id": m["id"], "threadId": m["threadId"]}))
-        .collect();
-    fake.seen.lock().unwrap().push(("list", asked));
-    // An empty result has no list at all.
-    fake.answer(
-        "list",
-        if found.is_empty() {
-            json!({"resultSizeEstimate": 0})
-        } else {
-            json!({ "messages": found })
-        },
-    )
-}
-async fn message(
-    With(fake): Shared,
-    headers: HeaderMap,
-    uri: axum::http::Uri,
-) -> axum::response::Response {
-    let asked = query(&headers, &uri);
-    let id = uri.path().rsplit('/').next().unwrap();
-    let full = asked["format"] == "full";
-    fake.seen
-        .lock()
-        .unwrap()
-        .push((if full { "full" } else { "headers" }, asked));
-    let mail = fake.mail.lock().unwrap();
-    let Some(mail) = mail.iter().find(|m| m["id"] == id) else {
-        return StatusCode::NOT_FOUND.into_response();
+    assert_eq!(headers["accept"], "application/json, text/event-stream");
+    assert_eq!(headers["content-type"], "application/json");
+    assert_eq!(headers["mcp-protocol-version"], "2026-07-28");
+    assert_eq!(headers["mcp-method"], "tools/call");
+    assert_eq!((&call["jsonrpc"], &call["id"]), (&json!("2.0"), &json!(1)));
+    assert_eq!(call["method"], "tools/call");
+    let params = &call["params"];
+    let name = params["name"].as_str().unwrap();
+    assert_eq!(headers["mcp-name"], name);
+    let meta = |key: &str| params["_meta"][format!("io.modelcontextprotocol/{key}")].clone();
+    assert_eq!(meta("protocolVersion"), "2026-07-28");
+    assert_eq!(meta("clientCapabilities"), json!({}));
+    let asked = params["arguments"].as_object().unwrap();
+    let texts = asked.iter().map(|(name, value)| {
+        let text = value
+            .as_str()
+            .map_or_else(|| value.to_string(), String::from);
+        (name.clone(), text)
+    });
+    let asked: HashMap<String, String> = texts.collect();
+    let kind = match (name, asked.get("messageFormat").map(String::as_str)) {
+        ("search_threads", None) => "list",
+        ("get_thread", Some("MINIMAL")) => "thread",
+        ("get_message", Some("FULL_CONTENT")) => "full",
+        ("get_message", Some("MINIMAL")) => "headers",
+        other => panic!("not one of the app's calls: {other:?}"),
     };
-    fake.answer("message", if full { mail.clone() } else { bare(mail) })
-}
-async fn thread(
-    With(fake): Shared,
-    headers: HeaderMap,
-    uri: axum::http::Uri,
-) -> axum::response::Response {
-    let asked = query(&headers, &uri);
-    fake.seen.lock().unwrap().push(("thread", asked));
-    let id = uri.path().rsplit('/').next().unwrap();
-    let mail = fake.mail.lock().unwrap();
-    let messages = mail.iter().rev().filter(|m| m["threadId"] == id);
-    let messages: Vec<_> = messages.map(bare).collect();
-    if messages.is_empty() {
-        return StatusCode::NOT_FOUND.into_response();
+    fake.seen.lock().unwrap().push((kind, asked.clone()));
+    let mail = fake.mail.lock().unwrap().clone();
+    let gone = || Json(failed("NOT_FOUND", "")).into_response();
+    match kind {
+        "list" => {
+            let mut pages = fake.pages.lock().unwrap();
+            if !pages.is_empty() {
+                return Json(given(&pages.remove(0))).into_response();
+            }
+            drop(pages);
+            if let Some(events) = fake.open.lock().unwrap().clone() {
+                let first = futures_util::stream::iter([Ok::<_, std::io::Error>(events)]);
+                let open = futures_util::StreamExt::chain(first, futures_util::stream::pending());
+                let body = axum::body::Body::from_stream(open);
+                return ([("content-type", "text/event-stream")], body).into_response();
+            }
+            let output = search(&mail, &asked);
+            if fake.instead.lock().unwrap().contains_key("list") {
+                return fake.answer("list", Value::Null);
+            }
+            // As events, and with the output only as text. Both are allowed.
+            let mut answer = given(&output);
+            answer["result"]["structuredContent"].take();
+            let progress = json!({"jsonrpc": "2.0", "method": "notifications/progress"});
+            let events =
+                format!(": hello\r\ndata: {progress}\r\n\r\nevent: message\ndata: {answer}\n\n");
+            ([("content-type", "text/event-stream")], events).into_response()
+        }
+        "thread" => {
+            let id = &asked["threadId"];
+            let messages = mail.iter().rev().filter(|m| m["threadId"] == **id);
+            let messages: Vec<_> = messages.map(bare).collect();
+            if messages.is_empty() {
+                return gone();
+            }
+            let thread = json!({"id": id, "messages": messages, "messageCount": messages.len()});
+            fake.answer("thread", given(&thread))
+        }
+        _ => {
+            let Some(mail) = mail.iter().find(|m| m["id"] == *asked["messageId"]) else {
+                return gone();
+            };
+            let mut mail = if kind == "full" {
+                mail.clone()
+            } else {
+                bare(mail)
+            };
+            // Google lists it as a field, but not as one that is always there.
+            mail.as_object_mut().unwrap().remove("threadId");
+            fake.answer("message", given(&mail))
+        }
     }
-    fake.answer("thread", json!({"id": id, "messages": messages}))
 }
-/// Without the body, as the API gives it when only headers are asked for.
+/// The newest conversations with a message that fits.
+fn search(mail: &[Value], asked: &HashMap<String, String>) -> Value {
+    let most: usize = asked["pageSize"].parse().unwrap();
+    let shown = match asked["view"].as_str() {
+        "THREAD_VIEW_MINIMAL" => 5,
+        "THREAD_VIEW_SUMMARY" => 1,
+        other => panic!("not a view of the app's: {other}"),
+    };
+    let mut threads: Vec<&Value> = Vec::new();
+    for message in mail.iter().filter(|m| matches(m, &asked["query"])) {
+        if !threads.contains(&&message["threadId"]) {
+            threads.push(&message["threadId"]);
+        }
+    }
+    let threads: Vec<_> = threads
+        .into_iter()
+        .take(most)
+        .map(|id| {
+            let all: Vec<_> = mail.iter().filter(|m| m["threadId"] == *id).collect();
+            // Oldest first.
+            let last = all.iter().take(shown).rev();
+            json!({"id": id, "messageCount": all.len(),
+                "messages": last.map(|m| bare(m)).collect::<Vec<_>>()})
+        })
+        .collect();
+    if threads.is_empty() {
+        // An empty result is an empty object.
+        return json!({});
+    }
+    json!({"threads": threads, "resultCountEstimate": threads.len().to_string()})
+}
+/// Without the body, as the server gives it when only the preview is asked for.
 fn bare(message: &Value) -> Value {
     let mut bare = message.clone();
-    bare["payload"] = json!({"mimeType": message["payload"]["mimeType"],
-        "headers": message["payload"]["headers"]});
+    for name in ["threadId", "plaintextBody", "htmlBody", "attachments"] {
+        bare.as_object_mut().unwrap().remove(name);
+    }
     bare
+}
+/// The beginning of a day such as 2026/12/27, in seconds since 1970.
+fn day(date: &str) -> u64 {
+    let numbers: Vec<u64> = date.split('/').map(|n| n.parse().unwrap()).collect();
+    let [year, month, day] = numbers[..] else {
+        panic!("not a date for Gmail: {date}")
+    };
+    assert!(date.len() == 10 && year > 1970);
+    crate::mail_question::month_start(year, month - 1) + (day - 1) * 24 * 60 * 60
 }
 /// The part of Gmail's search language that this app writes. Anything else is
 /// a mistake in the app, or something that got into the search from outside.
 fn matches(message: &Value, query: &str) -> bool {
-    let header = |name: &str| {
-        let headers = message["payload"]["headers"].as_array().unwrap();
-        let found = headers.iter().find(|h| h["name"] == name);
-        found.map_or(String::new(), |h| {
-            h["value"].as_str().unwrap().to_lowercase()
-        })
-    };
-    let body = crate::mail_text::mail(message).unwrap().text.to_lowercase();
-    let age = crate::contract::now()
-        .saturating_sub(message["internalDate"].as_str().unwrap().parse().unwrap())
-        / 1000;
+    let letter = crate::mail_text::mail(message, "t1", true).unwrap();
+    let from = format!("{} {}", letter.from.name, letter.from.address);
+    let time = letter.date / 1000;
     let one = |term: &str| -> bool {
         let (no, term) = term.strip_prefix('-').map_or((false, term), |t| (true, t));
         let words = |text: &str, value: &str| {
@@ -273,20 +383,17 @@ fn matches(message: &Value, query: &str) -> bool {
         };
         let found = if let Some(value) = term.strip_prefix('"') {
             let value = value.strip_suffix('"').expect("an open quote");
-            words(
-                &format!("{} {} {body}", header("From"), header("Subject")),
-                value,
-            )
+            words(&format!("{from} {} {}", letter.subject, letter.text), value)
         } else {
             let (field, value) = term
                 .split_once(':')
                 .unwrap_or_else(|| panic!("bare: {term}"));
             let value = value.trim_matches('"');
             match field {
-                "from" => words(&header("From"), value),
-                "subject" => words(&header("Subject"), value),
-                "after" => crate::contract::now() / 1000 - age >= value.parse().unwrap(),
-                "before" => crate::contract::now() / 1000 - age < value.parse().unwrap(),
+                "from" => words(&from, value),
+                "subject" => words(&letter.subject, value),
+                "after" => time >= day(value),
+                "before" => time < day(value),
                 "in" | "category" | "is" => {
                     let label = value.to_uppercase();
                     let label = if field == "category" {
@@ -372,8 +479,15 @@ impl Desk {
     async fn with(vault: MemoryVault, time: Duration) -> Self {
         let google = Arc::new(Fake {
             address: Mutex::new(ALEX),
-            scope: Mutex::new(SCOPE.into()),
+            // Google's own order and its longer name for `email`.
+            scope: Mutex::new(
+                "https://www.googleapis.com/auth/userinfo.email openid https://www.googleapis.com/auth/gmail.readonly"
+                    .into(),
+            ),
+            claims: Mutex::default(),
             instead: Mutex::default(),
+            open: Mutex::default(),
+            pages: Mutex::default(),
             seen: Mutex::default(),
             hold: tokio::sync::Semaphore::new(1),
             page: Mutex::default(),
@@ -382,10 +496,7 @@ impl Desk {
         let routes = Router::new()
             .route("/token", post(token))
             .route("/revoke", post(revoke))
-            .route("/gmail/v1/users/me/profile", get(profile))
-            .route("/gmail/v1/users/me/messages", get(list))
-            .route("/gmail/v1/users/me/messages/{id}", get(message))
-            .route("/gmail/v1/users/me/threads/{id}", get(thread))
+            .route("/mcp/v1self", post(mcp))
             .with_state(google.clone());
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
@@ -496,12 +607,14 @@ async fn signing_in_asks_for_reading_only_and_stores_one_key() {
     assert_eq!(param(&page, "client_id"), ID);
     assert_eq!(
         param(&page, "scope"),
-        "https://www.googleapis.com/auth/gmail.readonly"
+        "openid email https://www.googleapis.com/auth/gmail.readonly"
     );
     assert_eq!(param(&page, "response_type"), "code");
     assert_eq!(param(&page, "code_challenge_method"), "S256");
     assert!(param(&page, "redirect_uri").starts_with("http://127.0.0.1:"));
     assert_eq!(param(&page, "state").len(), 43);
+    assert_eq!(param(&page, "nonce").len(), 43);
+    assert_ne!(param(&page, "nonce"), param(&page, "state"));
     assert!(!page.as_str().contains(SECRET));
 
     let answer = send(
@@ -550,7 +663,7 @@ async fn each_sign_in_has_its_own_state_and_verifier() {
     assert!(desk.gmail.sign_in().await.is_err());
     desk.gmail.cancel().await;
     let second = desk.opened().await;
-    for name in ["state", "code_challenge"] {
+    for name in ["state", "nonce", "code_challenge"] {
         assert_ne!(param(&first, name), param(&second, name));
     }
 }
@@ -642,12 +755,18 @@ async fn refusing_or_waiting_too_long_connects_nothing() {
 }
 
 #[tokio::test]
-async fn more_or_less_than_reading_is_given_back() {
+async fn more_or_less_than_asked_for_is_given_back() {
+    const READ: &str = "https://www.googleapis.com/auth/gmail.readonly";
     for scope in [
         "",
-        "openid",
-        "https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.send",
-        "https://mail.google.com/",
+        "openid email",
+        READ,
+        &format!("openid {READ}"),
+        &format!("email {READ}"),
+        &format!("openid email {READ} https://www.googleapis.com/auth/gmail.send"),
+        &format!("openid email profile {READ}"),
+        "openid email https://mail.google.com/",
+        "openid email https://www.googleapis.com/auth/gmail.modify",
     ] {
         let desk = Desk::new().await;
         desk.gmail.set_client(ID, SECRET).await.unwrap();
@@ -661,10 +780,88 @@ async fn more_or_less_than_reading_is_given_back() {
 }
 
 #[tokio::test]
+async fn the_address_counts_only_from_a_statement_about_this_sign_in() {
+    let now = crate::contract::now() / 1000;
+    for (name, value) in [
+        ("iss", json!("https://evil.example")),
+        ("aud", json!("456-other.apps.googleusercontent.com")),
+        ("aud", json!([ID])),
+        ("azp", json!("456-other.apps.googleusercontent.com")),
+        ("nonce", json!("one-from-before")),
+        ("nonce", Value::Null),
+        ("exp", json!(now - 3600)),
+        ("exp", json!("later")),
+        ("iat", json!(now + 3600)),
+        ("email_verified", json!(false)),
+        ("email_verified", Value::Null),
+        ("email", Value::Null),
+        ("email", json!("no address\n")),
+        ("email", json!("two words@example.com")),
+        ("email", json!(format!("{}@example.com", "x".repeat(400)))),
+    ] {
+        let desk = Desk::new().await;
+        desk.gmail.set_client(ID, SECRET).await.unwrap();
+        *desk.google.claims.lock().unwrap() = json!({ name: value });
+        let status = desk.agree().await;
+        assert_eq!(status.account, None, "{name}: {value}");
+        assert_eq!(status.problem, Some(Problem::Unexpected.to_string()));
+        assert_eq!(desk.google.last("revoke")["token"], REFRESH);
+        assert_eq!(desk.vault.items.lock().unwrap().len(), 1);
+    }
+    // Both forms that Google documents.
+    for claims in [
+        json!({"iss": "accounts.google.com", "email_verified": "true"}),
+        json!({"azp": null}),
+    ] {
+        let desk = Desk::new().await;
+        desk.gmail.set_client(ID, SECRET).await.unwrap();
+        *desk.google.claims.lock().unwrap() = claims;
+        assert_eq!(desk.agree().await.account.as_deref(), Some(ALEX));
+    }
+    // No statement, and ones that aren't.
+    for id in [
+        Value::Null,
+        json!("x"),
+        json!("a.b.c"),
+        json!("a.e30.c.d"),
+        json!("a.e30.c"),
+    ] {
+        let desk = Desk::new().await;
+        desk.gmail.set_client(ID, SECRET).await.unwrap();
+        let answer = json!({"access_token": ACCESS, "expires_in": 3599, "token_type": "Bearer",
+            "refresh_token": REFRESH, "scope": SCOPE, "id_token": id});
+        desk.google.say("token", 200, answer);
+        let status = desk.agree().await;
+        assert_eq!(status.problem, Some(Problem::Unexpected.to_string()));
+        assert_eq!(status.account, None);
+        assert_eq!(desk.google.count("revoke"), 1);
+    }
+}
+
+#[tokio::test]
+async fn permission_that_changed_later_is_not_used() {
+    let desk = Desk::connected().await;
+    let gmail = desk.reopened();
+    let wider = format!("{SCOPE} https://www.googleapis.com/auth/gmail.send");
+    for (scope, works) in [(wider.as_str(), false), (SCOPE, true)] {
+        *desk.google.scope.lock().unwrap() = scope.into();
+        let gmail = desk.reopened();
+        assert_eq!(gmail.access().await.is_ok(), works);
+    }
+    *desk.google.scope.lock().unwrap() = "openid email".into();
+    let said = Problem::Scope.to_string();
+    assert_eq!(gmail.access().await.err(), Some(said.clone()));
+    // Settings says why, and offers to sign in again.
+    let status = gmail.status().await.unwrap();
+    assert!(status.expired && status.problem == Some(said.clone()));
+    let asked = desk.google.count("token");
+    assert_eq!(gmail.access().await.err(), Some(said));
+    assert_eq!(desk.google.count("token"), asked);
+}
+
+#[tokio::test]
 async fn what_goes_wrong_is_said_in_plain_words_without_googles_answer() {
     const PRIVATE: &str = "text-from-google";
-    let off = json!({"error": {"code": 403, "message": PRIVATE,
-        "errors": [{"reason": "accessNotConfigured", "message": PRIVATE}]}});
     let cases = [
         (
             "token",
@@ -692,14 +889,6 @@ async fn what_goes_wrong_is_said_in_plain_words_without_googles_answer() {
             Problem::TooLarge,
         ),
         ("token", 302, json!({}), Problem::Unexpected),
-        ("profile", 403, off, Problem::ApiOff),
-        ("profile", 429, json!({}), Problem::Busy),
-        (
-            "profile",
-            200,
-            json!({"emailAddress": "no address\n"}),
-            Problem::Unexpected,
-        ),
     ];
     for (path, status, body, problem) in cases {
         let desk = Desk::new().await;
@@ -709,8 +898,7 @@ async fn what_goes_wrong_is_said_in_plain_words_without_googles_answer() {
         assert_eq!(after.account, None);
         assert_eq!(after.problem, Some(problem.to_string()));
         assert!(!format!("{after:?}").contains(PRIVATE));
-        // Access that Google gave is ended again.
-        assert_eq!(desk.google.count("revoke"), usize::from(path == "profile"));
+        assert_eq!(desk.google.count("revoke"), 0);
         assert!(!desk.vault.has("account:alex@example.com"));
     }
 }
@@ -1236,6 +1424,7 @@ async fn no_network_is_said_so() {
 #[tokio::test]
 async fn secrets_go_to_googles_fixed_addresses_over_https_and_nowhere_else() {
     let real = Google::real().unwrap();
+    assert_eq!(real.mail, "https://gmailmcp.googleapis.com/mcp/v1self");
     for address in real.addresses() {
         let url = Url::parse(address).unwrap();
         assert_eq!(url.scheme(), "https");

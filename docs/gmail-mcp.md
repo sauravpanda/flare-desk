@@ -1,6 +1,6 @@
-# Should Gmail go through Google's MCP server?
+# Gmail through Google's MCP server
 
-**Recommendation: switch, before anybody connects a real account.** Nothing is built yet. [Reading Gmail](gmail.md) describes the app as it is today, which uses Gmail's ordinary API.
+**Decided on 27 December 2026, and built.** The app reads Gmail through Google's MCP server and no longer uses the ordinary API. [Reading Gmail](gmail.md) describes how it works. This page keeps the reasons, and what only a real account can show. "Today" and "now" below mean the app before the switch.
 
 All of Google's pages were read on 27 December 2026, without signing in. Each section separates what **Google says** from what **we infer**. This is a reading by a developer, not legal advice.
 
@@ -33,7 +33,7 @@ The price: we lose some headers, the original form of most messages, and the sim
 | Rule                                                                                                                                                                                                              | Where we stand                                                                                                                                                                               |
 | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | No permanent copies, nothing kept after disconnecting, no training or evaluation ([policy](https://developers.google.com/workspace/workspace-api-user-data-developer-policy), addendum)                           | Unchanged. How long answers and records may stay is [still open](gmail.md#googles-rules-for-ai-tools)                                                                                        |
-| Protection against planted orders: Google's Model Armor, or our own if we document it so that users can accept the risk ([security guide](https://developers.google.com/workspace/guides/configure-mcp-security)) | Our own: the model has no tools while it reads. The [threats](gmail.md#threats) and the guide describe what remains. The app itself should say so too                                        |
+| Protection against planted orders: Google's Model Armor, or our own if we document it so that users can accept the risk ([security guide](https://developers.google.com/workspace/guides/configure-mcp-security)) | Our own: the model has no tools while it reads. The [threats](gmail.md#threats) and the guide describe what remains. The app says so too, before connecting and with each answer             |
 | User data is encrypted where it is stored (policy)                                                                                                                                                                | **Possibly a gap.** The sign-in key is in the Keychain, but the app doesn't encrypt its history, which holds answers and records. The policy doesn't say whether an encrypted disk is enough |
 | Google's review of a public app that reads mail                                                                                                                                                                   | Not needed while each user makes their own [Personal project](https://support.google.com/cloud/answer/15549945). A client shared by all users would need it                                  |
 | No client ID or secret in an open source project (API terms)                                                                                                                                                      | Met. Each user enters their own                                                                                                                                                              |
@@ -60,7 +60,7 @@ The price: we lose some headers, the original form of most messages, and the sim
 
 - Setup is about the same work as now, or less: the separate step to turn on the Gmail API goes away.
 - Access can stay read-only, with one addition for the account's address. See [Fit](#4-fit).
-- One question would need at most two searches, one conversation and three messages: 24 requests and 1,690 units. That leaves room for about 200 questions a day and eight a minute. Failed tries count too.
+- One question would need at most two searches, one conversation and three messages: 24 requests and 1,690 units. That leaves room for about 200 questions a day and eight a minute. Long conversations and further pages can add to that: at worst, about 60 questions a day. [How it adds up](gmail.md#googles-rules-for-ai-tools). Failed tries count too.
 
 ## 3. Privacy
 
@@ -99,36 +99,29 @@ There are two addresses. `/mcp/v1self` doesn't offer the tools that send or forw
 | Signing in, signing out, ending access | The same sign-in service, so our code should stay                                                                                                                                                     |
 | Opening an email in Gmail              | Better. Each message comes with a documented link, where we build one ourselves today. The app has to check that it leads to Gmail                                                                    |
 
-**What happens to our code** (estimates, without tests: 300 to 500 changed lines out of about 3,700)
-
-| Part                                                                       | Change                                                                       |
-| -------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
-| Keychain, disconnect, clearing answers, the phone rule, the screens        | Stays                                                                        |
-| From question to search, cleaning HTML, quotes and links, the model's step | Stays, apart from choosing a message within a conversation and "newsletters" |
-| Signing in (`gmail_auth.rs`)                                               | Small: one more permission, and the address comes from the sign-in           |
-| Fetching (`gmail_api.rs`, 185 lines)                                       | Rewritten                                                                    |
-| Taking a message apart (about 130 of the 515 lines in `mail_text.rs`)      | Goes                                                                         |
-| Tests with a made-up Google, the setup guide, and the run with real models | Reworked and repeated. The tests are likely more work than the app's code    |
-
-It fits in one pull request. We wouldn't keep both ways in: that would be twice the code to check, and the old one may break the rules in five weeks.
+We don't keep both ways in: that would be twice the code to check, and the old one may break the rules from February.
 
 Google's [command-line tool](https://developers.google.com/workspace/guides/workspace-cli) is allowed as well. It would add a program from outside that holds its own sign-in, so it fits worse.
 
 ## 5. What only a real account can show
 
+- Where the server puts a tool's result, and what its refusals look like. The app takes both forms that the protocol allows.
 - That the server accepts a Personal project, a desktop client and only the read-only permission together. Google documents each of them, but shows no example with all three.
 - Whether the HTML arrives unchanged, and how well our cleaning works on it.
 - Which messages of a conversation a search returns, and which date they carry.
 - How often search leaves out mail that the user can see in Gmail, and whether it says so.
 - How long answers take.
 - What Google's page shows when the app asks for both permissions.
-- What "technical enforcement" does to an app that stays with the ordinary API. That shows only after 1 February.
 
-## Recommendation
+## What was built
 
-**Switch to Google's MCP server, and do it before the user connects their account.** Until then, the user shouldn't make a Google project: the client has to be marked for AI use, and the [guide](gmail-setup.md) doesn't have that step yet.
-
-The first sign-in is then also the test of section 5. Before a release, two questions stay open with either way in: encrypting the history, and how long answers may be kept.
+- Three tools, fixed in the code: `search_threads`, `get_thread` and `get_message`, at `https://gmailmcp.googleapis.com/mcp/v1self`. The app never asks which tools there are.
+- The permissions `gmail.readonly` and `openid email`, no more and no less. `openid` is what makes Google send the address with the sign-in.
+- The address comes from that sign-in, so it needs no request to Gmail.
+- The app builds its own link to an email instead of using Google's. Then there is nothing to check.
+- Dates in a search are written as `2026/12/27`, the only form that Google documents for this server. It doesn't name the time zone, so the app searches a little more at both ends and leaves out the rest itself.
+- The app says when Google kept something back, and never calls "nothing found" certain.
+- A client without the mark gets the same answer as an ended sign-in, so the message names both.
 
 **What would change our mind**
 

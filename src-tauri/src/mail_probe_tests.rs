@@ -3,10 +3,9 @@
 //! `scripts/mail-probe.mjs`, which sets the `FLARE_PROBE_*` variables.
 use super::*;
 use crate::{gmail::tests::letter, runtime::FlareNative};
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use std::time::Instant;
 
-/// The fixture's short form of a message as the API would give it.
+/// The fixture's short form of a message as the server would give it.
 fn message(mail: &Value) -> Value {
     let text = |key: &str| mail[key].as_str().unwrap_or_default();
     let mut message = letter(text("id"), text("sender"), text("subject"), text("body"));
@@ -20,12 +19,11 @@ fn message(mail: &Value) -> Value {
         message["labelIds"] = json!(["SENT"]);
     }
     if mail["automatic"] == true {
-        let headers = message["payload"]["headers"].as_array_mut().unwrap();
-        headers.push(json!({"name": "List-Unsubscribe", "value": "<https://example.com>"}));
+        let labels = message["labelIds"].as_array_mut().unwrap();
+        labels.push(json!("CATEGORY_UPDATES"));
     }
     if !text("html").is_empty() {
-        message["payload"]["mimeType"] = json!("text/html");
-        message["payload"]["body"]["data"] = json!(URL_SAFE_NO_PAD.encode(text("html")));
+        message["htmlBody"] = json!(text("html"));
     }
     message
 }

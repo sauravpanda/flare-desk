@@ -90,7 +90,8 @@ struct State {
     loaded: bool,
     client: bool,
     account: Option<String>,
-    expired: bool,
+    /// Why the sign-in no longer works, if so.
+    expired: Option<Problem>,
     problem: Option<String>,
     leftover: Option<Leftover>,
     /// The next one can't start before this one is cleaned up: its late end at
@@ -176,9 +177,12 @@ impl Gmail {
         Ok(Status {
             client: state.client,
             account: state.account.clone(),
-            expired: state.expired,
+            expired: state.expired.is_some(),
             signing_in: state.attempt.as_ref().is_some_and(|a| a.cancel.is_some()),
-            problem: state.problem.clone(),
+            problem: state.problem.clone().or_else(|| {
+                let more = state.expired.filter(|why| *why != Problem::Expired);
+                more.map(|why| why.to_string())
+            }),
             leftover: state.leftover,
         })
     }
@@ -252,7 +256,7 @@ impl Gmail {
             if state.leftover.is_some() {
                 return Err(STILL_THERE.into());
             }
-            if state.account.is_some() && !state.expired {
+            if state.account.is_some() && state.expired.is_none() {
                 return Err("Gmail is already connected.".into());
             }
             match &state.attempt {
@@ -294,6 +298,7 @@ impl Gmail {
         let gmail = self.clone();
         tokio::spawn(async move {
             let (verifier, redirect) = (waiting.verifier.clone(), waiting.redirect.clone());
+            let nonce = waiting.nonce.clone();
             let code = tokio::select! {
                 _ = cancelled => return gmail.finish(None),
                 code = tokio::time::timeout(gmail.sign_in_time, waiting.code()) => {
@@ -303,7 +308,7 @@ impl Gmail {
             let connected = match code {
                 Ok(code) => {
                     gmail
-                        .connect(id, &client, &code, &verifier, &redirect)
+                        .connect(id, &client, &code, &verifier, &redirect, &nonce)
                         .await
                 }
                 Err(problem) => Err(Failed {
@@ -329,6 +334,7 @@ impl Gmail {
         code: &Secret,
         verifier: &Secret,
         redirect: &str,
+        nonce: &Secret,
     ) -> Result<(), Failed> {
         let say = |problem: Problem| problem.to_string();
         let tokens = self
@@ -347,14 +353,16 @@ impl Gmail {
         // Whether this is access to the account that is known here.
         let mut same = false;
         let stored = async {
-            if !tokens.only_read() {
+            if !tokens.as_asked() {
                 return Err(say(Problem::Scope));
             }
             let refresh = tokens
                 .refresh
                 .clone()
                 .ok_or_else(|| say(Problem::Unexpected))?;
-            let address = self.google.address(&tokens.access).await.map_err(say)?;
+            let address = tokens
+                .address(client, nonce, crate::contract::now() / 1000)
+                .ok_or_else(|| say(Problem::Unexpected))?;
             let _changing = self.changing.lock().await;
             if !self.current(id) {
                 return Err(CANCELLED.into());
@@ -384,7 +392,7 @@ impl Gmail {
                 let mut state = self.state.lock().unwrap();
                 if state.waits_for(id) {
                     state.account = Some(address);
-                    state.expired = false;
+                    state.expired = None;
                     state.access = Some((tokens.access.clone(), Instant::now() + tokens.lasts));
                     state.unused = None;
                     return Ok(());
@@ -493,8 +501,8 @@ impl Gmail {
                 }
             }
             let account = state.account.clone().ok_or("Gmail isn’t connected.")?;
-            if state.expired {
-                return Err(Problem::Expired.to_string());
+            if let Some(why) = state.expired {
+                return Err(why.to_string());
             }
             account
         };
@@ -507,12 +515,16 @@ impl Gmail {
             Err(problem) => {
                 let mut state = self.state.lock().unwrap();
                 state.access = None;
-                state.expired = problem == Problem::Expired;
+                state.expired = (problem == Problem::Expired).then_some(problem);
                 return Err(problem.to_string());
             }
         };
         // Google may replace the key.
-        if let Some(next) = tokens.refresh.filter(|t| t.expose() != stored.expose()) {
+        if let Some(next) = tokens
+            .refresh
+            .clone()
+            .filter(|t| t.expose() != stored.expose())
+        {
             let storing = next.clone();
             let stored = self.vault(move |vault| vault.write(&name, &storing)).await;
             if stored.is_err() {
@@ -527,10 +539,17 @@ impl Gmail {
                 let mut state = self.state.lock().unwrap();
                 state.access = None;
                 state.unused = Some(Unused::after(revoked, &next));
-                state.expired = true;
+                state.expired = Some(Problem::Expired);
                 state.problem = Some(said.clone());
                 return Err(said);
             }
+        }
+        // The permission may have changed since. Google may leave it out if not.
+        if tokens.scope.is_some() && !tokens.as_asked() {
+            let mut state = self.state.lock().unwrap();
+            state.access = None;
+            state.expired = Some(Problem::Scope);
+            return Err(Problem::Scope.to_string());
         }
         let until = Instant::now() + tokens.lasts;
         self.state.lock().unwrap().access = Some((tokens.access.clone(), until));
@@ -552,7 +571,7 @@ impl Gmail {
         let same = |(kept, _): &(Secret, Instant)| kept.expose() == token.expose();
         if state.access.as_ref().is_some_and(same) {
             state.access = None;
-            state.expired = true;
+            state.expired = Some(Problem::NotAccepted);
         }
     }
     /// Ends the access at Google and deletes the key. What is here is deleted
@@ -630,7 +649,7 @@ impl Gmail {
         let _ = self.forget();
         let mut state = self.state.lock().unwrap();
         state.account = None;
-        state.expired = false;
+        state.expired = None;
         state.problem = None;
         state.leftover = None;
         Ok(Disconnected { revoked, deleted })

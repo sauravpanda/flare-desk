@@ -29,7 +29,8 @@ function ClientForm({
     <>
       <p>
         You need your own Google client first. The guide in docs/gmail-setup.md
-        shows how to make one.
+        shows how to make one. It has to be a desktop app that is marked for an
+        AI-powered agent.
       </p>
       <label>
         Client ID
@@ -138,8 +139,8 @@ export default function GmailAccount() {
               {status.leftover
                 ? "Not disconnected completely."
                 : status.expired
-                  ? "Your sign-in has ended."
-                  : "Connected. Flare Desk can read this mail, and nothing else."}
+                  ? "Your sign-in doesn’t work any more."
+                  : "Connected. Flare Desk can read this mail and see its address, and nothing else."}
             </small>
           </div>
         </div>
@@ -161,8 +162,16 @@ export default function GmailAccount() {
       )}
       {status?.client && !status.account && !signingIn && (
         <p>
-          You sign in on Google’s page in your browser. Flare Desk asks only to
-          read mail. It can’t send, change or delete any.
+          You sign in on Google’s page in your browser. Flare Desk asks to read
+          your mail and to see your email address. It can’t send, change or
+          delete any mail.
+        </p>
+      )}
+      {status?.client && !status.account && !signingIn && (
+        <p>
+          Anyone can send you an email. What a stranger writes can mislead the
+          model, so its answers can be wrong. The model has no tools while it
+          reads your mail, so it can’t do anything with it.
         </p>
       )}
       {signingIn && (

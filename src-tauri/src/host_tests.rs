@@ -4050,3 +4050,45 @@ async fn a_phones_message_never_has_the_host_read_a_file() {
     host.open_named_file(&mut done, &mut c).await.unwrap();
     assert_eq!(c.messages.len(), before, "typed on a phone");
 }
+
+/// Crashes while it holds the database.
+#[derive(Default)]
+struct Crashing(std::sync::OnceLock<std::sync::Weak<Host>>, Mutex<bool>);
+impl Runtime for Crashing {
+    fn capabilities(&self) -> Capabilities {
+        fake(vec![], 0, true).capabilities()
+    }
+    fn generate(
+        &self,
+        settings: Settings,
+        messages: Vec<Message>,
+        tools: Option<ToolContext>,
+        tx: mpsc::Sender<GenerationEvent>,
+    ) -> RuntimeFuture {
+        if std::mem::replace(&mut *self.1.lock().unwrap(), false) {
+            let host = self.0.get().unwrap().upgrade().unwrap();
+            let _held = host.store.lock().unwrap();
+            panic!("a crash that this test wants");
+        }
+        let answer = vec![GenerationEvent::Text("Fine.".into())];
+        fake(answer, 0, true).generate(settings, messages, tools, tx)
+    }
+}
+#[tokio::test]
+async fn a_crashed_task_does_not_block_the_next_one() {
+    let database = Database::new();
+    let runtime = Arc::new(Crashing::default());
+    let host = Host::new(database.open(), runtime.clone()).unwrap();
+    runtime.0.set(Arc::downgrade(&host)).unwrap();
+    *runtime.1.lock().unwrap() = true;
+    let task = host.submit(input()).unwrap();
+    eventually("the crashed task ends", || !host.busy()).await;
+    let ended = host.store.lock().unwrap().task(&task.id).unwrap();
+    assert_eq!(ended.state, Status::Interrupted);
+    assert!(ended.error.unwrap().contains("Something went wrong"));
+    host.healthy().unwrap();
+    let next = host.submit(input()).unwrap();
+    eventually("the next task ends", || !host.busy()).await;
+    let ended = host.store.lock().unwrap().task(&next.id).unwrap();
+    assert_eq!(ended.state, Status::Completed);
+}

@@ -465,11 +465,34 @@ impl Host {
     ) {
         let host = self.clone();
         tauri::async_runtime::spawn(async move {
-            if let Err(error) = host.run(task, conversation, rx, approval).await {
+            let (id, worker) = (task.id.clone(), host.clone());
+            // On its own, so that a crash of it ends here.
+            let work = tauri::async_runtime::spawn(async move {
+                worker.run(task, conversation, rx, approval).await
+            });
+            let ended = work.await.unwrap_or_else(|_| host.crashed(&id));
+            if let Err(error) = ended {
                 *host.fault.lock().unwrap() = Some(error);
             }
             *host.cancel.lock().unwrap() = None;
         });
+    }
+    /// Settles a task whose worker crashed, so that the next one can begin.
+    fn crashed(&self, task_id: &str) -> Result<(), String> {
+        // Each of these holds a whole value at any time, and the database takes
+        // back what wasn't finished. Without this, every later use would crash.
+        self.store.clear_poison();
+        self.cancel.clear_poison();
+        self.fault.clear_poison();
+        self.interrupt_reason.clear_poison();
+        self.writing.clear_poison();
+        let mut store = self.store.lock().unwrap();
+        let task = store.task(task_id)?;
+        if !task.state.active() {
+            return Ok(());
+        }
+        let why = "Something went wrong in Flare Desk, so there is no full answer. Try again.";
+        store.abandon(task, "unknown-after-crash", why)
     }
     /// Whether a worker is carrying out a task, so another would be refused.
     #[cfg_attr(not(debug_assertions), allow(dead_code))] // For the gateway.

@@ -422,34 +422,32 @@ impl Store {
         task.sequence = sequence;
         Ok(())
     }
+    /// Settles a task whose worker is gone, and says why.
+    pub fn abandon(&mut self, mut task: Task, stopped: &str, why: &str) -> Result<(), String> {
+        let uncertain: bool = self.db.query_row("SELECT EXISTS(SELECT 1 FROM steps WHERE task_id=?1 AND kind='external-action' AND outcome='pending')", [&task.id], |r| r.get(0)).map_err(err)?;
+        task.state = if uncertain {
+            Status::WaitingForApproval
+        } else {
+            Status::Interrupted
+        };
+        task.needs_review = uncertain;
+        task.cancellation = stopped.into();
+        task.error = Some(if uncertain { OUTCOME_UNKNOWN } else { why }.into());
+        // It ended before the host could stop it.
+        let stopped = if self.has_lost_folder(&task)? {
+            let mut c = self.conversation(&task.conversation_id)?;
+            stop_answer(&mut task, &mut c);
+            Some(c)
+        } else {
+            None
+        };
+        self.save(&mut task, stopped.as_ref(), "recovered")
+    }
     pub fn recover(&mut self) -> Result<(), String> {
-        for mut task in self.snapshot()?.tasks {
+        for task in self.snapshot()?.tasks {
             if task.state.active() {
-                let uncertain: bool = self.db.query_row("SELECT EXISTS(SELECT 1 FROM steps WHERE task_id=?1 AND kind='external-action' AND outcome='pending')", [&task.id], |r| r.get(0)).map_err(err)?;
-                task.state = if uncertain {
-                    Status::WaitingForApproval
-                } else {
-                    Status::Interrupted
-                };
-                task.needs_review = uncertain;
-                task.cancellation = "unknown-after-restart".into();
-                task.error = Some(
-                    if uncertain {
-                        OUTCOME_UNKNOWN
-                    } else {
-                        "Host restarted. Retry explicitly to start a new attempt."
-                    }
-                    .into(),
-                );
-                // It ended before the host could stop it.
-                let stopped = if self.has_lost_folder(&task)? {
-                    let mut c = self.conversation(&task.conversation_id)?;
-                    stop_answer(&mut task, &mut c);
-                    Some(c)
-                } else {
-                    None
-                };
-                self.save(&mut task, stopped.as_ref(), "recovered")?;
+                let why = "Host restarted. Retry explicitly to start a new attempt.";
+                self.abandon(task, "unknown-after-restart", why)?;
             }
         }
         // What the app was quit in the middle of. If it fails again, it stays

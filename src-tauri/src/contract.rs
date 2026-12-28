@@ -139,7 +139,7 @@ pub struct MailSource {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub suspicious: bool,
     pub subject: String,
-    /// When Gmail got it, in milliseconds.
+    /// When Gmail got it, in milliseconds. 0 if Google didn't say.
     pub date: u64,
     /// The model didn't get all of its text.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

@@ -33,7 +33,7 @@ export default function MailUsed({
                 <strong>{m.subject || "(no subject)"}</strong>
                 <span>
                   {m.name ? `${m.name} <${m.address}>` : m.address} ·{" "}
-                  {day.format(m.date)}
+                  {m.date ? day.format(m.date) : "no date"}
                 </span>
                 {m.suspicious && (
                   <small>
@@ -64,8 +64,8 @@ export default function MailUsed({
       )}
       {mail.length > 0 && (
         <p>
-          Other people wrote these emails. Check the answer before you act on
-          it.
+          Other people wrote these emails, and what a stranger writes can
+          mislead the model. Check the answer before you act on it.
         </p>
       )}
       {error && (
