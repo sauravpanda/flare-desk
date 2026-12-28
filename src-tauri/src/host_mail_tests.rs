@@ -956,7 +956,9 @@ async fn what_google_left_out_is_said_with_the_answer() {
         "threads": [{"id": "ta1", "messageCount": 9, "messages": [shown]}],
         "nextPageToken": "more", "omittedContent": {"omittedReasonCounts":
             [{"reason": "PROMPT_INJECTION_SUSPECTED", "omittedCount": 1}]}});
-    room.desk.google.say("list", 200, given(&output));
+    // The second page is empty and has a token that can't be used.
+    let last = json!({"nextPageToken": 5});
+    room.desk.google.pages(&[output, last]);
     let task = room.ask(None, "What did Alex say about the invoice?").await;
     assert_eq!(task.state, Status::Completed);
     let note = room.note(&task.conversation_id).content;
@@ -968,7 +970,6 @@ async fn what_google_left_out_is_said_with_the_answer() {
         assert!(note.contains(said), "{note}");
     }
     // An email whose text Google doesn't give is marked.
-    room.desk.google.usual("list");
     let mail = json!({"id": "a1", "sender": "alex@example.com", "snippet": "The amount"});
     room.desk.google.say("message", 200, given(&mail));
     let task = room.ask(None, "What did Alex say about the invoice?").await;
@@ -1264,6 +1265,81 @@ async fn mail_from_outside_the_time_does_not_hide_the_next_page() {
         );
         room.desk.google.pages(&[]);
     }
+}
+
+#[tokio::test]
+async fn one_email_that_fits_does_not_hide_the_next_page() {
+    let room = Room::new(vec![]).await;
+    let (month, time) = last_month(&room);
+    let mail = |id: String, date: u64| {
+        let mut mail = letter(&id, "Alex <alex@example.com>", "Plan", BODY);
+        mail["internalDate"] = json!(date.to_string());
+        mail
+    };
+    // An hour apart, the newest first.
+    let fits = |i: u64| mail(format!("a{i}"), time - i * 60 * 60 * 1000);
+    let mut one: Vec<_> = (0..9).map(|i| mail(format!("b{i}"), now())).collect();
+    one.push(fits(1));
+    let mut two: Vec<_> = (1..=9).map(fits).collect();
+    // Gmail sorts by conversation, so an email can be newer than those before.
+    two.push(fits(0));
+    *room.desk.google.mail.lock().unwrap() = one.iter().chain(&two).cloned().collect();
+    let ids = |note: &Message| -> Vec<String> {
+        let mails = note.mail.iter().flatten();
+        mails.map(|mail| mail.id.clone()).collect()
+    };
+    let all: Vec<_> = (0..10).map(|i| format!("a{i}")).collect();
+    for (next, more) in [("", false), ("next", true)] {
+        let pages = [page(&one, "next"), page(&two, next)];
+        room.desk.google.pages(&pages);
+        let task = room.ask(None, &format!("What came in in {month}?")).await;
+        let note = room.note(&task.conversation_id);
+        assert_eq!(ids(&note), all, "{}", note.content);
+        let said = note.content.contains("There are more results");
+        assert_eq!(said, more, "{}", note.content);
+        // A search by sender, and one by word.
+        for question in ["What did Alex send in", "What was in the plan in"] {
+            room.desk.google.pages(&pages);
+            let task = room.ask(None, &format!("{question} {month}?")).await;
+            let note = room.note(&task.conversation_id);
+            assert!(
+                note.content.contains("3 of the 10 emails"),
+                "{}",
+                note.content
+            );
+            let said = note.content.contains("There are more results");
+            assert_eq!(said, more, "{}", note.content);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_list_of_what_needs_a_reply_stays_short() {
+    let room = Room::new(vec![]).await;
+    let mails = |from: usize, sent: usize| -> Vec<Value> {
+        let mail = |i: usize| {
+            let mut mail = letter(
+                &format!("a{}", from + i),
+                "Kim <kim@example.com>",
+                "Hi",
+                "?",
+            );
+            if i < sent {
+                mail["labelIds"] = json!(["SENT"]);
+            }
+            mail
+        };
+        (0..10).map(mail).collect()
+    };
+    // Nine that wait on the first page, and ten on the second.
+    room.desk
+        .google
+        .pages(&[page(&mails(0, 1), "next"), page(&mails(10, 0), "")]);
+    let task = room.ask(None, "What needs a reply?").await;
+    let note = room.note(&task.conversation_id);
+    let mail = note.mail.unwrap();
+    assert_eq!((mail.len(), mail[9].id.as_str()), (10, "a10"));
+    assert!(note.content.contains("There are more results"));
 }
 
 #[tokio::test]

@@ -295,7 +295,9 @@ impl Host {
                 let span = fortnight(now);
                 let fits = |mail: &Mail| !mail.own && !mail.automatic && span.fits(mail);
                 let query = inbox(None, now);
-                let found = gmail.search(&query, View::Last, &fits).await?;
+                let mut found = gmail.search(&query, View::Last, &fits).await?;
+                found.more |= found.mail.len() > MAX_RESULTS;
+                found.mail.truncate(MAX_RESULTS);
                 let what =
                     "emails in your inbox that you could answer and whose conversation doesn’t end with a message of yours";
                 Ok(self.listed(found, what, span))

@@ -15,7 +15,10 @@ use reqwest::{
 };
 use serde_json::{json, Value};
 use std::{collections::HashSet, sync::Arc, time::Duration};
-use tokio::task::spawn_blocking;
+use tokio::{
+    task::spawn_blocking,
+    time::{timeout_at, Instant},
+};
 
 /// Conversations looked at in one search, and emails in a list.
 pub const MAX_RESULTS: usize = 10;
@@ -25,8 +28,11 @@ pub const MAX_READ: usize = 3;
 const MAX_SHOWN: usize = 5;
 /// Of one conversation, the last ones.
 const MAX_THREAD: usize = 100;
-/// A page can hold nothing that is wanted although there are more.
+/// A page can hold little that is wanted although there are more.
 const MAX_PAGES: usize = 3;
+/// How long after its start a search that found something still goes on. A
+/// question has 30 seconds in all, and the emails are yet to be read.
+const MORE_TIME: Duration = Duration::from_secs(8);
 const MAX_PAGE_TOKEN: usize = 2048;
 const MAX_ANSWER: usize = 5 * 1024 * 1024;
 const MAX_QUERY: usize = 500;
@@ -91,6 +97,12 @@ pub struct Fetched {
     /// The conversations of which not all emails are here.
     pub partly: Vec<String>,
 }
+/// The IDs that earlier pages of a search had.
+#[derive(Default)]
+struct Seen {
+    threads: HashSet<String>,
+    mail: HashSet<String>,
+}
 /// The last emails of a conversation, oldest first.
 pub struct Thread {
     pub mail: Vec<Mail>,
@@ -102,7 +114,7 @@ pub struct Thread {
 impl Gmail {
     /// The emails of the newest conversations that a Gmail search finds, with
     /// Gmail's short preview. The newest come first. Goes on to the next page
-    /// while nothing found is wanted.
+    /// until `MAX_RESULTS` emails fit.
     pub async fn search(
         self: &Arc<Self>,
         query: &str,
@@ -120,37 +132,66 @@ impl Gmail {
                 View::Last => "THREAD_VIEW_SUMMARY",
             },
         });
+        let until = Instant::now() + MORE_TIME;
         let mut all = Fetched::default();
         // Conversations to complete, for all pages together.
         let mut left = MAX_RESULTS;
-        let mut unseen = false;
+        let (mut seen, mut unseen) = (Seen::default(), false);
         for _ in 0..MAX_PAGES {
-            let page = self.get(Tool::Search, &asked).await?;
-            let next = page["nextPageToken"].clone();
-            // One that can't be used still says that there are more.
-            let more = !next.is_null() && next != "";
-            let found = spawn_blocking(move || results(&page, view)).await;
-            let mut found = found
-                .ok()
-                .flatten()
-                .ok_or_else(|| Problem::Unexpected.to_string())?;
-            let failed = self.complete(&mut found, wanted, &mut left).await?;
-            wanted.keep(&mut found.mail);
-            let used = |id: &String| found.mail.iter().any(|mail| mail.thread == *id);
-            all.missing += found.missing + failed.iter().filter(|id| !used(id)).count();
+            let page = self.page(&asked, view, wanted, &mut seen, &mut left);
+            let (found, next) = if all.mail.is_empty() {
+                page.await?
+            } else {
+                // What was found is of use without the rest, too. `more` says
+                // already that there is one.
+                match timeout_at(until, page).await {
+                    Ok(Ok(page)) => page,
+                    _ => break,
+                }
+            };
+            all.missing += found.missing;
             all.withheld = all.withheld.saturating_add(found.withheld);
             all.partly.extend(found.partly);
-            all.mail = found.mail;
+            let known: HashSet<_> = all.mail.iter().map(|mail| mail.id.clone()).collect();
+            let new = found.mail.into_iter();
+            all.mail
+                .extend(new.filter(|mail| !known.contains(&mail.id)));
+            // One that can't be used still says that there are more.
+            let more = !next.is_null() && next != "";
             // More on one page than was asked for, or than may be completed.
             unseen |= found.more;
             all.more = more || unseen;
             let usable = next.as_str().is_some_and(|t| t.len() <= MAX_PAGE_TOKEN);
-            if !more || !usable || !all.mail.is_empty() {
+            let fit = all.mail.iter().filter(|mail| wanted.fits(mail)).count();
+            if !more || !usable || fit >= MAX_RESULTS {
                 break;
             }
             asked["pageToken"] = next;
         }
         Ok(all)
+    }
+    /// What is wanted of one page, and the token for the next one.
+    async fn page(
+        self: &Arc<Self>,
+        asked: &Value,
+        view: View,
+        wanted: &impl Wanted,
+        seen: &mut Seen,
+        left: &mut usize,
+    ) -> Result<(Fetched, Value), String> {
+        let page = self.get(Tool::Search, asked).await?;
+        let next = page["nextPageToken"].clone();
+        let mut before = std::mem::take(seen);
+        let read = spawn_blocking(move || (results(&page, view, &mut before), before));
+        let unexpected = || Problem::Unexpected.to_string();
+        let (found, now) = read.await.map_err(|_| unexpected())?;
+        *seen = now;
+        let mut found = found.ok_or_else(unexpected)?;
+        let failed = self.complete(&mut found, wanted, left).await?;
+        wanted.keep(&mut found.mail);
+        let used = |id: &String| found.mail.iter().any(|mail| mail.thread == *id);
+        found.missing += failed.iter().filter(|id| !used(id)).count();
+        Ok((found, next))
     }
     /// Messages with their text, in the order asked for. At most `MAX_READ`.
     pub async fn read(self: &Arc<Self>, places: &[Place]) -> Result<Fetched, String> {
@@ -478,8 +519,8 @@ fn output(mut answer: Value) -> Result<Value, Failed> {
         error => Err(because(error).unwrap_or(Failed::Unreadable)),
     }
 }
-/// A page of a search. `None` if it isn't one.
-fn results(page: &Value, view: View) -> Option<Fetched> {
+/// A page of a search, without what was seen before. `None` if it isn't one.
+fn results(page: &Value, view: View, seen: &mut Seen) -> Option<Fetched> {
     let mut found = Fetched::default();
     let none = Vec::new();
     // Left out if there are none. Then nothing else may be there either, as it
@@ -495,14 +536,13 @@ fn results(page: &Value, view: View) -> Option<Fetched> {
         }
     };
     found.more = threads.len() > MAX_RESULTS;
-    let (mut seen, mut threads_seen) = (HashSet::new(), HashSet::new());
     for thread in threads.iter().take(MAX_RESULTS) {
         let id = thread["id"].as_str().filter(|id| is_id(id));
-        if id.is_some_and(|id| !threads_seen.insert(id)) {
+        if id.is_some_and(|id| !seen.threads.insert(id.into())) {
             continue;
         }
         let messages = thread["messages"].as_array().unwrap_or(&none);
-        let messages = unique(messages, &mut seen);
+        let messages = unique(messages, &mut seen.mail);
         let shown = if view == View::Last { 1 } else { MAX_SHOWN };
         let mails = messages.iter().rev().take(shown);
         let mails: Vec<Mail> = id
@@ -535,10 +575,13 @@ fn kept_back(answer: &Value) -> u64 {
     count.max(u64::from(!omitted.is_null()))
 }
 /// Without those whose ID was there before.
-fn unique<'a>(messages: &'a [Value], seen: &mut HashSet<&'a str>) -> Vec<&'a Value> {
+fn unique<'a>(messages: &'a [Value], seen: &mut HashSet<String>) -> Vec<&'a Value> {
     let mut found = Vec::new();
     for message in messages {
-        if message["id"].as_str().is_none_or(|id| seen.insert(id)) {
+        if message["id"]
+            .as_str()
+            .is_none_or(|id| seen.insert(id.into()))
+        {
             found.push(message);
         }
     }
