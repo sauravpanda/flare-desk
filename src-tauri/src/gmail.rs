@@ -36,6 +36,7 @@ const ENDED: &str = "ended";
 const CANCELLED: &str = "The sign-in was cancelled.";
 const STILL_THERE: &str = "Disconnecting Gmail didn’t finish. Disconnect it again first.";
 const NOT_REVOKED: &str = "Google didn’t confirm that the access has ended. Remove it at myaccount.google.com/connections.";
+const OLDER_LEFT: &str = "Gmail is connected, but Google didn’t confirm that your earlier access has ended. If Flare Desk is listed twice at myaccount.google.com/connections, remove the older one.";
 
 /// What the page may know. Never a token, a code or the client's secret.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -87,6 +88,13 @@ enum Unused {
     /// Google didn't. This token can still end it.
     Open(Secret),
 }
+/// What is noted about the client that the stored key was made with.
+struct Noted {
+    client: String,
+    /// Not in the first notes.
+    project: Option<String>,
+    older_left: bool,
+}
 #[derive(Default)]
 struct State {
     /// The Keychain was looked at.
@@ -103,6 +111,11 @@ struct State {
     attempts: u64,
     access: Option<(Secret, Instant)>,
     unused: Option<Unused>,
+    /// Keys for access through clients of other projects, which Google hasn't
+    /// confirmed to have ended. The stored key can't end that.
+    older: Vec<Secret>,
+    /// There is such access, but no key for it any more.
+    older_lost: bool,
 }
 type OpenPage = Box<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
 pub struct Gmail {
@@ -175,13 +188,16 @@ impl Gmail {
                 // Its key was deleted elsewhere. The next one is another key.
                 let _ = self.forget();
             }
+            let noted = self.noted().filter(|_| account.is_some());
+            if noted.as_ref().is_some_and(|noted| noted.older_left) && state.older.is_empty() {
+                state.older_lost = true;
+            }
             if account.is_some() && !state.client {
                 // The build's client may be another one now. A key is never sent
                 // with a client that it wasn't made for.
-                let made_with = std::fs::read_to_string(self.made_with()).ok();
                 match &self.built_in {
                     None => state.expired = Some(Problem::NoClient),
-                    Some(client) if made_with.is_some_and(|made| made != client.mark()) => {
+                    Some(client) if noted.is_some_and(|noted| noted.client != client.mark()) => {
                         state.expired = Some(Problem::OtherClient);
                     }
                     Some(_) => {}
@@ -360,11 +376,14 @@ impl Gmail {
                 }),
             };
             let current = gmail.current(id);
-            gmail.finish(connected.err().and_then(|failed| match failed {
-                Failed { problem, revoked } if !revoked => Some(format!("{problem} {NOT_REVOKED}")),
+            gmail.finish(match connected {
+                Ok(note) => note,
+                Err(Failed { problem, revoked }) if !revoked => {
+                    Some(format!("{problem} {NOT_REVOKED}"))
+                }
                 // The user knows that they cancelled it.
-                failed => current.then_some(failed.problem),
-            }));
+                Err(failed) => current.then_some(failed.problem),
+            });
         });
         Ok(())
     }
@@ -378,7 +397,7 @@ impl Gmail {
         verifier: &Secret,
         redirect: &str,
         nonce: &Secret,
-    ) -> Result<(), Failed> {
+    ) -> Result<Option<String>, Failed> {
         let say = |problem: Problem| problem.to_string();
         let tokens = self
             .google
@@ -395,6 +414,9 @@ impl Gmail {
             })?;
         // Whether this is access to the account that is known here.
         let mut same = false;
+        // Whether the stored key is for access through another project, which
+        // ending this one leaves as it is.
+        let mut other = false;
         let stored = async {
             if !tokens.as_asked() {
                 return Err(say(Problem::Scope));
@@ -418,6 +440,14 @@ impl Gmail {
                 );
             }
             same = true;
+            let changed = self.state.lock().unwrap().expired == Some(Problem::OtherClient);
+            let project = self.noted().and_then(|noted| noted.project);
+            other = changed && project.as_ref() != Some(&client.project_mark());
+            let old = if other {
+                self.old_key(&address).await
+            } else {
+                None
+            };
             {
                 // Under the lock, so that a disconnect can only write it later.
                 let state = self.state.lock().unwrap();
@@ -428,21 +458,44 @@ impl Gmail {
             }
             let name = format!("{ACCOUNT}{address}");
             let writing = name.clone();
-            self.vault(move |vault| vault.write(&writing, &refresh))
-                .await?;
-            {
+            let written = self.vault(move |vault| vault.write(&writing, &refresh));
+            if let Err(error) = written.await {
+                if let Some(old) = old {
+                    self.put_back(&name, old).await;
+                }
+                return Err(error);
+            }
+            let connected = {
                 // The write can wait on the user, who may have cancelled.
                 let mut state = self.state.lock().unwrap();
                 if state.waits_for(id) {
-                    state.account = Some(address);
+                    state.account = Some(address.clone());
                     state.expired = None;
                     state.access = Some((tokens.access.clone(), Instant::now() + tokens.lasts));
                     state.unused = None;
-                    // Without it, a changed client shows only when Google refuses.
-                    let _ = std::fs::remove_file(self.made_with());
-                    let _ = std::fs::write(self.made_with(), client.mark());
-                    return Ok(());
+                    if other {
+                        match &old {
+                            // Without the project, ending it could end the new
+                            // access too.
+                            Some(old) if project.is_some() => state.older.push(old.clone()),
+                            _ => state.older_lost = true,
+                        }
+                    }
+                    true
+                } else {
+                    false
                 }
+            };
+            if connected {
+                // Before asking Google, so that quitting doesn't lose it.
+                self.note_client(client);
+                let ended = self.end_older().await;
+                self.note_client(client);
+                return Ok((other && !ended).then(|| OLDER_LEFT.to_string()));
+            }
+            if let Some(old) = old {
+                self.put_back(&name, old).await;
+                return Err(CANCELLED.into());
             }
             let undone = self.vault(move |vault| {
                 if renewed && vault.write(&name, &Secret::new(ENDED)).is_ok() {
@@ -457,18 +510,57 @@ impl Gmail {
             Err(CANCELLED.into())
         }
         .await;
-        let Err(problem) = stored else {
-            return Ok(());
+        let problem = match stored {
+            Ok(note) => return Ok(note),
+            Err(problem) => problem,
         };
         let token = tokens.refresh.as_ref().unwrap_or(&tokens.access);
         let revoked = self.google.revoke(token).await.is_ok();
-        if same {
+        if same && !other {
             self.state.lock().unwrap().unused = Some(Unused::after(revoked, token));
+        } else if same && !revoked {
+            self.state.lock().unwrap().older.push(token.clone());
         }
-        if revoked && self.state.lock().unwrap().leftover.is_some() {
+        if revoked && !other && self.state.lock().unwrap().leftover.is_some() {
             self.leave(Leftover { revoked });
         }
         Err(Failed { problem, revoked })
+    }
+    /// The key that the account had until now, if it can still end access.
+    async fn old_key(&self, address: &str) -> Option<Secret> {
+        if let Some(Unused::Open(token)) = &self.state.lock().unwrap().unused {
+            return Some(token.clone());
+        }
+        let name = format!("{ACCOUNT}{address}");
+        let key = self.vault(move |vault| vault.read(&name)).await.ok();
+        key.filter(|key| key.expose() != ENDED)
+    }
+    /// Stores the old key again after a sign-in that came to nothing, so that a
+    /// later one or a disconnect can end its access.
+    async fn put_back(&self, name: &str, old: Secret) {
+        let (name, key) = (name.to_string(), old.clone());
+        let stored = self.vault(move |vault| {
+            vault.write(&name, &key).inspect_err(|_| {
+                // Not the new one either.
+                let _ = vault.delete(&name);
+            })
+        });
+        if stored.await.is_err() {
+            self.state.lock().unwrap().unused = Some(Unused::Open(old));
+        }
+    }
+    /// Ends access that the stored key can't end. Whether Google confirmed all.
+    async fn end_older(&self) -> bool {
+        let older = std::mem::take(&mut self.state.lock().unwrap().older);
+        let mut left = Vec::new();
+        for key in older {
+            if self.google.revoke(&key).await.is_err() {
+                left.push(key);
+            }
+        }
+        let mut state = self.state.lock().unwrap();
+        state.older = left;
+        state.older.is_empty() && !state.older_lost
     }
     /// Whether the user is still waiting for this sign-in.
     fn current(&self, id: u64) -> bool {
@@ -518,6 +610,25 @@ impl Gmail {
     /// The file that says which client the stored key was made with.
     fn made_with(&self) -> PathBuf {
         self.unfinished.with_file_name("gmail-client-used")
+    }
+    fn noted(&self) -> Option<Noted> {
+        let note = std::fs::read_to_string(self.made_with()).ok()?;
+        let mut lines = note.lines().map(String::from);
+        Some(Noted {
+            client: lines.next()?,
+            project: lines.next(),
+            older_left: lines.next().is_some(),
+        })
+    }
+    /// Without the note, a changed client shows only when Google refuses.
+    fn note_client(&self, client: &OAuthClient) {
+        let state = self.state.lock().unwrap();
+        let left = !state.older.is_empty() || state.older_lost;
+        let mut note = format!("{}\n{}\n", client.mark(), client.project_mark());
+        if left {
+            note.push_str("older access left\n");
+        }
+        let _ = std::fs::write(self.made_with(), note);
     }
     fn forget(&self) -> Result<(), String> {
         match std::fs::remove_file(&self.unfinished) {
@@ -569,6 +680,8 @@ impl Gmail {
                 return Err(problem.to_string());
             }
         };
+        // Google took the key, so it was made with this client.
+        self.note_client(&client);
         // Google may replace the key.
         if let Some(next) = tokens
             .refresh
@@ -644,9 +757,11 @@ impl Gmail {
             let mut state = self.state.lock().unwrap();
             (state.account.clone(), state.unused.take(), state.leftover)
         };
+        let older = self.end_older().await;
         // An earlier try may have got this far.
-        let mut revoked = earlier.is_some_and(|leftover| leftover.revoked)
-            || matches!(unused, Some(Unused::Ended));
+        let mut revoked = older
+            && (earlier.is_some_and(|leftover| leftover.revoked)
+                || matches!(unused, Some(Unused::Ended)));
         // What can end the access without the stored key.
         let newest = match unused {
             Some(Unused::Open(token)) => Some(token),
@@ -681,6 +796,7 @@ impl Gmail {
                     None => false,
                 };
             }
+            revoked &= older;
             // Deleting can wait on the user, who may quit.
             self.leave(Leftover { revoked });
         }
@@ -703,6 +819,8 @@ impl Gmail {
         state.expired = None;
         state.problem = None;
         state.leftover = None;
+        state.older.clear();
+        state.older_lost = false;
         Ok(Disconnected { revoked, deleted })
     }
 }

@@ -40,7 +40,8 @@ export default function NativeModelFields({
   onState: (state: ModelState) => void;
 }) {
   const [status, setStatus] = useState<Status>({ kind: "idle", text: "" });
-  const busy = status.kind === "busy";
+  const [choosing, setChoosing] = useState(false);
+  const busy = status.kind === "busy" || choosing;
   useEffect(() => onState(status.kind), [status.kind, onState]);
 
   async function check(modelPath: string, tokenizerPath: string) {
@@ -57,6 +58,7 @@ export default function NativeModelFields({
   async function choose(which: "modelPath" | "tokenizerPath") {
     if (!nativeModels) return;
     let picked: string | null;
+    setChoosing(true);
     try {
       picked = await nativeModels.chooseFile(
         which === "modelPath" ? "model" : "tokenizer",
@@ -65,6 +67,8 @@ export default function NativeModelFields({
       // What was chosen before stays as it is.
       setStatus({ kind: status.kind, text: String(error) });
       return;
+    } finally {
+      setChoosing(false);
     }
     if (!picked) return;
     setStatus({
@@ -119,7 +123,8 @@ export default function NativeModelFields({
           onClick={() => void check(form.modelPath!, form.tokenizerPath!)}
           disabled={busy || !form.modelPath || !form.tokenizerPath}
         >
-          <FileCheck2 size={13} /> {busy ? "Working…" : "Check model"}
+          <FileCheck2 size={13} />{" "}
+          {status.kind === "busy" ? "Working…" : "Check model"}
         </button>
         <span
           role="status"

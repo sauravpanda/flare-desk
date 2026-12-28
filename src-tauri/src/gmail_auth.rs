@@ -152,6 +152,12 @@ impl OAuthClient {
     pub fn mark(&self) -> String {
         URL_SAFE_NO_PAD.encode(Sha256::digest(&self.id))
     }
+    /// The same for its Google Cloud project, whose number the ID starts with.
+    /// Google gives and ends access for all clients of a project together.
+    pub fn project_mark(&self) -> String {
+        let project = self.id.split('-').next().unwrap_or_default();
+        URL_SAFE_NO_PAD.encode(Sha256::digest(project))
+    }
     /// The client that this build was given, if any: see
     /// docs/gmail-shared-client.md. Never in the repository.
     #[cfg(not(test))]

@@ -233,6 +233,7 @@ export default function App() {
   const askMail = !!mailAccount && (pickedMail ?? !!ownTask?.mail);
   const grants = (host.snapshot?.grants ?? []).filter((g) => !g.revokedAt);
   const [pickedGrant, setPickedGrant] = useState<string | null>(null);
+  const [choosingFolder, setChoosingFolder] = useState(false);
   const grant =
     askMail || usedMail
       ? null
@@ -294,11 +295,14 @@ export default function App() {
   }
   async function shareFolder() {
     setError("");
+    setChoosingFolder(true);
     try {
       const shared = await desk.shareFolder();
       if (shared) setPickedGrant(shared.id);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setChoosingFolder(false);
     }
   }
   async function decide(action: "approve" | "deny") {
@@ -971,7 +975,7 @@ export default function App() {
                       <button
                         type="button"
                         className="folder-share"
-                        disabled={busy || waiting}
+                        disabled={busy || waiting || choosingFolder}
                         onClick={() => void shareFolder()}
                       >
                         <FolderOpen size={13} aria-hidden="true" />

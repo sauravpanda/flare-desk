@@ -86,7 +86,9 @@ class FakeHost {
   private get messages(): any[] {
     return this.snapshot.conversations[0].messages;
   }
-  private handle(command: string, args: any) {
+  /** While this waits, the folder picker is open. */
+  open: Promise<void> = Promise.resolve();
+  private handle(command: string, args: any): any {
     if (command === "desk_initialize" || command === "desk_snapshot")
       return this.snapshot;
     this.calls.push({ command, args });
@@ -94,16 +96,19 @@ class FakeHost {
     switch (command) {
       case "desk_share_folder": {
         if (!this.picked) return null;
-        const grant = {
-          id: `grant-${this.snapshot.grants.length + 1}`,
-          device: "desktop",
-          root: this.picked,
-          label: this.picked.split("/").pop(),
-          createdAt: 1,
-          revokedAt: null,
+        const share = () => {
+          const grant = {
+            id: `grant-${this.snapshot.grants.length + 1}`,
+            device: "desktop",
+            root: this.picked,
+            label: this.picked!.split("/").pop(),
+            createdAt: 1,
+            revokedAt: null,
+          };
+          this.snapshot.grants.push(grant);
+          return grant;
         };
-        this.snapshot.grants.push(grant);
-        return grant;
+        return this.open.then(share);
       }
       case "desk_revoke_grant":
         this.snapshot.grants.find((g: any) => g.id === args.grantId).revokedAt =
@@ -528,6 +533,23 @@ test.describe("sharing a folder", () => {
       "grant-1",
       null,
     ]);
+  });
+
+  test("can't be asked for twice while the picker is open", async ({
+    page,
+  }) => {
+    let close = () => {};
+    host.open = new Promise((resolve) => (close = resolve));
+    await host.attach(page);
+    const share = page.getByRole("button", { name: "Share folder" });
+    await share.dblclick();
+    await expect(share).toBeDisabled();
+    expect(host.sent("desk_share_folder")).toHaveLength(1);
+    close();
+    await expect(
+      page.getByRole("button", { name: "Stop sharing Garden" }),
+    ).toBeVisible();
+    await expect(page.getByRole("alert")).toHaveCount(0);
   });
 
   test("shares nothing when the picker is cancelled", async ({ page }) => {
