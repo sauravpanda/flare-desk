@@ -50,9 +50,9 @@ Read on 25 and 27 December 2026: the [AI tools addendum](https://workspace.googl
 **How much.** The Standard tier is free and needs no billing account. It allows a project 5,000 requests a day, and a user 15,000 units a minute. A search counts as 10 requests and 700 units, a conversation as 1 and 110, a message as 1 and 60. An ordinary question makes at most two searches and reads three messages, and with "thread" in it one conversation: 24 requests and 1,690 units, so about 200 such questions a day. Two things can add to that:
 
 - **Long conversations.** If a question names a sender or a time and those shown don't fit, the app fetches up to ten conversations more for each search. With that a question takes at most 44 requests and 3,890 units: about 110 a day.
-- **More pages.** While a page holds nothing that fits, a search goes on, to three pages at most. Then the worst case is 84 requests and 6,690 units: about 60 a day.
+- **More pages.** Until ten emails fit, a search goes on, to three pages at most. A list for a month, or of what needs a reply, often needs them. Then the worst case is 84 requests and 6,690 units: about 60 a day.
 
-_"What needs a reply?"_ and _"What came in today?"_ are a single search. When Google is busy, each request is tried up to three times, and those count too.
+Lists are a single search. _"What needs a reply?"_ takes at most 30 requests and 2,100 units, about 160 a day. _"What came in today?"_ takes at most 40 requests and 3,200 units, about 120 a day. When Google is busy, each request is tried up to three times, and those count too.
 
 **Keeping data.**
 
@@ -131,7 +131,7 @@ The user sees the search that was used. Words from the question are always quote
 
 **Google gives conversations, not single emails.** A search shows up to five emails of each. The app leaves out those from another sender or time than the question names, as long as another one of the conversation fits. Google doesn't say whether the five include the one that matched. If none of those shown fits, the app fetches the previews of the whole conversation. If it still knows only a part, it says that a better one may be missing.
 
-**Days.** Google's server takes only dates, and doesn't say in which time zone a day begins. So the app searches up to 12 hours further back and 14 hours further on, rounded to whole days. It leaves out the rest itself, page by page. If nothing fits on three pages and there are more, it says that it looked at only a part. A month begins at midnight on the user's own clock. "Today" means the last 24 hours.
+**Days.** Google's server takes only dates, and doesn't say in which time zone a day begins. So the app searches up to 12 hours further back and 14 hours further on, rounded to whole days. It leaves out the rest itself, page by page. It goes on until ten emails fit, for three pages at most, and says if there are more. Once it has found something, it starts no page later than eight seconds after the search began, and doesn't wait longer for one, so that time is left to read the emails. If nothing fits and there are more, it says that it looked at only a part. A month begins at midnight on the user's own clock. "Today" means the last 24 hours.
 
 **The app cleans the text.** Google hands out a mail as plain text and as HTML. If there is HTML, the app reads that, because that is what Gmail shows and the two can say different things. The parser follows the same rules as browsers, and nothing is loaded. The app leaves out earlier mails that the message quotes, tracking pixels and long link addresses. Of a link it shows the site that a browser would open. Attachments are named, never opened.
 
@@ -152,7 +152,7 @@ The user sees the search that was used. Words from the question are always quote
 | Limit                                 | Value                                             |
 | ------------------------------------- | ------------------------------------------------- |
 | Conversations looked at in one search | 10, with 5 emails each                            |
-| Pages of one search                   | 3, and only while nothing on them fits            |
+| Pages of one search                   | 3, and only until 10 emails fit                   |
 | Messages read in full                 | 3                                                 |
 | One response from Google              | 5 MB                                              |
 | Text of one message, before cleaning  | 1 MB each for HTML and plain text                 |

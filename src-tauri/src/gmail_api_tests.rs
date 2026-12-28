@@ -460,7 +460,7 @@ async fn a_conversation_is_completed_only_if_nothing_shown_fits() {
 }
 
 #[tokio::test]
-async fn a_search_goes_on_while_nothing_fits() {
+async fn a_search_goes_on_until_enough_fits() {
     let desk = desk(vec![letter("a1", "sam@example.com", "Hi", "text")]).await;
     // Each page has ten long conversations.
     let page = |page: usize| {
@@ -479,15 +479,74 @@ async fn a_search_goes_on_while_nothing_fits() {
     };
     let found = search(|mail| mail.id == "p2x4").await;
     assert_eq!((ids(&found.mail), found.more), (vec!["p2x4"], true));
-    assert_eq!(desk.google.count("list"), 2);
-    assert_eq!(desk.google.last("list")["pageToken"], "after1");
+    assert_eq!(desk.google.count("list"), MAX_PAGES);
+    assert_eq!(desk.google.last("list")["pageToken"], "after2");
     // Those that couldn't be completed on the first page.
     assert_eq!(found.missing, MAX_RESULTS);
     let before = desk.google.count("thread");
     let found = search(|_| false).await;
-    assert_eq!(desk.google.count("list"), 2 + MAX_PAGES);
+    assert_eq!(desk.google.count("list"), 2 * MAX_PAGES);
     assert!(found.mail.is_empty() && found.more);
     // Only so many are completed, on all pages together.
     assert_eq!(desk.google.count("thread") - before, MAX_RESULTS);
     assert_eq!(found.partly.len(), 3 * MAX_RESULTS);
+    // The first page has one, and the second one the other nine.
+    let before = desk.google.count("list");
+    let found = search(|mail| mail.id == "p1x3" || mail.id.starts_with("p2") && mail.id != "p2x5");
+    let found = found.await;
+    let nine = [
+        "p2x0", "p2x1", "p2x2", "p2x3", "p2x4", "p2x6", "p2x7", "p2x8", "p2x9",
+    ];
+    assert_eq!(ids(&found.mail)[1..], nine);
+    assert_eq!((found.mail[0].id.as_str(), found.more), ("p1x3", true));
+    assert_eq!(desk.google.count("list") - before, 2);
+}
+
+/// A page with a conversation for each of these emails.
+fn page(mails: &[&str], next: &str) -> Value {
+    let threads: Vec<_> = mails
+        .iter()
+        .map(|id| json!({"id": format!("t{id}"), "messages": [{ "id": id }]}))
+        .collect();
+    json!({"threads": threads, "nextPageToken": next, "omittedContent":
+        {"omittedReasonCounts": [{"omittedCount": 1}]}})
+}
+
+#[tokio::test]
+async fn what_an_earlier_page_had_does_not_come_again() {
+    let desk = desk(vec![]).await;
+    let mut last = page(&["a2", "a3", "a1", "a4"], "");
+    let threads = last["threads"].as_array_mut().unwrap();
+    // The same email in what claims to be another conversation, and one that
+    // can't be read.
+    threads.push(json!({"id": "tx", "messages": [{"id": "a1"}, {"id": "a5"}]}));
+    threads.push(json!({"id": "ty"}));
+    desk.google.pages(&[page(&["a1", "a2"], "next"), last]);
+    let found = search(&desk).await.unwrap();
+    assert_eq!(ids(&found.mail), ["a1", "a2", "a3", "a4", "a5"]);
+    assert_eq!((found.withheld, found.missing, found.more), (2, 1, false));
+}
+
+#[tokio::test]
+async fn what_was_found_stays_if_the_next_page_fails() {
+    let desk = desk(vec![]).await;
+    for (status, body) in [
+        (503, json!({})),
+        (200, given(&json!({"what": "else"}))),
+        (400, json!({})),
+    ] {
+        desk.google.pages(&[page(&["a1"], "next")]);
+        desk.google.say("list", status, body);
+        let found = search(&desk).await.unwrap();
+        assert_eq!((ids(&found.mail), found.more), (vec!["a1"], true));
+        // Without anything found, the trouble is told.
+        desk.google.pages(&[page(&[], "next")]);
+        assert!(search(&desk).await.is_err());
+    }
+    // One that never comes doesn't use up the time for reading.
+    desk.google.pages(&[page(&["a1"], "next")]);
+    desk.google.stream(": wait\n");
+    let search = tokio::time::timeout(Duration::from_secs(15), search(&desk));
+    let found = search.await.expect("it waited").unwrap();
+    assert_eq!((ids(&found.mail), found.more), (vec!["a1"], true));
 }
