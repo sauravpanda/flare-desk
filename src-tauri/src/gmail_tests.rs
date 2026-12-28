@@ -1575,6 +1575,17 @@ async fn a_file_that_is_not_googles_client_changes_nothing() {
         .set_client_from(Some(desk.folder.0.clone()))
         .await;
     assert!(folder.unwrap_err().contains("isn’t the file"));
+    // A pipe that nobody writes to is refused at once.
+    let pipe = desk.folder.0.join("pipe");
+    let name = std::ffi::CString::new(pipe.to_str().unwrap()).unwrap();
+    // SAFETY: a plain call with a string that ends in a zero.
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    let refused = desk.gmail.set_client_from(Some(pipe));
+    let refused = tokio::time::timeout(Duration::from_secs(5), refused).await;
+    assert!(refused
+        .expect("it waited")
+        .unwrap_err()
+        .contains("isn’t the file"));
     let missing = desk
         .gmail
         .set_client_from(Some(desk.folder.0.join("no")))
@@ -1641,14 +1652,99 @@ async fn a_build_can_carry_a_client_but_the_users_own_wins() {
     let gmail = with(ID);
     assert!(gmail.access().await.is_ok());
     assert_eq!(desk.google.last("token")["grant_type"], "refresh_token");
-    // A build with another client can't use that key, and can end the access.
+    // A build with another client never sends that key, and says why.
+    let sent = desk.google.count("token");
     let gmail = with(own);
-    assert_eq!(
-        gmail.access().await.err(),
-        Some(Problem::Client.to_string())
-    );
+    let status = gmail.status().await.unwrap();
+    assert!(status.expired && status.account.is_some());
+    assert_eq!(status.problem, Some(Problem::OtherClient.to_string()));
+    assert_eq!(gmail.access().await.err(), status.problem);
+    // One without any says what disconnecting costs.
+    let without = desk.reopened();
+    let status = without.status().await.unwrap();
+    assert!(status.expired && !status.client && !status.built_in);
+    let said = status.problem.unwrap();
+    assert!(said.contains("removes every answer"), "{said}");
+    assert_eq!(without.access().await.err(), Some(said));
+    assert!(without.sign_in().await.is_err());
+    assert_eq!(desk.google.count("token"), sent);
+    // The first one still works.
+    assert!(!with(ID).status().await.unwrap().expired);
+    // An account from before the client was noted counts as before.
+    let noted = desk.folder.0.join("gmail-client-used");
+    let note = std::fs::read_to_string(&noted).unwrap();
+    assert!(!note.contains(ID));
+    std::fs::remove_file(&noted).unwrap();
+    assert!(!with(own).status().await.unwrap().expired);
+    std::fs::write(&noted, note).unwrap();
+    // Either can end the access.
     let gone = gmail.disconnect().await.unwrap();
     assert!(gone.revoked && gone.deleted);
+    assert!(!noted.exists());
+}
+
+#[tokio::test]
+async fn signing_in_with_the_builds_new_client_keeps_the_account() {
+    let desk = Desk::connected().await;
+    let start = || {
+        Desk::started(
+            &desk.base,
+            &desk.vault,
+            &desk.google,
+            &desk.folder,
+            SIGN_IN_TIME,
+        )
+    };
+    // As if it had been connected with a client that the build had before.
+    desk.vault.items.lock().unwrap().remove(CLIENT);
+    std::fs::write(desk.folder.0.join("gmail-client-used"), "another").unwrap();
+    let with = || {
+        let client = OAuthClient::built_in(Some(ID), Some(SECRET)).unwrap();
+        Arc::new(Arc::into_inner(start()).unwrap().with_client(client))
+    };
+    let gmail = with();
+    assert!(gmail.status().await.unwrap().expired);
+    gmail.sign_in().await.unwrap();
+    let page = desk.google.page.lock().unwrap().clone().unwrap();
+    let query = format!("state={}&code={CODE}", param(&page, "state"));
+    assert_eq!(visit(&page, &query).await, 200);
+    for gmail in [gmail, with()] {
+        while gmail.status().await.unwrap().signing_in {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let status = gmail.status().await.unwrap();
+        assert_eq!((status.expired, status.problem), (false, None));
+        assert_eq!(status.account.as_deref(), Some(ALEX));
+    }
+}
+
+#[tokio::test]
+async fn a_sign_in_waits_for_a_client_that_is_being_stored() {
+    let desk = Desk::new().await;
+    let own = "2-own.apps.googleusercontent.com";
+    let gmail = Desk::started(
+        &desk.base,
+        &desk.vault,
+        &desk.google,
+        &desk.folder,
+        SIGN_IN_TIME,
+    );
+    let client = OAuthClient::built_in(Some(ID), Some(SECRET)).unwrap();
+    let gmail = Arc::new(Arc::into_inner(gmail).unwrap().with_client(client));
+    let (signing, runtime) = (gmail.clone(), tokio::runtime::Handle::current());
+    let (tell, told) = std::sync::mpsc::channel();
+    // The user signs in while macOS still asks about the Keychain.
+    *desk.vault.meanwhile.lock().unwrap() = Some(Box::new(move || {
+        let (signing, tell) = (signing.clone(), tell.clone());
+        runtime.spawn(async move { tell.send(signing.sign_in().await).unwrap() });
+        std::thread::sleep(Duration::from_millis(200));
+    }));
+    gmail.set_client(own, SECRET).await.unwrap();
+    let signed_in = tokio::task::spawn_blocking(move || told.recv().unwrap());
+    signed_in.await.unwrap().unwrap();
+    let page = desk.google.page.lock().unwrap().clone().unwrap();
+    assert_eq!(param(&page, "client_id"), own);
+    gmail.cancel().await;
 }
 
 #[test]
@@ -1670,15 +1766,29 @@ fn a_build_gets_a_whole_client_or_none() {
     assert_eq!((client.id.as_str(), client.secret.expose()), (ID, SECRET));
 }
 
+#[tokio::test]
+async fn a_dropped_file_that_nobody_asks_for_is_forgotten() {
+    let dropped = Dropped::default();
+    let (one, two) = (PathBuf::from("/made-up/1"), PathBuf::from("/made-up/2"));
+    let forget = dropped.put(&[one]);
+    let later = dropped.put(std::slice::from_ref(&two));
+    // The first one's end isn't the second one's.
+    forget.await;
+    assert_eq!(dropped.0.lock().unwrap().1, [two]);
+    later.await;
+    assert!(dropped.0.lock().unwrap().1.is_empty());
+    assert!(dropped.take().is_err());
+}
+
 #[test]
 fn a_dropped_file_is_used_once_and_alone() {
     let dropped = Dropped::default();
     assert!(dropped.take().is_err());
     let (one, two) = (PathBuf::from("/made-up/1"), PathBuf::from("/made-up/2"));
-    dropped.put(&[one.clone(), two.clone()]);
+    drop(dropped.put(&[one.clone(), two.clone()]));
     assert!(dropped.take().is_err());
-    dropped.put(&[one]);
-    dropped.put(std::slice::from_ref(&two));
+    drop(dropped.put(&[one]));
+    drop(dropped.put(std::slice::from_ref(&two)));
     assert_eq!(dropped.take(), Ok(two));
     assert!(dropped.take().is_err());
 }

@@ -283,7 +283,7 @@ describe("durable browser host", () => {
     const snapshot = await host.initialize();
     expect(snapshot.grants).toEqual([]);
     expect(snapshot.approvals).toEqual([]);
-    await expect(host.grantFolder("/tmp")).rejects.toThrow("Flare Desk app");
+    await expect(host.shareFolder()).rejects.toThrow("Flare Desk app");
     await expect(host.approve("a")).rejects.toThrow("Flare Desk app");
     await expect(host.deny("a")).rejects.toThrow("Flare Desk app");
     await expect(host.revokeGrant("g")).rejects.toThrow("Flare Desk app");

@@ -43,15 +43,19 @@ export const gmail = desktopTools
       dropClient: () => invoke<boolean>("gmail_drop_client"),
       /** Tells when a file is dragged over the window or away, and dropped. */
       onDrop: (over: (over: boolean) => void, dropped: () => void) => {
+        // Ending a listener takes a moment, in which it hears more.
+        let ended = false;
         const listening = [
-          listen("tauri://drag-enter", () => over(true)),
-          listen("tauri://drag-leave", () => over(false)),
+          listen("tauri://drag-enter", () => !ended && over(true)),
+          listen("tauri://drag-leave", () => !ended && over(false)),
           listen("tauri://drag-drop", () => {
+            if (ended) return;
             over(false);
             dropped();
           }),
         ];
         return () => {
+          ended = true;
           for (const one of listening)
             void one.then((stop) => stop()).catch(() => undefined);
         };

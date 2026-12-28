@@ -72,7 +72,7 @@ Answers and records stay until the user deletes the conversation or disconnects.
 
 ## Signing in
 
-1. Settings opens [Google's setup page](https://support.google.com/cloud/answer/15544987), where the user makes a client and downloads it as a file. They choose the file in a system dialog or drop it on the window. The host reads it, so the secret never reaches the page. It takes at most 64 KB, uses only the ID and the secret of a desktop client, and stores them in the Keychain. The page can see that a file was dropped and its path, but it can't name one for the host to read. The file stays where it is, and Settings says that it can be deleted. Pasting the ID and secret is the other way. Then the page has them until it has passed them to the host.
+1. Settings opens [Google's setup page](https://support.google.com/cloud/answer/15544987), where the user makes a client and downloads it as a file. They choose the file in a system dialog or drop it on the window. The host reads it, so the secret never reaches the page. It takes at most 64 KB, uses only the ID and the secret of a desktop client, and stores them in the Keychain. The page can see that a file was dropped and its path, but it can't name one for the host to read. The host forgets a dropped file after two seconds if the page doesn't ask for it. The file stays where it is, and Settings says that it can be deleted. Pasting the ID and secret is the other way. Then the page has them until it has passed them to the host.
 2. The sign-in follows at once. The host listens on `127.0.0.1` with a port that the system picks, makes a random verifier, `state` and `nonce`, and opens Google's page in the default browser.
 3. Google sends the browser back to the listener. The host accepts one `GET` for `/` with the right `Host` and `state`. Everything else gets an error page and changes nothing, so a wrong request can't end a sign-in either.
 4. The host trades the code and the verifier for tokens, checks that Google granted exactly what was asked for, and stores the refresh token in the Keychain. More or less permission ends the access again. A later answer from Google that names other permissions isn't used either.
@@ -80,6 +80,8 @@ Answers and records stay until the user deletes the conversation or disconnects.
 6. The browser shows "You can close this window". It holds no detail of the account.
 
 One sign-in at a time. It ends after five minutes, or when the user cancels. Cancelling also deletes a key that was just stored and ends access that Google just gave. Only then can another sign-in start, because ending the old access late would end the new one too. If Google doesn't confirm it, the app says so. Google's addresses are constants in the code, so nothing the user pastes, and no address in the file, can send a secret elsewhere. Requests to Google use HTTPS only and follow no redirect.
+
+A file beside the history holds a hash of the ID of the client that an account was connected with. If a later build carries another client, the stored key isn't sent with it. Settings says so and offers to sign in again, which keeps the answers. If there is no client any more, Settings says that disconnecting removes them.
 
 The page can ask for a sign-in, a cancel and a disconnect, and read the state: the address, whether it works, and an error in plain words. It never sees a token, a code or the secret again.
 

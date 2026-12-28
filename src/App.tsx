@@ -295,15 +295,8 @@ export default function App() {
   async function shareFolder() {
     setError("");
     try {
-      const { open } = await import("@tauri-apps/plugin-dialog");
-      const picked = await open({
-        directory: true,
-        multiple: false,
-        title: "Share a folder with Flare",
-      });
-      if (typeof picked !== "string") return;
-      const shared = await desk.grantFolder(picked);
-      setPickedGrant(shared.id);
+      const shared = await desk.shareFolder();
+      if (shared) setPickedGrant(shared.id);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }

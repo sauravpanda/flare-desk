@@ -136,7 +136,7 @@ export class BrowserHost implements DeskHost {
     // The panel has no filesystem: never any grants or approvals.
     return { ...structuredClone(this.data), grants: [], approvals: [] };
   }
-  async grantFolder(_path: string): Promise<Grant> {
+  async shareFolder(): Promise<Grant | null> {
     throw new Error(desktopOnly);
   }
   async revokeGrant(_grantId: string): Promise<void> {

@@ -175,6 +175,18 @@ impl Gmail {
                 // Its key was deleted elsewhere. The next one is another key.
                 let _ = self.forget();
             }
+            if account.is_some() && !state.client {
+                // The build's client may be another one now. A key is never sent
+                // with a client that it wasn't made for.
+                let made_with = std::fs::read_to_string(self.made_with()).ok();
+                match &self.built_in {
+                    None => state.expired = Some(Problem::NoClient),
+                    Some(client) if made_with.is_some_and(|made| made != client.mark()) => {
+                        state.expired = Some(Problem::OtherClient);
+                    }
+                    Some(_) => {}
+                }
+            }
             state.leftover = note.filter(|_| account.is_some()).map(|note| Leftover {
                 revoked: note == b"revoked",
             });
@@ -304,7 +316,13 @@ impl Gmail {
             (id, cancelled)
         };
         let ready = async {
-            let client = self.client().await?;
+            let client = {
+                // One may just be being stored. From here on, none can be: this
+                // sign-in is in the way.
+                let _changing = self.changing.lock().await;
+                self.load().await?;
+                self.client().await?
+            };
             let waiting = Waiting::start().await?;
             let page = waiting.page(&self.google, &client)?;
             if !self.current(id) {
@@ -420,6 +438,9 @@ impl Gmail {
                     state.expired = None;
                     state.access = Some((tokens.access.clone(), Instant::now() + tokens.lasts));
                     state.unused = None;
+                    // Without it, a changed client shows only when Google refuses.
+                    let _ = std::fs::remove_file(self.made_with());
+                    let _ = std::fs::write(self.made_with(), client.mark());
                     return Ok(());
                 }
             }
@@ -493,6 +514,10 @@ impl Gmail {
         let note: &[u8] = if leftover.revoked { b"revoked" } else { b"" };
         // If this fails too, it is known until the app quits.
         let _ = std::fs::write(&self.unfinished, note);
+    }
+    /// The file that says which client the stored key was made with.
+    fn made_with(&self) -> PathBuf {
+        self.unfinished.with_file_name("gmail-client-used")
     }
     fn forget(&self) -> Result<(), String> {
         match std::fs::remove_file(&self.unfinished) {
@@ -672,6 +697,7 @@ impl Gmail {
         }
         // If this fails, the next start or sign-in does it.
         let _ = self.forget();
+        let _ = std::fs::remove_file(self.made_with());
         let mut state = self.state.lock().unwrap();
         state.account = None;
         state.expired = None;
@@ -817,16 +843,29 @@ impl Vault for Keychain {
 const SETUP_PAGE: &str = "https://console.cloud.google.com/auth/overview/personal?apis=ws,wsmcp,tasksmcp&clientType=desktop&isAgent=true";
 
 /// The files that the user dropped on the window last. The page learns that
-/// there was a drop and can ask to use it, but can't name a file.
-#[derive(Default)]
-pub struct Dropped(Mutex<Vec<PathBuf>>);
+/// there was a drop and can ask to use it, but can't name a file. It asks at
+/// once if it shows the setup. Otherwise the drop is forgotten.
+#[derive(Clone, Default)]
+pub struct Dropped(Arc<Mutex<(u64, Vec<PathBuf>)>>);
 impl Dropped {
-    pub fn put(&self, files: &[PathBuf]) {
-        *self.0.lock().unwrap() = files.to_vec();
+    const KEPT: Duration = Duration::from_secs(2);
+    /// Returns what forgets them again.
+    pub fn put(&self, files: &[PathBuf]) -> impl std::future::Future<Output = ()> + Send {
+        let mut kept = self.0.lock().unwrap();
+        *kept = (kept.0 + 1, files.to_vec());
+        let (dropped, number) = (self.clone(), kept.0);
+        async move {
+            tokio::time::sleep(Self::KEPT).await;
+            let mut kept = dropped.0.lock().unwrap();
+            // Not a later one.
+            if kept.0 == number {
+                kept.1.clear();
+            }
+        }
     }
     /// Once only.
     pub fn take(&self) -> Result<PathBuf, String> {
-        let mut files = std::mem::take(&mut *self.0.lock().unwrap());
+        let mut files = std::mem::take(&mut self.0.lock().unwrap().1);
         match files.len() {
             1 => Ok(files.remove(0)),
             _ => Err("Drop one file: the JSON file from Google’s setup page.".into()),
@@ -917,8 +956,12 @@ pub mod commands {
     /// page learns only whether one was chosen.
     #[tauri::command]
     pub async fn gmail_choose_client(app: AppHandle, gmail: Shared<'_>) -> Result<bool, String> {
-        let chosen =
-            tokio::task::spawn_blocking(move || crate::pick_file(&app, "Google client", "json"));
+        let chosen = tokio::task::spawn_blocking(move || {
+            crate::dialogs::choose(&app, |dialog| {
+                let dialog = dialog.add_filter("Google client", &["json"]);
+                dialog.blocking_pick_file()
+            })
+        });
         let unavailable = |_| "Flare Desk can’t show your files right now.";
         gmail
             .set_client_from(chosen.await.map_err(unavailable)??)
@@ -936,7 +979,7 @@ pub mod commands {
     pub fn on_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
         if let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event {
             if let Some(dropped) = window.try_state::<Dropped>() {
-                dropped.put(paths);
+                tauri::async_runtime::spawn(dropped.put(paths));
             }
         }
     }

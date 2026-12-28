@@ -275,6 +275,56 @@ test("needs no setup in a build with a client", async ({ page }) => {
   await expect(gmail.getByRole("button")).toHaveCount(1);
 });
 
+test("offers the user's own client beside the build's", async ({ page }) => {
+  const host = new Host(page);
+  host.status.builtIn = true;
+  await host.open();
+  const gmail = section(page);
+  const own = gmail.getByText("Use your own Google client instead");
+  const choose = gmail.getByRole("button", { name: "Choose file…" });
+  await expect(own).toBeVisible();
+  // Folded away, it takes no file. Nor once it is folded again.
+  await own.click();
+  await expect(choose).toBeVisible();
+  await own.click();
+  await expect(gmail.locator(".gmail-drop")).toHaveCount(0);
+  await drag(page, "drop");
+  await page.waitForTimeout(200);
+  expect(host.count("gmail_drop_client")).toBe(0);
+  await own.click();
+  await choose.click();
+  await expect(gmail.getByRole("status")).toContainText("in your browser");
+  await expect(own).toHaveCount(0);
+  expect(host.status.client).toBe(true);
+  expect(host.count("gmail_sign_in")).toBe(1);
+});
+
+test("says when the client of a connected account is gone", async ({
+  page,
+}) => {
+  const host = new Host(page);
+  const problem = "Flare Desk has no Google client any more.";
+  Object.assign(host.status, {
+    account: "alex@example.com",
+    expired: true,
+    problem,
+  });
+  await host.open();
+  const gmail = section(page);
+  await expect(gmail.getByRole("alert")).toHaveText(problem);
+  await expect(gmail).not.toContainText("Connected.");
+  await expect(gmail.getByRole("button")).toHaveCount(1);
+  await expect(
+    gmail.getByRole("button", { name: "Disconnect…" }),
+  ).toBeVisible();
+  // Another build with a client can sign in again.
+  host.status.builtIn = true;
+  await page.getByRole("button", { name: "Close settings" }).click();
+  await page.getByRole("button", { name: "Settings v0.1" }).click();
+  await gmail.getByRole("button", { name: "Sign in again" }).click();
+  await expect(gmail.getByRole("status")).toContainText("in your browser");
+});
+
 test("takes a dropped file while it asks for one", async ({ page }) => {
   const host = new Host(page);
   await host.open();

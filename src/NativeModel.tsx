@@ -1,5 +1,4 @@
 import { useEffect, useState } from "react";
-import { open } from "@tauri-apps/plugin-dialog";
 import { FileCheck2, FileUp } from "lucide-react";
 import { nativeModels, type ModelInfo } from "./host/client";
 import type { Settings } from "./types";
@@ -8,7 +7,6 @@ import type { Settings } from "./types";
 export const nativeLimits =
   "Preview: dense Qwen3 models up to 1.7B parameters with Q8_0, Q4_K_M, Q4_0 or F32 weights, plus the model’s tokenizer.json. The conversation and the reply share a context of 2,048 tokens on a computer or 512 on a phone.";
 
-// iOS and Android have no file type for .gguf, so filtering would hide it.
 export const mobileOS = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
 
 export function fileName(path: string | null | undefined) {
@@ -58,20 +56,17 @@ export default function NativeModelFields({
 
   async function choose(which: "modelPath" | "tokenizerPath") {
     if (!nativeModels) return;
-    const picked = await open({
-      multiple: false,
-      directory: false,
-      title:
-        which === "modelPath" ? "Choose a GGUF model" : "Choose tokenizer.json",
-      filters: mobileOS
-        ? undefined
-        : [
-            which === "modelPath"
-              ? { name: "GGUF model", extensions: ["gguf"] }
-              : { name: "Tokenizer", extensions: ["json"] },
-          ],
-    });
-    if (typeof picked !== "string") return;
+    let picked: string | null;
+    try {
+      picked = await nativeModels.chooseFile(
+        which === "modelPath" ? "model" : "tokenizer",
+      );
+    } catch (error) {
+      // What was chosen before stays as it is.
+      setStatus({ kind: status.kind, text: String(error) });
+      return;
+    }
+    if (!picked) return;
     setStatus({
       kind: "busy",
       text: mobileOS ? "Importing into Flare Desk…" : "Opening…",

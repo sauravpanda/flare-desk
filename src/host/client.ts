@@ -47,8 +47,8 @@ class NativeHost implements DeskHost {
     localStorage.removeItem(storageKey);
     return invoke<boolean>("desk_delete", { conversationId });
   }
-  grantFolder(path: string) {
-    return invoke<Grant>("desk_grant_folder", { path });
+  shareFolder() {
+    return invoke<Grant | null>("desk_share_folder");
   }
   revokeGrant(grantId: string) {
     return invoke<void>("desk_revoke_grant", { grantId });
@@ -178,8 +178,8 @@ class Client {
   deleteConversation(id: string) {
     return this.perform(() => this.host.deleteConversation(id));
   }
-  grantFolder(path: string) {
-    return this.perform(() => this.host.grantFolder(path));
+  shareFolder() {
+    return this.perform(() => this.host.shareFolder());
   }
   revokeGrant(id: string) {
     return this.perform(() => this.host.revokeGrant(id));
@@ -244,6 +244,10 @@ export const nativeModels = isTauri()
           modelPath,
           tokenizerPath,
         });
+      },
+      /** Lets the user choose a file. Null if they cancelled. */
+      chooseFile(part: "model" | "tokenizer") {
+        return invoke<string | null>("desk_choose_file", { part });
       },
       /** A picked file's lasting path (phones import a copy into the app). */
       useFile(path: string) {

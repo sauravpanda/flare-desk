@@ -66,6 +66,17 @@ function PasteForm({
   );
 }
 
+/** Shown only when the user asks for it, so that it takes no dropped file. */
+function OwnClient({ children }: { children: React.ReactNode }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <details onToggle={(e) => setOpen(e.currentTarget.open)}>
+      <summary>Use your own Google client instead</summary>
+      {open && children}
+    </details>
+  );
+}
+
 /** Makes the user's own Google client and hands it to the host. */
 function Setup({
   busy,
@@ -208,6 +219,20 @@ export default function GmailAccount() {
     });
 
   const hasClient = !!status && (status.client || status.builtIn);
+  const setup = (
+    <Setup
+      busy={busy}
+      onOpen={() => void run(() => gmail!.openSetup())}
+      onChoose={() => connectFile(() => gmail!.chooseClient())}
+      onDrop={() => connectFile(() => gmail!.dropClient())}
+      onPaste={(id, secret) =>
+        connect(async () => {
+          await gmail!.setClient(id, secret);
+          return true;
+        })
+      }
+    />
+  );
   if (!status && !error) return null;
   return (
     <section className="gmail-account" aria-labelledby="gmail-title">
@@ -236,20 +261,7 @@ export default function GmailAccount() {
             : notConfirmed}
         </p>
       )}
-      {status && !hasClient && !status.account && (
-        <Setup
-          busy={busy}
-          onOpen={() => void run(() => gmail!.openSetup())}
-          onChoose={() => connectFile(() => gmail!.chooseClient())}
-          onDrop={() => connectFile(() => gmail!.dropClient())}
-          onPaste={(id, secret) =>
-            connect(async () => {
-              await gmail!.setClient(id, secret);
-              return true;
-            })
-          }
-        />
-      )}
+      {status && !hasClient && !status.account && setup}
       {hasClient && !status.account && !signingIn && signInNote}
       {signingIn && (
         <p role="status">
@@ -329,6 +341,9 @@ export default function GmailAccount() {
             )}
           </div>
         )
+      )}
+      {status?.builtIn && !status.client && !status.account && !signingIn && (
+        <OwnClient>{setup}</OwnClient>
       )}
       {notice && <p role="status">{notice}</p>}
       {(error || status?.problem) && (

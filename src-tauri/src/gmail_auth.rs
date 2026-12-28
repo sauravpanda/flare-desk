@@ -9,7 +9,7 @@ use ring::rand::{SecureRandom, SystemRandom};
 use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::{fmt, io::Read, path::Path, time::Duration};
+use std::{fmt, io::Read, os::unix::fs::OpenOptionsExt, path::Path, time::Duration};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
@@ -51,6 +51,10 @@ pub enum Problem {
     NotAccepted,
     /// Google doesn't accept the client ID and secret.
     Client,
+    /// The stored key was made with another client than the build's.
+    OtherClient,
+    /// There is no client for the stored key any more.
+    NoClient,
     ApiOff,
     /// Gmail said no, and not why.
     NotAllowed,
@@ -75,6 +79,8 @@ impl fmt::Display for Problem {
             Self::Busy => "Google is busy. Try again in a minute.",
             Self::Expired => "Your sign-in to Gmail has ended. Sign in again in Settings.",
             Self::Client => "Google doesn’t accept the client that Flare Desk uses. If you made your own, check it in your Google Cloud project.",
+            Self::OtherClient => "This version of Flare Desk uses another Google client than the one that you connected with. Sign in again in Settings. You don’t have to disconnect, which would remove the answers from your mail.",
+            Self::NoClient => "Flare Desk has no Google client any more, so it can’t read your mail. Open the version that you connected with. Or disconnect Gmail in Settings and connect it again, but disconnecting also removes every answer that used your mail.",
             Self::NotAccepted => "Gmail doesn’t accept your sign-in. If you made your own Google client, check in your Google Cloud project that it is marked for an AI-powered agent. Then sign in again in Settings.",
             Self::ApiOff => "The Gmail API or the Gmail MCP API is off in the Google Cloud project that Flare Desk uses. If you made your own, turn on both there, wait a few minutes and try again.",
             Self::NotAllowed => "Google didn’t let Flare Desk read your mail. If you made your own Google client, check in your Google Cloud project that the Gmail API and the Gmail MCP API are on, and that the client is marked for an AI-powered agent. Otherwise this may not be available for your account yet. Google says that this can take up to 10 days.",
@@ -114,12 +120,17 @@ impl OAuthClient {
     /// it is said without anything from it.
     pub fn from_file(path: &Path) -> Result<Self, String> {
         let unreadable = |_| "Flare Desk can’t open that file.".to_string();
-        // Opening something else, such as a pipe, could wait for ever.
-        if !std::fs::metadata(path).map_err(unreadable)?.is_file() {
+        // Opening a pipe would wait for ever without the flag. It changes nothing
+        // for a file.
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(path)
+            .map_err(unreadable)?;
+        if !file.metadata().map_err(unreadable)?.is_file() {
             return Err(WRONG_FILE.into());
         }
         let mut read = Vec::new();
-        let file = std::fs::File::open(path).map_err(unreadable)?;
         let mut file = file.take(MAX_CLIENT_FILE + 1);
         file.read_to_end(&mut read).map_err(unreadable)?;
         if read.len() as u64 > MAX_CLIENT_FILE {
@@ -136,6 +147,10 @@ impl OAuthClient {
         let secret = client.client_secret.filter(|secret| !secret.is_empty());
         let secret = secret.ok_or("The client secret is missing in this file. Google gives it only right after the client was made. Make a new client on Google’s setup page and download its file there.")?;
         Self::new(&client.client_id, &secret).map_err(|_| WRONG_FILE.into())
+    }
+    /// Tells clients apart, without saying which this is.
+    pub fn mark(&self) -> String {
+        URL_SAFE_NO_PAD.encode(Sha256::digest(&self.id))
     }
     /// The client that this build was given, if any: see
     /// docs/gmail-shared-client.md. Never in the repository.
