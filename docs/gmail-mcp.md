@@ -60,7 +60,7 @@ The price: we lose some headers, the original form of most messages, and the sim
 
 - Setup is about the same work as now, or less: the separate step to turn on the Gmail API goes away.
 - Access can stay read-only, with one addition for the account's address. See [Fit](#4-fit).
-- One question would need at most two searches, one conversation and three messages: 24 requests and 1,690 units. That leaves room for about 200 questions a day and eight a minute. Failed tries count too.
+- One question would need at most two searches, one conversation and three messages: 24 requests and 1,690 units. That leaves room for about 200 questions a day and eight a minute. Long conversations and further pages can add to that: at worst, about 60 questions a day. [How it adds up](gmail.md#googles-rules-for-ai-tools). Failed tries count too.
 
 ## 3. Privacy
 
@@ -119,7 +119,7 @@ Google's [command-line tool](https://developers.google.com/workspace/guides/work
 - The permissions `gmail.readonly` and `openid email`, no more and no less. `openid` is what makes Google send the address with the sign-in.
 - The address comes from that sign-in, so it needs no request to Gmail.
 - The app builds its own link to an email instead of using Google's. Then there is nothing to check.
-- Dates in a search are written as `2026/12/27`, the only form that Google documents for this server. It doesn't name the time zone, so the app searches a day more at both ends and leaves out the rest itself.
+- Dates in a search are written as `2026/12/27`, the only form that Google documents for this server. It doesn't name the time zone, so the app searches a little more at both ends and leaves out the rest itself.
 - The app says when Google kept something back, and never calls "nothing found" certain.
 - A client without the mark gets the same answer as an ended sign-in, so the message names both.
 

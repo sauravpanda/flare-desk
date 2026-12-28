@@ -13,8 +13,11 @@ async fn desk(mail: Vec<Value>) -> Desk {
     *desk.google.mail.lock().unwrap() = mail;
     desk
 }
+fn any(_: &Mail) -> bool {
+    true
+}
 async fn search(desk: &Desk) -> Result<Fetched, String> {
-    desk.gmail.search("\"text\"", View::Some).await
+    desk.gmail.search("\"text\"", View::Some, &any).await
 }
 
 #[tokio::test]
@@ -35,7 +38,9 @@ async fn searching_fetches_previews_and_reading_fetches_the_text() {
         ),
     ])
     .await;
-    let found = desk.gmail.search("from:\"sam\" \"invoice\"", View::Some);
+    let found = desk
+        .gmail
+        .search("from:\"sam\" \"invoice\"", View::Some, &any);
     let found = found.await.unwrap();
     assert_eq!(ids(&found.mail), ["a1", "a3"]);
     assert_eq!((found.missing, found.withheld), (0, 0));
@@ -51,7 +56,11 @@ async fn searching_fetches_previews_and_reading_fetches_the_text() {
     let read = desk.gmail.read(&[place("a3"), place("a1")]).await.unwrap();
     assert_eq!(ids(&read.mail), ["a3", "a1"]);
     assert_eq!(read.mail[1].text, "The invoice is 420 euros.");
-    let nothing = desk.gmail.search("\"nothing\"", View::Some).await.unwrap();
+    let nothing = desk
+        .gmail
+        .search("\"nothing\"", View::Some, &any)
+        .await
+        .unwrap();
     assert!(nothing.mail.is_empty() && nothing.missing == 0);
 }
 
@@ -64,9 +73,9 @@ async fn only_so_much_is_fetched() {
     let places: Vec<_> = found.into_iter().map(|m| (m.id, m.thread)).collect();
     assert_eq!(desk.gmail.read(&places).await.unwrap().mail.len(), MAX_READ);
     assert_eq!(desk.google.count("full"), MAX_READ);
-    assert!(desk.gmail.search("", View::Some).await.is_err());
+    assert!(desk.gmail.search("", View::Some, &any).await.is_err());
     let long = "x".repeat(501);
-    assert!(desk.gmail.search(&long, View::Some).await.is_err());
+    assert!(desk.gmail.search(&long, View::Some, &any).await.is_err());
 
     // Also if the server gives more than it was asked for.
     let thread = |i: usize| {
@@ -126,7 +135,11 @@ async fn a_thread_comes_oldest_first_and_without_its_text() {
     let desk = desk(vec![second, first]).await;
     let thread = desk.gmail.thread("t1").await.unwrap();
     assert_eq!((ids(&thread.mail), thread.count), (vec!["a1", "a2"], 2));
-    let last = desk.gmail.search("\"trip\"", View::Last).await.unwrap();
+    let last = desk
+        .gmail
+        .search("\"trip\"", View::Last, &any)
+        .await
+        .unwrap();
     assert_eq!(ids(&last.mail), ["a2"]);
     let gone = desk.gmail.thread("t2").await.err().unwrap();
     assert!(gone.contains("isn’t in Gmail any more"));
@@ -425,20 +438,56 @@ async fn a_conversation_is_completed_only_if_nothing_shown_fits() {
         mail
     });
     let desk = desk(mails.collect()).await;
-    let mut found = search(&desk).await.unwrap();
-    assert_eq!((found.mail.len(), found.partly.len()), (5, 1));
-    let complete = desk.gmail.complete(&mut found, |mail| mail.id == "a7");
-    complete.await.unwrap();
-    assert_eq!((found.mail.len(), desk.google.count("thread")), (5, 0));
-    let complete = desk.gmail.complete(&mut found, |mail| mail.id == "a2");
-    complete.await.unwrap();
-    assert_eq!((found.mail.len(), desk.google.count("thread")), (9, 1));
+    let search = |fits: fn(&Mail) -> bool| {
+        let gmail = desk.gmail.clone();
+        async move { gmail.search("\"text\"", View::Some, &fits).await.unwrap() }
+    };
+    let found = search(|mail| mail.id == "a7").await;
+    assert_eq!((ids(&found.mail), found.partly.len()), (vec!["a7"], 1));
+    assert_eq!(desk.google.count("thread"), 0);
+    let found = search(|mail| mail.id == "a1" || mail.id == "a2").await;
     // The newest first, as in the search.
-    assert_eq!((found.mail[0].id.as_str(), found.partly.len()), ("a9", 0));
-    // One that can't be read is counted, and what was shown stays.
-    let mut found = search(&desk).await.unwrap();
+    assert_eq!(
+        (ids(&found.mail), found.partly.len()),
+        (vec!["a2", "a1"], 0)
+    );
+    assert_eq!(desk.google.count("thread"), 1);
+    // One that can't be read is counted.
     desk.google.say("thread", 200, json!({}));
-    desk.gmail.complete(&mut found, |_| false).await.unwrap();
-    assert_eq!((found.mail.len(), found.missing), (5, 1));
+    let found = search(|_| false).await;
+    assert_eq!((found.mail.len(), found.missing), (0, 1));
     assert_eq!(found.partly, ["t1"]);
+}
+
+#[tokio::test]
+async fn a_search_goes_on_while_nothing_fits() {
+    let desk = desk(vec![letter("a1", "sam@example.com", "Hi", "text")]).await;
+    // Each page has ten long conversations.
+    let page = |page: usize| {
+        let thread = |i: usize| {
+            let id = format!("p{page}x{i}");
+            json!({"id": format!("t{id}"), "messageCount": 9, "messages": [{ "id": id }]})
+        };
+        let threads: Vec<_> = (0..10).map(thread).collect();
+        json!({"threads": threads, "nextPageToken": format!("after{page}")})
+    };
+    desk.google.say("thread", 200, json!({}));
+    let search = |fits: fn(&Mail) -> bool| {
+        desk.google.pages(&[page(1), page(2), page(3), page(4)]);
+        let gmail = desk.gmail.clone();
+        async move { gmail.search("\"text\"", View::Some, &fits).await.unwrap() }
+    };
+    let found = search(|mail| mail.id == "p2x4").await;
+    assert_eq!((ids(&found.mail), found.more), (vec!["p2x4"], true));
+    assert_eq!(desk.google.count("list"), 2);
+    assert_eq!(desk.google.last("list")["pageToken"], "after1");
+    // Those that couldn't be completed on the first page.
+    assert_eq!(found.missing, MAX_RESULTS);
+    let before = desk.google.count("thread");
+    let found = search(|_| false).await;
+    assert_eq!(desk.google.count("list"), 2 + MAX_PAGES);
+    assert!(found.mail.is_empty() && found.more);
+    // Only so many are completed, on all pages together.
+    assert_eq!(desk.google.count("thread") - before, MAX_RESULTS);
+    assert_eq!(found.partly.len(), 3 * MAX_RESULTS);
 }

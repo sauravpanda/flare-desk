@@ -25,7 +25,7 @@ pub const MAX_READ: usize = 3;
 const MAX_SHOWN: usize = 5;
 /// Of one conversation, the last ones.
 const MAX_THREAD: usize = 100;
-/// A page can be empty although there are more.
+/// A page can hold nothing that is wanted although there are more.
 const MAX_PAGES: usize = 3;
 const MAX_PAGE_TOKEN: usize = 2048;
 const MAX_ANSWER: usize = 5 * 1024 * 1024;
@@ -60,6 +60,19 @@ pub enum View {
     /// Only the last one.
     Last,
 }
+/// What a search is for.
+pub trait Wanted: Sync {
+    fn fits(&self, mail: &Mail) -> bool;
+    /// Takes out what isn't to be used, once long conversations are complete.
+    fn keep(&self, found: &mut Vec<Mail>) {
+        found.retain(|mail| self.fits(mail));
+    }
+}
+impl<F: Fn(&Mail) -> bool + Sync> Wanted for F {
+    fn fits(&self, mail: &Mail) -> bool {
+        self(mail)
+    }
+}
 /// Which email it is, and in which conversation.
 pub type Place = (String, String);
 
@@ -67,7 +80,8 @@ pub type Place = (String, String);
 #[derive(Default)]
 pub struct Fetched {
     pub mail: Vec<Mail>,
-    /// How many of them are gone or couldn't be read.
+    /// How many of them are gone or couldn't be read. A search counts
+    /// conversations.
     pub missing: usize,
     /// Conversations that fit, but that Google says it kept back. There may be
     /// more of them.
@@ -87,8 +101,14 @@ pub struct Thread {
 }
 impl Gmail {
     /// The emails of the newest conversations that a Gmail search finds, with
-    /// Gmail's short preview. The newest come first.
-    pub async fn search(self: &Arc<Self>, query: &str, view: View) -> Result<Fetched, String> {
+    /// Gmail's short preview. The newest come first. Goes on to the next page
+    /// while nothing found is wanted.
+    pub async fn search(
+        self: &Arc<Self>,
+        query: &str,
+        view: View,
+        wanted: &impl Wanted,
+    ) -> Result<Fetched, String> {
         if query.trim().is_empty() || query.len() > MAX_QUERY {
             return Err("That search can’t be used.".into());
         }
@@ -101,23 +121,31 @@ impl Gmail {
             },
         });
         let mut all = Fetched::default();
+        // Conversations to complete, for all pages together.
+        let mut left = MAX_RESULTS;
+        let mut unseen = false;
         for _ in 0..MAX_PAGES {
             let page = self.get(Tool::Search, &asked).await?;
             let next = page["nextPageToken"].clone();
             // One that can't be used still says that there are more.
             let more = !next.is_null() && next != "";
             let found = spawn_blocking(move || results(&page, view)).await;
-            let found = found
+            let mut found = found
                 .ok()
                 .flatten()
                 .ok_or_else(|| Problem::Unexpected.to_string())?;
-            all = Fetched {
-                withheld: all.withheld.saturating_add(found.withheld),
-                more: more || found.more,
-                ..found
-            };
+            let failed = self.complete(&mut found, wanted, &mut left).await?;
+            wanted.keep(&mut found.mail);
+            let used = |id: &String| found.mail.iter().any(|mail| mail.thread == *id);
+            all.missing += found.missing + failed.iter().filter(|id| !used(id)).count();
+            all.withheld = all.withheld.saturating_add(found.withheld);
+            all.partly.extend(found.partly);
+            all.mail = found.mail;
+            // More on one page than was asked for stays unseen.
+            unseen |= found.more;
+            all.more = more || unseen;
             let usable = next.as_str().is_some_and(|t| t.len() <= MAX_PAGE_TOKEN);
-            if !more || !usable || !all.mail.is_empty() || all.missing > 0 {
+            if !more || !usable || !all.mail.is_empty() {
                 break;
             }
             asked["pageToken"] = next;
@@ -135,15 +163,22 @@ impl Gmail {
             .await
     }
     /// A search shows only a few emails of a long conversation. This fetches the
-    /// previews of the others, wherever none of those shown fits.
-    pub async fn complete(
+    /// previews of the others, wherever none of those shown fits, for `left`
+    /// conversations at most. Returns those that couldn't be read.
+    async fn complete(
         self: &Arc<Self>,
         found: &mut Fetched,
-        fits: impl Fn(&Mail) -> bool,
-    ) -> Result<(), String> {
-        let shown = |id: &str| found.mail.iter().any(|m| m.thread == id && fits(m));
-        let unfit = found.partly.iter().filter(|id| !shown(id)).cloned();
-        let each = unfit.collect::<Vec<_>>().into_iter().map(|id| async move {
+        wanted: &impl Wanted,
+        left: &mut usize,
+    ) -> Result<Vec<String>, String> {
+        let fits = |id: &str| {
+            let mut mails = found.mail.iter().filter(|mail| mail.thread == id);
+            mails.any(|mail| wanted.fits(mail))
+        };
+        let unfit = found.partly.iter().filter(|id| !fits(id)).take(*left);
+        let unfit: Vec<_> = unfit.cloned().collect();
+        *left -= unfit.len();
+        let each = unfit.into_iter().map(|id| async move {
             match self.whole(&id).await {
                 Ok(thread) => Ok((id, Some(thread))),
                 Err(Failed::Gone | Failed::TooLarge | Failed::Unreadable) => Ok((id, None)),
@@ -151,9 +186,10 @@ impl Gmail {
             }
         });
         let read: Vec<_> = stream::iter(each).buffered(AT_ONCE).try_collect().await?;
+        let mut failed = Vec::new();
         for (id, thread) in read {
             let Some(mut thread) = thread else {
-                found.missing += 1;
+                failed.push(id);
                 continue;
             };
             let at = found.mail.iter().position(|mail| mail.thread == id);
@@ -166,7 +202,7 @@ impl Gmail {
             let at = at.unwrap_or(found.mail.len());
             found.mail.splice(at..at, thread.mail.into_iter().rev());
         }
-        Ok(())
+        Ok(failed)
     }
     /// A conversation, with only the preview of each email.
     pub async fn thread(self: &Arc<Self>, id: &str) -> Result<Thread, String> {

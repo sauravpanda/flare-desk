@@ -2,6 +2,7 @@
 //! text that a small model can read. Plain code, no model: what a mail says
 //! has no say in what is searched. The design is in docs/gmail.md.
 use crate::{
+    gmail_api::Wanted,
     mail_text::Mail,
     tools::{estimate_tokens, fitting},
 };
@@ -319,7 +320,9 @@ fn span(words: &mut [Word], now: u64, zone: &dyn Fn(u64) -> i64) -> Option<Span>
                 // The user's own midnight.
                 let start = |month: usize| {
                     let start = month_start(year, month as u64);
-                    start.saturating_add_signed(-zone(start))
+                    let there = |time| start.saturating_add_signed(-zone(time));
+                    // The clock may be changed in the hours between the two.
+                    there(there(start))
                 };
                 words[at].used = true;
                 let open = words[at - 1].lower == "since";
@@ -370,8 +373,9 @@ fn term(text: &str) -> String {
     words.trim_matches(|c: char| !c.is_alphanumeric()).into()
 }
 
-/// One day longer at both ends: a day begins at midnight, but Google doesn't
-/// say in which time zone. `Span::fits` takes out what is too much.
+/// A little longer at both ends: a day begins at midnight, but Google doesn't
+/// say in which time zone. It can be 12 hours later than in UTC, or 14 hours
+/// earlier. `Span::fits` takes out what is too much.
 fn dates(span: Option<Span>, now: Option<u64>) -> String {
     let span = span.unwrap_or(Span {
         // A year, unless the question says otherwise.
@@ -380,10 +384,10 @@ fn dates(span: Option<Span>, now: Option<u64>) -> String {
     });
     let after = span
         .after
-        .map(|t| format!(" after:{}", date(t.saturating_sub(DAY))));
+        .map(|t| format!(" after:{}", date(t.saturating_sub(DAY / 2))));
     let before = span
         .before
-        .map(|t| format!(" before:{}", date(t + 2 * DAY - 1)));
+        .map(|t| format!(" before:{}", date(t + 14 * 60 * 60 + DAY - 1)));
     after.unwrap_or_default() + &before.unwrap_or_default()
 }
 /// A day in the only form that Google documents for its server. "after" counts
@@ -433,24 +437,8 @@ impl Search {
             (None, _) => format!("mail with {words}"),
         }
     }
-    /// Whether an email is from the sender and the time that were named.
-    pub fn fits(&self, mail: &Mail) -> bool {
-        let from = format!("{} {}", mail.from.name, mail.from.address).to_lowercase();
-        let named = |name: &String| from.contains(&name.to_lowercase());
-        self.from.as_ref().is_none_or(named) && self.in_time(mail)
-    }
     fn in_time(&self, mail: &Mail) -> bool {
         self.span.is_none_or(|span| span.fits(mail))
-    }
-    /// Google gives several emails of each conversation, also ones that don't
-    /// fit. Those go if another one of the conversation does. An email from
-    /// another time always goes, because the search is a little too wide.
-    pub fn narrow(&self, found: &mut Vec<Mail>) {
-        let threads = found.iter().filter(|mail| self.fits(mail));
-        let threads: std::collections::HashSet<_> = threads.map(|m| m.thread.clone()).collect();
-        found.retain(|mail| {
-            self.fits(mail) || self.in_time(mail) && !threads.contains(&mail.thread)
-        });
     }
     /// Puts what fits the question best first. Gmail gives the newest first,
     /// which decides between equals.
@@ -469,6 +457,24 @@ impl Search {
             score - 2 * i32::from(mail.automatic)
         };
         found.sort_by_key(|mail| std::cmp::Reverse(score(mail)));
+    }
+}
+impl Wanted for Search {
+    /// Whether an email is from the sender and the time that were named.
+    fn fits(&self, mail: &Mail) -> bool {
+        let from = format!("{} {}", mail.from.name, mail.from.address).to_lowercase();
+        let named = |name: &String| from.contains(&name.to_lowercase());
+        self.from.as_ref().is_none_or(named) && self.in_time(mail)
+    }
+    /// Google gives several emails of each conversation, also ones that don't
+    /// fit. Those go if another one of the conversation does. An email from
+    /// another time always goes, because the search is a little too wide.
+    fn keep(&self, found: &mut Vec<Mail>) {
+        let threads = found.iter().filter(|mail| self.fits(mail));
+        let threads: std::collections::HashSet<_> = threads.map(|m| m.thread.clone()).collect();
+        found.retain(|mail| {
+            self.fits(mail) || self.in_time(mail) && !threads.contains(&mail.thread)
+        });
     }
 }
 /// The newest mail in the inbox that a person may have written.

@@ -281,23 +281,21 @@ impl Host {
         match ask(&c.messages[asked].content, earlier.is_some(), now, &zone) {
             Ask::Search(search) => self.search_mail(gmail, search, now).await,
             Ask::Recent(span) => {
-                let mut found = gmail.search(&inbox(span, now), View::Some).await?;
+                let query = inbox(span, now);
                 // Of each conversation, only what came in at that time.
                 let span = span.unwrap_or(fortnight(now));
                 let fits = |mail: &Mail| !mail.own && span.fits(mail);
-                gmail.complete(&mut found, fits).await?;
-                found.mail.retain(fits);
+                let mut found = gmail.search(&query, View::Some, &fits).await?;
                 found.mail.sort_by_key(|mail| std::cmp::Reverse(mail.date));
                 found.more |= found.mail.len() > MAX_RESULTS;
                 found.mail.truncate(MAX_RESULTS);
                 Ok(self.listed(found, "the newest emails in your inbox", span))
             }
             Ask::NeedsReply => {
-                let mut found = gmail.search(&inbox(None, now), View::Last).await?;
                 let span = fortnight(now);
-                found
-                    .mail
-                    .retain(|mail| !mail.own && !mail.automatic && span.fits(mail));
+                let fits = |mail: &Mail| !mail.own && !mail.automatic && span.fits(mail);
+                let query = inbox(None, now);
+                let found = gmail.search(&query, View::Last, &fits).await?;
                 let what =
                     "emails in your inbox that you could answer and whose conversation doesn’t end with a message of yours";
                 Ok(self.listed(found, what, span))
@@ -340,7 +338,8 @@ impl Host {
         now: u64,
     ) -> Result<Found, String> {
         let shown = search.shown();
-        let mut found = look(gmail, &search, &search.query(now)).await?;
+        let query = search.query(now);
+        let mut found = gmail.search(&query, View::Some, &search).await?;
         let when = match search.span {
             Some(span) => self.when(span),
             None => " from the last year".into(),
@@ -348,38 +347,34 @@ impl Host {
         let mut note = format!("Flare Desk searched Gmail for {shown}{when}.");
         if found.mail.is_empty() && found.missing == 0 {
             let first = found;
-            found = look(gmail, &search, &search.wider()).await?;
+            let query = search.wider();
+            found = gmail.search(&query, View::Some, &search).await?;
             // The wider search finds the same ones again.
             found.withheld = found.withheld.max(first.withheld);
             found.more |= first.more;
             let when = search.span.map_or(String::new(), |span| self.when(span));
-            if found.mail.is_empty() && found.missing == 0 {
-                return Ok(Found::Nothing(format!(
-                    "Flare Desk found no {shown}{when}, also with a wider search. Try another word or name.{}{NOT_SURE}",
-                    not_shown(&found)
-                )));
+            if found.mail.is_empty() {
+                let hint = " Flare Desk also tried a wider search. Try another word or name.";
+                return Ok(nothing(found, &format!("{shown}{when}"), hint));
             }
-            note = format!("Flare Desk found no {shown}{when}, so it looked for mail that has only some of this. It may be about something else.");
+            let none = none_seen(first.more, &format!("{shown}{when}"));
+            note = format!("{none}, so it looked for mail that has only some of this. It may be about something else.");
+        }
+        if found.mail.is_empty() {
+            let hint = " Try another word or name.";
+            return Ok(nothing(found, &format!("{shown}{when}"), hint));
         }
         note.push_str(&not_shown(&found));
-        let Fetched {
-            mail: mut found,
-            missing,
-            ..
-        } = found;
-        if found.is_empty() {
-            return Ok(Found::Nothing(format!("{note} {NONE_READ}")));
-        }
+        let mut found = found.mail;
         search.rank(&mut found);
         if search.whole {
-            note.push_str(&unread(missing));
             return self.whole_thread(gmail, &found[0].thread, note).await;
         }
         let count = found.len();
         found.truncate(MAX_READ);
         let places: Vec<_> = found.into_iter().map(|m| (m.id, m.thread)).collect();
         let read = gmail.read(&places).await?;
-        let (mail, missing) = (read.mail, missing + read.missing);
+        let (mail, missing) = (read.mail, read.missing);
         if mail.is_empty() {
             return Ok(Found::Nothing(format!("{note} {NONE_READ}")));
         }
@@ -440,13 +435,12 @@ impl Host {
     fn listed(&self, found: Fetched, what: &str, span: Span) -> Found {
         const SORTED: &str = "that Gmail sorts as promotions, social, updates or forums";
         let when = self.when(span);
-        let more = not_shown(&found) + &unread(found.missing);
         if found.mail.is_empty() {
-            return Found::Nothing(format!(
-                "Flare Desk found no {what}{when}. Mail {SORTED} doesn’t count.{more}{NOT_SURE}",
-                what = what.trim_start_matches("the newest ")
-            ));
+            let what = what.trim_start_matches("the newest ");
+            let hint = format!(" Mail {SORTED} doesn’t count.");
+            return nothing(found, &format!("{what}{when}"), &hint);
         }
+        let more = not_shown(&found);
         Found::Mail {
             note: format!("Flare Desk looked at {what}{when}, without mail {SORTED}. The model got only the beginning of each.{more}"),
             mail: found.mail,
@@ -544,12 +538,30 @@ impl Host {
 const NONE_READ: &str = "But the emails it found couldn’t be read.";
 /// Google's documentation says so. An app can't tell when it happens.
 const NOT_SURE: &str = " There may still be some: Google keeps spam, confidential, encrypted and suspicious mail from apps, often without saying so. To be sure, search in Gmail itself.";
-/// One search, without what doesn't belong to the question.
-async fn look(gmail: &Arc<Gmail>, search: &Search, query: &str) -> Result<Fetched, String> {
-    let mut found = gmail.search(query, View::Some).await?;
-    gmail.complete(&mut found, |mail| search.fits(mail)).await?;
-    search.narrow(&mut found.mail);
-    Ok(found)
+/// How to begin if a search gave nothing to use.
+fn none_seen(more: bool, what: &str) -> String {
+    if more {
+        format!("Flare Desk looked at only a part of the results and saw no {what} there")
+    } else {
+        format!("Flare Desk found no {what}")
+    }
+}
+fn nothing(mut found: Fetched, what: &str, hint: &str) -> Found {
+    let begin = if found.missing > 0 {
+        let some = conversations(found.missing);
+        format!(
+            "Flare Desk couldn’t look at {some} that Google found, so it may have missed {what}"
+        )
+    } else {
+        none_seen(found.more, what)
+    };
+    // Said already.
+    if found.missing == 0 {
+        found.more = false;
+    }
+    found.missing = 0;
+    let more = not_shown(&found);
+    Found::Nothing(format!("{begin}.{hint}{more}{NOT_SURE}"))
 }
 /// What a search didn't show, as far as it is known.
 fn not_shown(found: &Fetched) -> String {
@@ -563,6 +575,10 @@ fn not_shown(found: &Fetched) -> String {
     }
     if found.more {
         said.push_str(" There are more results that Flare Desk didn’t look at.");
+    }
+    if found.missing > 0 {
+        let some = conversations(found.missing);
+        said.push_str(&format!(" Flare Desk couldn’t look at {some}."));
     }
     said
 }
@@ -587,6 +603,13 @@ fn unread(missing: usize) -> String {
     match missing {
         0 => String::new(),
         _ => format!(" {} couldn’t be read.", emails(missing)),
+    }
+}
+fn conversations(count: usize) -> String {
+    if count == 1 {
+        "1 conversation".into()
+    } else {
+        format!("{count} conversations")
     }
 }
 fn emails(count: usize) -> String {

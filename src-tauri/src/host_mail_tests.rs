@@ -1132,7 +1132,7 @@ async fn empty_pages_do_not_hide_that_there_is_more() {
             let task = room.ask(None, question).await;
             let said = room.last(&task.conversation_id);
             assert!(
-                said.contains("found no") && said.contains("There are more results"),
+                said.contains("only a part of the results") && !said.contains("found no"),
                 "{said}"
             );
         }
@@ -1161,7 +1161,7 @@ async fn a_whole_conversation_comes_with_what_is_missing() {
     let note = room.note(&task.conversation_id).content;
     for said in [
         "There are more results",
-        "1 email couldn’t be read",
+        "couldn’t look at 1 conversation.",
         "at least 2 emails of this conversation",
     ] {
         assert!(note.contains(said), "{said}: {note}");
@@ -1181,6 +1181,131 @@ async fn an_email_from_another_day_does_not_count_as_today() {
     assert!(room.last(&task.conversation_id).contains("found no"));
     let task = room.ask(None, "What did Alex say yesterday?").await;
     assert_eq!(room.note(&task.conversation_id).mail.unwrap().len(), 1);
+}
+
+/// Last month's name, and a time in the middle of it.
+fn last_month(room: &Room) -> (&'static str, u64) {
+    const NAMES: [&str; 12] = [
+        "December",
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+    ];
+    let today = room.host.day(now());
+    let number = |part: &str| part.parse::<u64>().unwrap();
+    let (month, day) = (number(&today[5..7]), number(&today[8..10]));
+    let time = now() - (day + 13) * 24 * 60 * 60 * 1000;
+    (NAMES[month as usize - 1], time)
+}
+/// A page of a search, with one conversation for each email.
+fn page(mails: &[Value], next: &str) -> Value {
+    let thread = |mail: &Value| {
+        let mut mail = mail.clone();
+        let id = mail.as_object_mut().unwrap().remove("threadId");
+        json!({"id": id, "messageCount": 1, "messages": [mail]})
+    };
+    let threads: Vec<_> = mails.iter().map(thread).collect();
+    json!({"threads": threads, "nextPageToken": next})
+}
+
+#[tokio::test]
+async fn mail_from_outside_the_time_does_not_hide_the_next_page() {
+    // All of this month, as the search is a little too long.
+    let newer = |page: usize| -> Vec<Value> {
+        let mail = |i: usize| {
+            letter(
+                &format!("p{page}x{i}"),
+                "Alex <alex@example.com>",
+                "Plan",
+                "Later.",
+            )
+        };
+        (0..10).map(mail).collect()
+    };
+    let room = Room::new(vec![]).await;
+    let (month, time) = last_month(&room);
+    let mut fits = letter("a1", "Alex <alex@example.com>", "Plan", BODY);
+    fits["internalDate"] = json!(time.to_string());
+    *room.desk.google.mail.lock().unwrap() = vec![fits.clone()];
+    let questions = [
+        format!("What came in in {month}?"),
+        format!("What did Alex send in {month}?"),
+        format!("What was in the plan in {month}?"),
+    ];
+    for question in &questions {
+        room.desk
+            .google
+            .pages(&[page(&newer(1), "next"), page(&[fits.clone()], "")]);
+        let task = room.ask(None, question).await;
+        assert_eq!(task.state, Status::Completed, "{:?}", task.error);
+        let last = room.last(&task.conversation_id);
+        assert!(!last.contains("found no"), "{question} {last}");
+        let note = room.note(&task.conversation_id);
+        let ids: Vec<_> = note.mail.iter().flatten().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, ["a1"], "{question} {}", note.content);
+    }
+    // Every page is outside of it, also in the wider search.
+    for question in &questions {
+        let pages: Vec<_> = (0..6).map(|i| page(&newer(i), "next")).collect();
+        room.desk.google.pages(&pages);
+        let task = room.ask(None, question).await;
+        let said = room.last(&task.conversation_id);
+        assert!(
+            said.contains("only a part of the results") && !said.contains("found no"),
+            "{said}"
+        );
+        room.desk.google.pages(&[]);
+    }
+}
+
+#[tokio::test]
+async fn conversations_that_can_not_be_looked_at_are_not_nothing() {
+    let room = Room::new(vec![]).await;
+    let threads: Vec<_> = (0..10).map(|i| json!({"id": format!("t{i}")})).collect();
+    let page = json!({ "threads": threads });
+    room.desk.google.say("list", 200, given(&page));
+    for question in [
+        "What did Alex say about the invoice?",
+        "What needs a reply?",
+        "What came in today?",
+    ] {
+        let task = room.ask(None, question).await;
+        let said = room.last(&task.conversation_id);
+        assert!(
+            said.contains("couldn’t look at 10 conversations") && !said.contains("found no"),
+            "{said}"
+        );
+    }
+    assert_eq!(room.steps(), 0);
+}
+
+#[tokio::test]
+async fn the_wider_search_does_not_hide_that_the_first_saw_only_a_part() {
+    let room = Room::new(vec![invoice()]).await;
+    let empty = json!({"nextPageToken": "next"});
+    // Three pages for the first search. The wider one gets everything.
+    let ask = |last: Value| {
+        let pages = [empty.clone(), empty.clone(), empty.clone(), last];
+        room.desk.google.pages(&pages);
+        room.ask(None, "What did Alex say about the invoice?")
+    };
+    let task = ask(json!({})).await;
+    let said = room.last(&task.conversation_id);
+    assert!(said.contains("only a part of the results"), "{said}");
+    let task = ask(page(&[invoice()], "")).await;
+    let note = room.note(&task.conversation_id).content;
+    assert!(
+        note.contains("There are more results") && !note.contains("found no"),
+        "{note}"
+    );
 }
 
 #[path = "mail_probe_tests.rs"]

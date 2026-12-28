@@ -173,7 +173,7 @@ fn the_question_can_not_write_search_language() {
     for query in [found.query(NOW), found.wider()] {
         // Outside of the quotes there is only what this file puts there.
         let outside: String = query.split('"').step_by(2).collect();
-        let outside = outside.replace("after:2025/12/24", "");
+        let outside = outside.replace("after:2025/12/25", "");
         assert!(outside.chars().all(|c| " {}".contains(c)), "{query}");
         assert!(query.len() < 500);
     }
@@ -196,11 +196,11 @@ fn searches_are_written_for_gmail() {
     };
     assert_eq!(
         found.query(NOW),
-        "from:\"Alex Kim\" \"invoice\" \"tax\" after:2025/12/24"
+        "from:\"Alex Kim\" \"invoice\" \"tax\" after:2025/12/25"
     );
     assert_eq!(found.wider(), "\"Alex Kim\" {\"invoice\" \"tax\"}");
     assert!(inbox(None, NOW).starts_with("in:inbox -category:promotions "));
-    assert!(inbox(None, NOW).ends_with(" after:2026/12/10"));
+    assert!(inbox(None, NOW).ends_with(" after:2026/12/11"));
     // Google documents only this form of a date.
     let march = Span {
         after: Some(1_772_323_200),
@@ -381,4 +381,23 @@ fn every_example_in_the_guides_is_understood() {
         }
     }
     assert!(seen >= 10, "{seen}");
+}
+
+#[test]
+fn a_month_that_begins_on_the_day_the_clock_changes_begins_at_midnight() {
+    // In Sydney, summer time ends at 3 on 1 April 2029, which is 16:00 in UTC.
+    let sydney = |time: u64| {
+        if time < 1_869_667_200 {
+            11 * 3600
+        } else {
+            10 * 3600
+        }
+    };
+    let now = 1_869_667_200 + 40 * DAY;
+    let found = super::ask("mail from Alex in April", false, now, &sydney);
+    let Ask::Search(Search { span, .. }) = found else {
+        panic!("{found:?}");
+    };
+    let start = span.unwrap().after.unwrap();
+    assert_eq!(start, month_start(2029, 3) - 11 * 3600);
 }

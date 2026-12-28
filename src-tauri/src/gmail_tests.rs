@@ -84,6 +84,7 @@ pub(crate) struct Fake {
     /// Answers for the next requests to a path, instead of the usual ones.
     instead: Mutex<HashMap<&'static str, (u16, Value)>>,
     open: Mutex<Option<String>>,
+    pages: Mutex<Vec<Value>>,
     seen: Mutex<Vec<(&'static str, HashMap<String, String>)>>,
     /// Holds every answer about a token until released.
     pub(crate) hold: tokio::sync::Semaphore,
@@ -102,6 +103,10 @@ impl Fake {
             return (status, [("location", "/revoke")], Json(body)).into_response();
         }
         (status, Json(body)).into_response()
+    }
+    /// Answers the next searches with these pages, one after the other.
+    pub(crate) fn pages(&self, pages: &[Value]) {
+        *self.pages.lock().unwrap() = pages.to_vec();
     }
     /// Answers a search with these events, and then keeps the connection open.
     pub(crate) fn stream(&self, events: &str) {
@@ -258,6 +263,11 @@ async fn mcp(
     let gone = || Json(failed("NOT_FOUND", "")).into_response();
     match kind {
         "list" => {
+            let mut pages = fake.pages.lock().unwrap();
+            if !pages.is_empty() {
+                return Json(given(&pages.remove(0))).into_response();
+            }
+            drop(pages);
             if let Some(events) = fake.open.lock().unwrap().clone() {
                 let first = futures_util::stream::iter([Ok::<_, std::io::Error>(events)]);
                 let open = futures_util::StreamExt::chain(first, futures_util::stream::pending());
@@ -477,6 +487,7 @@ impl Desk {
             claims: Mutex::default(),
             instead: Mutex::default(),
             open: Mutex::default(),
+            pages: Mutex::default(),
             seen: Mutex::default(),
             hold: tokio::sync::Semaphore::new(1),
             page: Mutex::default(),
