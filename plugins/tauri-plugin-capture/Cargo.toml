@@ -1,0 +1,15 @@
+[package]
+name = "tauri-plugin-capture"
+version = "0.1.0"
+description = "Flare Desk's way to read text from the camera and from photos on an iPhone or iPad."
+edition = "2021"
+license = "MIT"
+# Required by tauri-plugin's build script.
+links = "tauri-plugin-capture"
+
+[build-dependencies]
+tauri-plugin = { version = "2", features = ["build"] }
+
+[dependencies]
+tauri = { version = "2", default-features = false }
+serde = { version = "1", features = ["derive"] }

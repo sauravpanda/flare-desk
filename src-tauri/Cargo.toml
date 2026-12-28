@@ -78,6 +78,8 @@ security-framework-sys = "2.17"
 core-foundation = "0.10"
 # Reads a laptop's pairing code. Only debug builds load it.
 tauri-plugin-barcode-scanner = "2.5.3"
+# Reads text from the camera and from photos.
+tauri-plugin-capture = { path = "../plugins/tauri-plugin-capture" }
 
 # Unoptimized matrix code is far too slow to chat with, even in debug builds
 # (simulator runs included), so always optimize the inference crates.

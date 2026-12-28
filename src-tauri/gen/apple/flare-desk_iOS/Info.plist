@@ -21,7 +21,7 @@
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSCameraUsageDescription</key>
-	<string>Flare Desk uses the camera to scan your laptop&apos;s pairing code.</string>
+	<string>Flare Desk uses the camera to read text from paper, and to scan your laptop&apos;s pairing code. Pictures aren&apos;t kept.</string>
 	<key>NSFaceIDUsageDescription</key>
 	<string>Flare Desk asks for Face ID before it approves a note on your laptop.</string>
 	<key>UILaunchStoryboardName</key>
