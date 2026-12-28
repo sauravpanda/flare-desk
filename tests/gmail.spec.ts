@@ -43,6 +43,7 @@ class Host {
   grants: any[] = [];
   status = {
     client: false,
+    builtIn: false,
     account: null as string | null,
     expired: false,
     signingIn: false,
@@ -250,6 +251,28 @@ test("connects with Google's file and disconnects", async ({ page }) => {
     gmail.getByRole("button", { name: "Connect Gmail" }),
   ).toBeVisible();
   await expect(gmail).toContainText("what a stranger writes can mislead");
+});
+
+test("needs no setup in a build with a client", async ({ page }) => {
+  const host = new Host(page);
+  host.status.builtIn = true;
+  await host.open();
+  const gmail = section(page);
+  const connect = gmail.getByRole("button", { name: "Connect Gmail" });
+  await expect(connect).toBeVisible();
+  await expect(gmail.getByRole("button")).toHaveCount(1);
+  await expect(gmail.locator(".gmail-steps")).toHaveCount(0);
+  await expect(gmail).toContainText("what a stranger writes can mislead");
+  await connect.click();
+  await expect(gmail.getByRole("status")).toContainText("in your browser");
+  await gmail.getByRole("button", { name: "Cancel sign-in" }).click();
+  // The user's own is used instead until they remove it.
+  host.status.client = true;
+  await page.getByRole("button", { name: "Close settings" }).click();
+  await page.getByRole("button", { name: "Settings v0.1" }).click();
+  await gmail.getByRole("button", { name: "Remove client" }).click();
+  await expect(connect).toBeVisible();
+  await expect(gmail.getByRole("button")).toHaveCount(1);
 });
 
 test("takes a dropped file while it asks for one", async ({ page }) => {

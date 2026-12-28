@@ -5,8 +5,10 @@ import { desk, desktopTools } from "./client";
 
 /** What the host tells about the user's Gmail. It never holds a token. */
 export type GmailStatus = {
-  /** The user's own Google client is stored. */
+  /** The user's own Google client is stored. It is used before a built-in one. */
   client: boolean;
+  /** This build of the app carries a Google client. */
+  builtIn: boolean;
   account: string | null;
   /** The account's sign-in no longer works. */
   expired: boolean;
