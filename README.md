@@ -174,6 +174,7 @@ Further reading:
 - [Device pairing](docs/device-pairing.md): how a phone and a laptop trust each other, and what a phone may do
 - [Testing on a real iPhone](docs/real-device-test.md): the steps nobody has run yet
 - [Reading Gmail](docs/gmail.md): how questions about mail work, and test results
+- [A Google client for everyone](docs/gmail-shared-client.md): how a build gets one, and what Google asks of its owner
 - [Gmail through Google's MCP server](docs/gmail-mcp.md): what Google's rules ask for, and why the app uses it
 
 ## Roadmap

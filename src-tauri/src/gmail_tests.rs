@@ -1584,6 +1584,92 @@ async fn a_file_that_is_not_googles_client_changes_nothing() {
     assert_eq!(desk.gmail.status().await.unwrap(), Status::default());
 }
 
+#[tokio::test]
+async fn a_build_can_carry_a_client_but_the_users_own_wins() {
+    let desk = Desk::new().await;
+    let with = |id: &str| {
+        let gmail = Desk::started(
+            &desk.base,
+            &desk.vault,
+            &desk.google,
+            &desk.folder,
+            SIGN_IN_TIME,
+        );
+        let gmail = Arc::into_inner(gmail).unwrap();
+        let client = OAuthClient::built_in(Some(id), Some(SECRET)).unwrap();
+        Arc::new(gmail.with_client(client))
+    };
+    let asked = || {
+        param(
+            &desk.google.page.lock().unwrap().clone().unwrap(),
+            "client_id",
+        )
+    };
+    let own = "2-own.apps.googleusercontent.com";
+    let gmail = with(ID);
+    let status = gmail.status().await.unwrap();
+    assert!(status.built_in && !status.client);
+    gmail.sign_in().await.unwrap();
+    assert_eq!(asked(), ID);
+    gmail.cancel().await;
+    // It isn't stored.
+    assert!(desk.vault.items.lock().unwrap().is_empty());
+
+    gmail.set_client(own, SECRET).await.unwrap();
+    gmail.sign_in().await.unwrap();
+    assert_eq!(asked(), own);
+    gmail.cancel().await;
+    // Also after opening again, and until it is removed.
+    let gmail = with(ID);
+    gmail.sign_in().await.unwrap();
+    assert_eq!(asked(), own);
+    gmail.cancel().await;
+    gmail.remove_client().await.unwrap();
+    gmail.sign_in().await.unwrap();
+    assert_eq!(asked(), ID);
+
+    // The whole way, and the next access token too.
+    let page = desk.google.page.lock().unwrap().clone().unwrap();
+    let query = format!("state={}&code={CODE}", param(&page, "state"));
+    assert_eq!(visit(&page, &query).await, 200);
+    for _ in 0..2000 {
+        if !gmail.status().await.unwrap().signing_in {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let gmail = with(ID);
+    assert!(gmail.access().await.is_ok());
+    assert_eq!(desk.google.last("token")["grant_type"], "refresh_token");
+    // A build with another client can't use that key, and can end the access.
+    let gmail = with(own);
+    assert_eq!(
+        gmail.access().await.err(),
+        Some(Problem::Client.to_string())
+    );
+    let gone = gmail.disconnect().await.unwrap();
+    assert!(gone.revoked && gone.deleted);
+}
+
+#[test]
+fn a_build_gets_a_whole_client_or_none() {
+    let built = |id, secret| OAuthClient::built_in(id, secret);
+    for nothing in [None, Some(""), Some(" ")] {
+        assert!(built(nothing, nothing).unwrap().is_none());
+    }
+    for (id, secret) in [
+        (Some(ID), None),
+        (Some(ID), Some("")),
+        (None, Some(SECRET)),
+        (Some("alex@example.com"), Some(SECRET)),
+    ] {
+        let error = built(id, secret).err().unwrap();
+        assert!(!error.contains(SECRET), "{error}");
+    }
+    let client = built(Some(ID), Some(SECRET)).unwrap().unwrap();
+    assert_eq!((client.id.as_str(), client.secret.expose()), (ID, SECRET));
+}
+
 #[test]
 fn a_dropped_file_is_used_once_and_alone() {
     let dropped = Dropped::default();

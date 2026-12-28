@@ -1,6 +1,6 @@
 # Connecting your Gmail
 
-Flare Desk on your Mac can read your mail through a small Google Cloud project of your own. Settings leads you through it in a few minutes, and it costs nothing. Only debug builds of the app for macOS have Gmail so far. [Reading Gmail](gmail.md) says what the app does with your mail.
+Flare Desk on your Mac can read your mail through a small Google Cloud project of your own. Settings leads you through it in a few minutes, and it costs nothing. Only debug builds of the app for macOS have Gmail so far. [Reading Gmail](gmail.md) says what the app does with your mail. If Settings shows only **Connect Gmail**, your build [carries a client](gmail-shared-client.md), and you can start with the sign-in in step 2.
 
 **Not yet tried with a real account.** Google's pages are described as its documentation had them on 28 December 2026. Steps marked with † are ones that it doesn't fully describe.
 
@@ -64,7 +64,7 @@ To remove everything, also choose **Remove client**, and delete the project in t
 
 | What you see                                                                      | What to do                                                                                                                                                                                                       |
 | --------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Google doesn't accept this client ID and secret**                               | [Check the client](#check-the-client). Choose **Remove client**, and choose the file again or paste both. If an account is shown, you have to disconnect it first, which also removes the answers from your mail |
+| **Google doesn’t accept the client …**                                            | [Check the client](#check-the-client). Choose **Remove client**, and choose the file again or paste both. If an account is shown, you have to disconnect it first, which also removes the answers from your mail |
 | **The Gmail API or the Gmail MCP API is off**                                     | Turn on both in the right project, with the links under [By hand](#by-hand-with-testing), and wait a few minutes                                                                                                 |
 | **This client is for a website …**                                                | Make a new client on Google's setup page, with **Desktop app** as the type, and [delete the old one](#disconnecting)                                                                                             |
 | **That isn’t the file with your Google client**                                   | Choose the JSON file that Google's setup page gave you. Its name usually starts with `client_secret`                                                                                                             |

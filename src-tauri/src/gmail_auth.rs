@@ -74,10 +74,10 @@ impl fmt::Display for Problem {
             Self::Offline => "Google can’t be reached. Check your internet connection.",
             Self::Busy => "Google is busy. Try again in a minute.",
             Self::Expired => "Your sign-in to Gmail has ended. Sign in again in Settings.",
-            Self::Client => "Google doesn’t accept this client ID and secret. Check both in your Google Cloud project.",
-            Self::NotAccepted => "Gmail doesn’t accept your sign-in. In your Google Cloud project, check that your client is marked for an AI-powered agent. Then sign in again in Settings.",
-            Self::ApiOff => "The Gmail API or the Gmail MCP API is off in your Google Cloud project. Turn on both, wait a few minutes and try again.",
-            Self::NotAllowed => "Google didn’t let Flare Desk read your mail. In your Google Cloud project, check that the Gmail API and the Gmail MCP API are on, and that your client is marked for an AI-powered agent. If all of that is right, this may not be available for your account yet. Google says that this can take up to 10 days.",
+            Self::Client => "Google doesn’t accept the client that Flare Desk uses. If you made your own, check it in your Google Cloud project.",
+            Self::NotAccepted => "Gmail doesn’t accept your sign-in. If you made your own Google client, check in your Google Cloud project that it is marked for an AI-powered agent. Then sign in again in Settings.",
+            Self::ApiOff => "The Gmail API or the Gmail MCP API is off in the Google Cloud project that Flare Desk uses. If you made your own, turn on both there, wait a few minutes and try again.",
+            Self::NotAllowed => "Google didn’t let Flare Desk read your mail. If you made your own Google client, check in your Google Cloud project that the Gmail API and the Gmail MCP API are on, and that the client is marked for an AI-powered agent. Otherwise this may not be available for your account yet. Google says that this can take up to 10 days.",
             Self::Administrator => "The administrator of your Google account doesn’t let apps like Flare Desk read its mail.",
             Self::Confirm => "Google wants you to approve this first, in a way that Flare Desk doesn’t support. No mail was read.",
             Self::Refused => "Gmail wasn’t connected, because access was not allowed on Google’s page.",
@@ -88,7 +88,7 @@ impl fmt::Display for Problem {
         })
     }
 }
-/// The user's own OAuth client.
+/// The app's OAuth client: the user's own, or one that the build carries.
 #[derive(Clone)]
 pub struct OAuthClient {
     pub id: String,
@@ -136,6 +136,25 @@ impl OAuthClient {
         let secret = client.client_secret.filter(|secret| !secret.is_empty());
         let secret = secret.ok_or("The client secret is missing in this file. Google gives it only right after the client was made. Make a new client on Google’s setup page and download its file there.")?;
         Self::new(&client.client_id, &secret).map_err(|_| WRONG_FILE.into())
+    }
+    /// The client that this build was given, if any: see
+    /// docs/gmail-shared-client.md. Never in the repository.
+    #[cfg(not(test))]
+    pub fn of_this_build() -> Result<Option<Self>, String> {
+        Self::built_in(
+            option_env!("FLARE_GOOGLE_CLIENT_ID"),
+            option_env!("FLARE_GOOGLE_CLIENT_SECRET"),
+        )
+    }
+    pub fn built_in(id: Option<&str>, secret: Option<&str>) -> Result<Option<Self>, String> {
+        // A build system may set what it doesn't have to nothing.
+        let given = |value: Option<&str>| value.is_some_and(|value| !value.trim().is_empty());
+        if !given(id) && !given(secret) {
+            return Ok(None);
+        }
+        Self::new(id.unwrap_or_default(), secret.unwrap_or_default())
+            .map(Some)
+            .map_err(|_| "This build’s Google client is incomplete or wrong.".into())
     }
     pub fn new(id: &str, secret: &str) -> Result<Self, String> {
         let (id, secret) = (id.trim(), secret.trim());

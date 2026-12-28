@@ -12,7 +12,7 @@ Every other choice is made below and can be changed in review.
 
 ## Summary
 
-- The user makes their own Google Cloud project and OAuth client, and hands it to the app in Settings, as the file that Google offers for download. Nothing of it is in the repository.
+- The user makes their own Google Cloud project and OAuth client, and hands it to the app in Settings, as the file that Google offers for download. A build can also carry a client, and the user's own is used first. Nothing of either is in the repository.
 - Signing in happens on Google's page in the user's normal browser. The app asks for `gmail.readonly`, and for `openid email` to learn the account's address. Nothing else.
 - The Mac talks straight to Google. There is no server of ours.
 - The user turns Gmail on for a question. The app turns the question into a search, picks a few messages and cleans them. The model only reads the text and has no tools.
@@ -39,7 +39,7 @@ Personal has to be chosen when the app is first set up, and can't be changed lat
 
 A sign-in can also end early ([refresh tokens](https://developers.google.com/identity/protocols/oauth2)): the user revokes it, changes their password, or doesn't use it for six months. A client unused for six months is deleted ([clients](https://support.google.com/cloud/answer/15549257)). The same page says that the client secret can be seen only once, when it is made.
 
-**A public release.** `gmail.readonly` is a [restricted scope](https://developers.google.com/workspace/gmail/api/auth/scopes). A public app needs Google's [review](https://developers.google.com/identity/protocols/oauth2/production-readiness/restricted-scope-verification): a verified brand and domain, a privacy policy, a video, and a reason why less access wouldn't do. A yearly security assessment is required if mail is stored on or sent through servers. This app has none, which suggests no assessment, but Google doesn't promise that. Use of the data must also follow the [limited use rules](https://developers.google.com/terms/api-services-user-data-policy).
+**A public release.** `gmail.readonly` is a [restricted scope](https://developers.google.com/workspace/gmail/api/auth/scopes). A public app needs Google's [review](https://developers.google.com/identity/protocols/oauth2/production-readiness/restricted-scope-verification): a verified brand and domain, a privacy policy, a video, and a reason why less access wouldn't do. A yearly security assessment may be needed too: Google's pages don't agree on when. [A Google client for everyone](gmail-shared-client.md) has the details, and how a build gets such a client. Use of the data must also follow the [limited use rules](https://developers.google.com/terms/api-services-user-data-policy).
 
 ## Google's rules for AI tools
 

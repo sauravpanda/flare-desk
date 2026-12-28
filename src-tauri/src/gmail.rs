@@ -41,8 +41,11 @@ const NOT_REVOKED: &str = "Google didn’t confirm that the access has ended. Re
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Status {
-    /// The user's own Google client is stored.
+    /// The user's own Google client is stored. It is used even if the build
+    /// carries one.
     pub client: bool,
+    /// The build carries a Google client.
+    pub built_in: bool,
     pub account: Option<String>,
     /// The account's sign-in no longer works.
     pub expired: bool,
@@ -105,6 +108,8 @@ type OpenPage = Box<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
 pub struct Gmail {
     pub(crate) google: Google,
     vault: Arc<dyn Vault>,
+    /// Used if the user has no client of their own.
+    built_in: Option<OAuthClient>,
     /// There from the start of a disconnect until the key is deleted. A file,
     /// because the Keychain may be what fails. It says whether Google confirmed.
     unfinished: PathBuf,
@@ -130,6 +135,7 @@ impl Gmail {
         Self {
             google,
             vault,
+            built_in: None,
             unfinished,
             open: Box::new(open),
             sign_in_time: SIGN_IN_TIME,
@@ -138,6 +144,10 @@ impl Gmail {
             changing: AsyncMutex::default(),
             ended: Notify::new(),
         }
+    }
+    pub fn with_client(mut self, built_in: Option<OAuthClient>) -> Self {
+        self.built_in = built_in;
+        self
     }
     async fn vault<T: Send + 'static>(
         &self,
@@ -176,6 +186,7 @@ impl Gmail {
         let state = self.state.lock().unwrap();
         Ok(Status {
             client: state.client,
+            built_in: self.built_in.is_some(),
             account: state.account.clone(),
             expired: state.expired.is_some(),
             signing_in: state.attempt.as_ref().is_some_and(|a| a.cancel.is_some()),
@@ -240,7 +251,14 @@ impl Gmail {
             Ok(())
         }
     }
+    /// The one to use. It can't change while an account is connected, except
+    /// by another build. Then Google refuses the key.
     async fn client(&self) -> Result<OAuthClient, String> {
+        if !self.state.lock().unwrap().client {
+            if let Some(client) = &self.built_in {
+                return Ok(client.clone());
+            }
+        }
         let stored = self.vault(|vault| vault.read(CLIENT)).await?;
         let damaged = || "The stored Google client is damaged. Enter it again.".to_string();
         let stored: serde_json::Value =
@@ -257,7 +275,7 @@ impl Gmail {
         self.load().await?;
         let (id, cancelled) = {
             let mut state = self.state.lock().unwrap();
-            if !state.client {
+            if !state.client && self.built_in.is_none() {
                 return Err("Enter your Google client first.".into());
             }
             if state.leftover.is_some() {
@@ -839,7 +857,7 @@ pub mod commands {
         let gmail = Gmail::new(Google::real()?, vault, unfinished, move |page| {
             open(&handle, page)
         });
-        let gmail = Arc::new(gmail);
+        let gmail = Arc::new(gmail.with_client(OAuthClient::of_this_build()?));
         app.manage(gmail.clone());
         app.manage(Dropped::default());
         let handle = app.handle().clone();

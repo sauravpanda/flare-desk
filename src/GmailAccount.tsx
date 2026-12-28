@@ -207,6 +207,7 @@ export default function GmailAccount() {
       setNotice([deleted && gone, left].filter(Boolean).join(" "));
     });
 
+  const hasClient = !!status && (status.client || status.builtIn);
   if (!status && !error) return null;
   return (
     <section className="gmail-account" aria-labelledby="gmail-title">
@@ -235,7 +236,7 @@ export default function GmailAccount() {
             : notConfirmed}
         </p>
       )}
-      {status && !status.client && !status.account && (
+      {status && !hasClient && !status.account && (
         <Setup
           busy={busy}
           onOpen={() => void run(() => gmail!.openSetup())}
@@ -249,7 +250,7 @@ export default function GmailAccount() {
           }
         />
       )}
-      {status?.client && !status.account && !signingIn && signInNote}
+      {hasClient && !status.account && !signingIn && signInNote}
       {signingIn && (
         <p role="status">
           Finish signing in on Google’s page in your browser. It has to be done
@@ -294,7 +295,7 @@ export default function GmailAccount() {
                 Cancel sign-in
               </button>
             ) : (
-              status.client &&
+              hasClient &&
               !status.leftover &&
               (!status.account || status.expired) && (
                 <button
