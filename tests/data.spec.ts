@@ -115,11 +115,13 @@ test("shows the whole diagnostic report and saves exactly that", async ({
   const report = '{\n  "app": { "version": "0.1.0" },\n  "tasks": 3\n}';
   let made = 0;
   let disk = "full";
+  let close = (_: boolean) => {};
   const host = await openSettings(page, (command) => {
     if (command === "desk_diagnostics") {
       made++;
       return report;
     }
+    if (disk === "asking") return new Promise((resolve) => (close = resolve));
     if (disk === "full") throw "The file couldn't be saved.";
     return true;
   });
@@ -132,6 +134,15 @@ test("shows the whole diagnostic report and saves exactly that", async ({
   const save = section(page).getByRole("button", { name: "Save this report…" });
   await save.click();
   await expect(section(page).getByRole("alert")).toContainText("saved");
+  // Not again while the user chooses where to save it.
+  disk = "asking";
+  const before = host.calls.length;
+  await save.dblclick();
+  await expect(save).toBeDisabled();
+  expect(host.calls).toHaveLength(before + 1);
+  close(false);
+  await expect(save).toBeEnabled();
+  await expect(section(page).getByRole("alert")).toHaveCount(0);
   disk = "free";
   await save.click();
   await expect(section(page).getByText("The report was saved.")).toBeVisible();

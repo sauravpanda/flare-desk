@@ -35,6 +35,7 @@ export function describeImport(report: ImportReport): string {
 function Diagnostics() {
   const [report, setReport] = useState("");
   const [saved, setSaved] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   async function run(action: () => Promise<void>) {
     setSaved(false);
@@ -67,11 +68,13 @@ function Diagnostics() {
           </pre>
           <button
             type="button"
-            onClick={() =>
+            disabled={saving}
+            onClick={() => {
+              setSaving(true);
               void run(async () =>
                 setSaved(await historyFiles!.saveDiagnostics(report)),
-              )
-            }
+              ).finally(() => setSaving(false));
+            }}
           >
             <Download size={14} aria-hidden="true" /> Save this report…
           </button>

@@ -96,7 +96,7 @@ class FakeHost {
       this.update({ installed: null, damaged: null });
   }
   /** What the user does when the host lets them choose a file. */
-  choose: (part: string) => string | null = () => null;
+  choose: (part: string) => string | null | Promise<string | null> = () => null;
   update(change: object) {
     this.entry = { ...this.entry, ...change };
   }
@@ -266,6 +266,17 @@ test("the host lets the user choose a model file of their own", async ({
   await expect.poll(() => host.calls).toContain("desk_choose_file");
   await expect(model).toHaveText(before!);
   expect(host.calls).not.toContain("desk_use_file");
+  // Neither can be asked for again while one is open.
+  host.calls = [];
+  let close = (_: null) => {};
+  host.choose = () => new Promise((resolve) => (close = resolve));
+  await model.dblclick();
+  await expect(model).toBeDisabled();
+  await expect(field.getByRole("button").nth(1)).toBeDisabled();
+  expect(host.calls).toEqual(["desk_choose_file"]);
+  close(null);
+  await expect(model).toBeEnabled();
+  await expect(said).toHaveText("");
   host.choose = () => {
     throw "Another window of Flare Desk is waiting for you.";
   };

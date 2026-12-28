@@ -1683,39 +1683,169 @@ async fn a_build_can_carry_a_client_but_the_users_own_wins() {
     assert!(!noted.exists());
 }
 
-#[tokio::test]
-async fn signing_in_with_the_builds_new_client_keeps_the_account() {
-    let desk = Desk::connected().await;
-    let start = || {
-        Desk::started(
-            &desk.base,
-            &desk.vault,
-            &desk.google,
-            &desk.folder,
-            SIGN_IN_TIME,
-        )
-    };
-    // As if it had been connected with a client that the build had before.
-    desk.vault.items.lock().unwrap().remove(CLIENT);
-    std::fs::write(desk.folder.0.join("gmail-client-used"), "another").unwrap();
-    let with = || {
-        let client = OAuthClient::built_in(Some(ID), Some(SECRET)).unwrap();
-        Arc::new(Arc::into_inner(start()).unwrap().with_client(client))
-    };
-    let gmail = with();
-    assert!(gmail.status().await.unwrap().expired);
-    gmail.sign_in().await.unwrap();
-    let page = desk.google.page.lock().unwrap().clone().unwrap();
-    let query = format!("state={}&code={CODE}", param(&page, "state"));
-    assert_eq!(visit(&page, &query).await, 200);
-    for gmail in [gmail, with()] {
-        while gmail.status().await.unwrap().signing_in {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-        let status = gmail.status().await.unwrap();
-        assert_eq!((status.expired, status.problem), (false, None));
-        assert_eq!(status.account.as_deref(), Some(ALEX));
+const OLD: &str = "old-refresh-token";
+/// An account whose key was made with a client that the build had before. The
+/// project is that client's, if it was noted.
+async fn from_another_client(project: Option<&str>) -> Desk {
+    let mut desk = Desk::connected().await;
+    let note = project.map_or("another".into(), |project| format!("another\n{project}\n"));
+    std::fs::write(desk.folder.0.join("gmail-client-used"), note).unwrap();
+    let mut items = desk.vault.items.lock().unwrap();
+    items.remove(CLIENT);
+    items.insert(KEY.into(), OLD.into());
+    drop(items);
+    desk.gmail = with_build(&desk);
+    let status = desk.gmail.status().await.unwrap();
+    assert_eq!(status.problem, Some(Problem::OtherClient.to_string()));
+    desk
+}
+/// The app opened again, in a build with a client.
+fn with_build(desk: &Desk) -> Arc<Gmail> {
+    let client = OAuthClient::built_in(Some(ID), Some(SECRET)).unwrap();
+    Arc::new(
+        Arc::into_inner(desk.reopened())
+            .unwrap()
+            .with_client(client),
+    )
+}
+impl Desk {
+    fn ended_keys(&self) -> Vec<String> {
+        let seen = self.google.seen.lock().unwrap();
+        let ended = seen.iter().filter(|(path, _)| *path == "revoke");
+        ended.map(|(_, form)| form["token"].clone()).collect()
     }
+}
+
+#[tokio::test]
+async fn signing_in_with_the_builds_new_client_ends_the_old_access() {
+    let desk = from_another_client(Some("another project")).await;
+    let status = desk.agree().await;
+    assert_eq!((status.expired, status.problem), (false, None));
+    assert_eq!(status.account.as_deref(), Some(ALEX));
+    assert_eq!(desk.ended_keys(), [OLD]);
+    assert_eq!(desk.vault.read(KEY).unwrap().expose(), REFRESH);
+    // Also after opening again.
+    let gmail = with_build(&desk);
+    let status = gmail.status().await.unwrap();
+    assert_eq!((status.expired, status.problem), (false, None));
+    assert!(gmail.disconnect().await.unwrap().revoked);
+    assert_eq!(desk.ended_keys(), [OLD, REFRESH]);
+}
+
+#[tokio::test]
+async fn old_access_that_google_did_not_end_is_never_called_ended() {
+    for reopened in [false, true] {
+        let mut desk = from_another_client(Some("another project")).await;
+        desk.google.say("revoke", 503, json!({}));
+        let status = desk.agree().await;
+        // It is connected all the same.
+        assert!(!status.expired && status.account.is_some());
+        assert_eq!(status.problem.as_deref(), Some(OLDER_LEFT));
+        assert!(desk.gmail.access().await.is_ok());
+        desk.google.usual("revoke");
+        // A disconnect tries again. After a restart the old key is gone.
+        let gmail = if reopened {
+            with_build(&desk)
+        } else {
+            desk.gmail.clone()
+        };
+        assert!(gmail.access().await.is_ok());
+        let gone = gmail.disconnect().await.unwrap();
+        assert!(gone.deleted);
+        assert_eq!(gone.revoked, !reopened);
+        let again: &[&str] = if reopened {
+            &[OLD, REFRESH]
+        } else {
+            &[OLD, OLD, REFRESH]
+        };
+        assert_eq!(desk.ended_keys(), again);
+        // The next account has nothing to do with it.
+        desk.gmail = gmail;
+        assert_eq!(desk.agree().await.problem, None);
+        assert!(desk.gmail.disconnect().await.unwrap().revoked);
+    }
+}
+
+#[tokio::test]
+async fn ending_the_newest_access_says_nothing_about_older_access() {
+    for older_lost in [false, true] {
+        let desk = Desk::connected().await;
+        {
+            // A later renewal was cancelled, and Google ended its access.
+            let mut state = desk.gmail.state.lock().unwrap();
+            state.unused = Some(Unused::Ended);
+            state.older_lost = older_lost;
+        }
+        let gone = desk.gmail.disconnect().await.unwrap();
+        assert_eq!(gone.revoked, !older_lost);
+    }
+}
+
+#[tokio::test]
+async fn access_that_the_new_client_shares_is_not_ended() {
+    let client = OAuthClient::built_in(Some(ID), Some(SECRET)).unwrap();
+    let sister = OAuthClient::built_in(Some("123-sister.apps.googleusercontent.com"), Some(SECRET));
+    // Google would end the new access with it.
+    let project = sister.unwrap().unwrap().project_mark();
+    assert_eq!(project, client.unwrap().project_mark());
+    let desk = from_another_client(Some(&project)).await;
+    assert_eq!(desk.agree().await.problem, None);
+    assert!(desk.ended_keys().is_empty());
+    assert!(desk.gmail.disconnect().await.unwrap().revoked);
+    // The first notes don't say which project it was.
+    let desk = from_another_client(None).await;
+    assert_eq!(desk.agree().await.problem.as_deref(), Some(OLDER_LEFT));
+    assert!(desk.ended_keys().is_empty());
+    assert!(!desk.gmail.disconnect().await.unwrap().revoked);
+}
+
+#[tokio::test]
+async fn a_sign_in_that_comes_to_nothing_keeps_the_old_key() {
+    for refused in [false, true] {
+        let desk = from_another_client(Some("another project")).await;
+        if refused {
+            desk.refuse("write");
+        } else {
+            let gmail = desk.gmail.clone();
+            *desk.vault.meanwhile.lock().unwrap() = Some(Box::new(move || gmail.stop()));
+        }
+        let page = desk.opened().await;
+        let query = format!("state={}&code={CODE}", param(&page, "state"));
+        visit(&page, &query).await;
+        desk.google.asked("revoke", 1).await;
+        desk.gmail.cancel().await;
+        assert!(desk.ended().await.expired);
+        // Only the new access has ended.
+        assert_eq!(desk.ended_keys(), [REFRESH]);
+        assert_eq!(desk.vault.has(KEY), !refused);
+        *desk.vault.refuse.lock().unwrap() = None;
+        assert!(desk.gmail.disconnect().await.unwrap().revoked);
+        assert_eq!(desk.ended_keys(), [REFRESH, OLD]);
+    }
+}
+
+#[tokio::test]
+async fn an_older_account_gets_its_note_once_google_takes_the_key() {
+    let desk = Desk::connected().await;
+    let note = desk.folder.0.join("gmail-client-used");
+    let whole = std::fs::read_to_string(&note).unwrap();
+    std::fs::remove_file(&note).unwrap();
+    let gmail = desk.reopened();
+    desk.google.say("token", 503, json!({}));
+    assert!(gmail.access().await.is_err());
+    assert!(!note.exists());
+    desk.google.usual("token");
+    assert!(gmail.access().await.is_ok());
+    assert_eq!(std::fs::read_to_string(&note).unwrap(), whole);
+    // So a change shows without asking Google.
+    desk.vault.items.lock().unwrap().remove(CLIENT);
+    let own = Some("2-own.apps.googleusercontent.com");
+    let client = OAuthClient::built_in(own, Some(SECRET)).unwrap();
+    let changed = Arc::into_inner(desk.reopened())
+        .unwrap()
+        .with_client(client);
+    let status = changed.status().await.unwrap();
+    assert_eq!(status.problem, Some(Problem::OtherClient.to_string()));
 }
 
 #[tokio::test]
