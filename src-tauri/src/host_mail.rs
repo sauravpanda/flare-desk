@@ -571,7 +571,14 @@ fn not_shown(found: &Fetched) -> String {
         "that may fit",
     );
     if !found.partly.is_empty() {
-        said.push_str(" Google didn’t show every email of a long conversation, so one that fits better may be missing.");
+        let one = if found.mail.is_empty() {
+            "one that fits"
+        } else {
+            "one that fits better"
+        };
+        said.push_str(&format!(
+            " Google didn’t show every email of a long conversation, so {one} may be missing."
+        ));
     }
     if found.more {
         said.push_str(" There are more results that Flare Desk didn’t look at.");

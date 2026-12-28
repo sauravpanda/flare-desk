@@ -141,7 +141,7 @@ impl Gmail {
             all.withheld = all.withheld.saturating_add(found.withheld);
             all.partly.extend(found.partly);
             all.mail = found.mail;
-            // More on one page than was asked for stays unseen.
+            // More on one page than was asked for, or than may be completed.
             unseen |= found.more;
             all.more = more || unseen;
             let usable = next.as_str().is_some_and(|t| t.len() <= MAX_PAGE_TOKEN);
@@ -175,8 +175,11 @@ impl Gmail {
             let mut mails = found.mail.iter().filter(|mail| mail.thread == id);
             mails.any(|mail| wanted.fits(mail))
         };
-        let unfit = found.partly.iter().filter(|id| !fits(id)).take(*left);
-        let unfit: Vec<_> = unfit.cloned().collect();
+        let unfit = found.partly.iter().filter(|id| !fits(id));
+        let mut unfit: Vec<_> = unfit.cloned().collect();
+        // Those beyond the limit stay unseen.
+        found.more |= unfit.len() > *left;
+        unfit.truncate(*left);
         *left -= unfit.len();
         let each = unfit.into_iter().map(|id| async move {
             match self.whole(&id).await {

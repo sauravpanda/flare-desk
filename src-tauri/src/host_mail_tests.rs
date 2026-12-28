@@ -1267,6 +1267,58 @@ async fn mail_from_outside_the_time_does_not_hide_the_next_page() {
 }
 
 #[tokio::test]
+async fn a_long_conversation_beyond_the_limit_is_not_passed_over_silently() {
+    let room = Room::new(vec![]).await;
+    let (month, time) = last_month(&room);
+    // Each is newer than the month. The last one also has an older email that
+    // fits, which the search doesn't show.
+    let long: Vec<Value> = (0..11)
+        .map(|i| {
+            letter(
+                &format!("a{i}"),
+                "Alex <alex@example.com>",
+                "Plan",
+                "Later.",
+            )
+        })
+        .collect();
+    let mut hidden = letter("b1", "Alex <alex@example.com>", "Plan", BODY);
+    hidden["threadId"] = json!("ta10");
+    hidden["internalDate"] = json!(time.to_string());
+    let mut all = long.clone();
+    all.push(hidden);
+    *room.desk.google.mail.lock().unwrap() = all;
+    let page = |mails: &[Value], next: &str| {
+        let mut page = page(mails, next);
+        for thread in page["threads"].as_array_mut().unwrap() {
+            thread["messageCount"] = json!(2);
+        }
+        page
+    };
+    let (one, two) = (page(&long[..10], "next"), page(&long[10..], ""));
+    let inbox = format!("What came in in {month}?");
+    let sender = format!("What did Alex send in {month}?");
+    for (question, pages) in [
+        (&inbox, vec![one.clone(), two.clone()]),
+        (
+            &sender,
+            vec![one.clone(), two.clone(), one.clone(), two.clone()],
+        ),
+        // Nothing in the wider search.
+        (&sender, vec![one, two, json!({})]),
+    ] {
+        room.desk.google.pages(&pages);
+        let task = room.ask(None, question).await;
+        let said = room.last(&task.conversation_id);
+        assert!(
+            said.contains("only a part of the results") && !said.contains("found no"),
+            "{said}"
+        );
+        assert!(!said.contains("fits better"), "{said}");
+    }
+}
+
+#[tokio::test]
 async fn conversations_that_can_not_be_looked_at_are_not_nothing() {
     let room = Room::new(vec![]).await;
     let threads: Vec<_> = (0..10).map(|i| json!({"id": format!("t{i}")})).collect();
