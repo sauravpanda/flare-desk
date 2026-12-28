@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import type { Submit, Task } from "./contract";
 import { desk, desktopTools } from "./client";
 
@@ -19,16 +20,40 @@ export type GmailStatus = {
   leftover: { revoked: boolean } | null;
 };
 
-/** Only macOS debug builds have these commands so far. */
 /** Said when text from mail was removed, but the storage couldn't be compacted. */
 export const LEFT_IN_STORAGE =
   "Parts of the text may stay in the app’s storage until Flare Desk opens again.";
 
+/** Only macOS debug builds have these commands so far. */
 export const gmail = desktopTools
   ? {
       status: () => invoke<GmailStatus>("gmail_status"),
       setClient: (id: string, secret: string) =>
         invoke<void>("gmail_set_client", { id, secret }),
+      /** Google's page that makes a client, in the browser. */
+      openSetup: () => invoke<void>("gmail_open_setup"),
+      /**
+       * The host lets the user choose Google's file and reads it, so that the
+       * secret never gets here. False if they chose none.
+       */
+      chooseClient: () => invoke<boolean>("gmail_choose_client"),
+      /** The same with the file that was dropped on the window last. */
+      dropClient: () => invoke<boolean>("gmail_drop_client"),
+      /** Tells when a file is dragged over the window or away, and dropped. */
+      onDrop: (over: (over: boolean) => void, dropped: () => void) => {
+        const listening = [
+          listen("tauri://drag-enter", () => over(true)),
+          listen("tauri://drag-leave", () => over(false)),
+          listen("tauri://drag-drop", () => {
+            over(false);
+            dropped();
+          }),
+        ];
+        return () => {
+          for (const one of listening)
+            void one.then((stop) => stop()).catch(() => undefined);
+        };
+      },
       removeClient: () => invoke<void>("gmail_remove_client"),
       /** Opens Google's page in the browser. The status says how it went. */
       signIn: () => invoke<void>("gmail_sign_in"),

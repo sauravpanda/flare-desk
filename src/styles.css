@@ -2453,6 +2453,75 @@ dialog.save-note textarea {
 .gmail-account button:disabled {
   opacity: 0.5;
 }
+.gmail-steps {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  counter-reset: step;
+}
+.gmail-steps > li {
+  position: relative;
+  padding: 0 0 16px 34px;
+  counter-increment: step;
+}
+.gmail-steps > li::before {
+  content: counter(step);
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 22px;
+  height: 22px;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  background: var(--surface-raised);
+  font-size: calc(11px + var(--larger));
+  line-height: 20px;
+  text-align: center;
+}
+.gmail-steps strong {
+  display: block;
+  margin-bottom: 4px;
+  font-size: calc(13px + var(--larger));
+  font-weight: 600;
+  line-height: 22px;
+  color: var(--text);
+}
+.gmail-steps dl {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 4px 12px;
+  margin: 0 0 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: calc(12px + var(--larger));
+}
+.gmail-steps dt {
+  color: var(--text-muted);
+}
+.gmail-steps dd {
+  margin: 0;
+  font-weight: 600;
+  color: var(--text);
+}
+.gmail-steps details {
+  margin: 10px 0 0;
+}
+.gmail-drop {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+  padding: 14px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 8px;
+  font-size: calc(12px + var(--larger));
+  color: var(--text-muted);
+}
+.gmail-drop.over {
+  border-color: var(--accent);
+  background: var(--surface-raised);
+}
 .gmail-actions {
   display: flex;
   flex-wrap: wrap;

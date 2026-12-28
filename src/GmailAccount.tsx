@@ -6,32 +6,35 @@ const POLL_MS = 1000;
 const notConfirmed =
   "Google didn’t confirm that the access has ended. Remove Flare Desk at myaccount.google.com/connections too.";
 
-function ClientForm({
+/** Said wherever the next step is signing in. */
+const signInNote = (
+  <p>
+    You sign in on Google’s page. Flare Desk asks to read your mail and to see
+    your email address. It can’t send, change or delete mail. Anyone can email
+    you, and what a stranger writes can mislead the model into a wrong answer.
+    It has no tools while it reads your mail, so it can’t act on it.
+  </p>
+);
+
+function PasteForm({
   busy,
-  onSave,
+  onConnect,
 }: {
   busy: boolean;
-  onSave: (id: string, secret: string) => Promise<boolean>;
+  onConnect: (id: string, secret: string) => void;
 }) {
   const [id, setId] = useState("");
   const [secret, setSecret] = useState("");
   const ready = !!id.trim() && !!secret.trim() && !busy;
-  const save = async () => {
-    if (ready && (await onSave(id, secret))) setSecret("");
-  };
   // Return would save the settings form that this is in.
   const onKeyDown = (e: React.KeyboardEvent) => {
     if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
     e.preventDefault();
-    void save();
+    if (ready) onConnect(id, secret);
   };
   return (
-    <>
-      <p>
-        You need your own Google client first. The guide in docs/gmail-setup.md
-        shows how to make one. It has to be a desktop app that is marked for an
-        AI-powered agent.
-      </p>
+    <details>
+      <summary>Paste the ID and secret instead</summary>
       <label>
         Client ID
         <input
@@ -52,9 +55,77 @@ function ClientForm({
           onKeyDown={onKeyDown}
         />
       </label>
-      <button type="button" disabled={!ready} onClick={() => void save()}>
-        Save client
+      <button
+        type="button"
+        disabled={!ready}
+        onClick={() => onConnect(id, secret)}
+      >
+        Connect Gmail
       </button>
+    </details>
+  );
+}
+
+/** Makes the user's own Google client and hands it to the host. */
+function Setup({
+  busy,
+  onOpen,
+  onChoose,
+  onDrop,
+  onPaste,
+}: {
+  busy: boolean;
+  onOpen: () => void;
+  onChoose: () => void;
+  onDrop: () => void;
+  onPaste: (id: string, secret: string) => void;
+}) {
+  const [over, setOver] = useState(false);
+  const drop = useRef(onDrop);
+  useEffect(() => {
+    drop.current = busy ? () => {} : onDrop;
+  });
+  useEffect(() => gmail!.onDrop(setOver, () => drop.current()), []);
+  return (
+    <>
+      <p>
+        Google asks you to make a small project of your own first. It is free,
+        and only your account can use it.
+      </p>
+      <ol className="gmail-steps">
+        <li>
+          <strong>Make a client at Google</strong>
+          <p>
+            Sign in with the account whose mail you want to read, and check
+            these three:
+          </p>
+          <dl>
+            <dt>Project</dt>
+            <dd>Create a new project</dd>
+            <dt>Application type</dt>
+            <dd>Desktop app</dd>
+            <dt>Use this client for an AI-powered agent</dt>
+            <dd>Selected</dd>
+          </dl>
+          <p>
+            At the end choose <b>Download JSON</b>. Google offers it only once.
+          </p>
+          <button type="button" disabled={busy} onClick={onOpen}>
+            Open Google’s setup page
+          </button>
+        </li>
+        <li>
+          <strong>Choose the file and sign in</strong>
+          {signInNote}
+          <div className={over ? "gmail-drop over" : "gmail-drop"}>
+            <button type="button" disabled={busy} onClick={onChoose}>
+              Choose file…
+            </button>
+            <span>or drop it here</span>
+          </div>
+          <PasteForm busy={busy} onConnect={onPaste} />
+        </li>
+      </ol>
     </>
   );
 }
@@ -69,6 +140,7 @@ export default function GmailAccount() {
   const [asking, setAsking] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [fromFile, setFromFile] = useState(false);
   const asked = useRef(0);
 
   const refresh = useCallback(async () => {
@@ -98,17 +170,26 @@ export default function GmailAccount() {
     setBusy(true);
     setError("");
     setNotice("");
-    let done = true;
     try {
       await action();
     } catch (e) {
       setError(String(e));
-      done = false;
     }
     await refresh().catch((e) => setError(String(e)));
     setBusy(false);
-    return done;
   };
+  /** Hands the client over and goes straight on to the sign-in. */
+  const connect = (give: () => Promise<boolean>) =>
+    void run(async () => {
+      if (!(await give())) return;
+      await gmail!.signIn();
+    });
+  const connectFile = (give: () => Promise<boolean>) =>
+    connect(async () => {
+      const given = await give();
+      setFromFile(given);
+      return given;
+    });
   const disconnect = () =>
     run(async () => {
       const { revoked, deleted, cleared, compacted } =
@@ -155,29 +236,30 @@ export default function GmailAccount() {
         </p>
       )}
       {status && !status.client && !status.account && (
-        <ClientForm
+        <Setup
           busy={busy}
-          onSave={(id, secret) => run(() => gmail!.setClient(id, secret))}
+          onOpen={() => void run(() => gmail!.openSetup())}
+          onChoose={() => connectFile(() => gmail!.chooseClient())}
+          onDrop={() => connectFile(() => gmail!.dropClient())}
+          onPaste={(id, secret) =>
+            connect(async () => {
+              await gmail!.setClient(id, secret);
+              return true;
+            })
+          }
         />
       )}
-      {status?.client && !status.account && !signingIn && (
-        <p>
-          You sign in on Google’s page in your browser. Flare Desk asks to read
-          your mail and to see your email address. It can’t send, change or
-          delete any mail.
-        </p>
-      )}
-      {status?.client && !status.account && !signingIn && (
-        <p>
-          Anyone can send you an email. What a stranger writes can mislead the
-          model, so its answers can be wrong. The model has no tools while it
-          reads your mail, so it can’t do anything with it.
-        </p>
-      )}
+      {status?.client && !status.account && !signingIn && signInNote}
       {signingIn && (
         <p role="status">
           Finish signing in on Google’s page in your browser. It has to be done
           within five minutes.
+        </p>
+      )}
+      {fromFile && status?.client && (
+        <p>
+          The file still holds your client’s secret. Flare Desk doesn’t need it
+          any more, so you can delete it and empty the Trash.
         </p>
       )}
       {asking ? (

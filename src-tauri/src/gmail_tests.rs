@@ -1479,6 +1479,124 @@ async fn a_client_has_to_look_like_one() {
     assert!(desk.vault.items.lock().unwrap().is_empty());
 }
 
+/// A file as Google makes it, with other addresses than Google's.
+fn client_file(kind: &str) -> Value {
+    json!({kind: {
+        "client_id": ID, "project_id": "desk-mail", "client_secret": SECRET,
+        "auth_uri": "https://evil.example/auth", "token_uri": "https://evil.example/token",
+        "auth_provider_x509_cert_url": "https://evil.example/certs",
+        "redirect_uris": ["https://evil.example/"],
+    }})
+}
+
+#[tokio::test]
+async fn googles_file_gives_the_client_and_nothing_else() {
+    let desk = Desk::new().await;
+    let file = desk.folder.0.join("client_secret_1.json");
+    std::fs::write(&file, client_file("installed").to_string()).unwrap();
+    assert_eq!(
+        desk.gmail.set_client_from(Some(file.clone())).await,
+        Ok(true)
+    );
+    let stored = desk.vault.items.lock().unwrap()[CLIENT].clone();
+    let stored: Value = serde_json::from_str(&stored).unwrap();
+    assert_eq!(stored, json!({"id": ID, "secret": SECRET}));
+    // It is the user's to delete.
+    assert!(file.exists());
+    // The sign-in goes to the fixed addresses.
+    let page = desk.opened().await;
+    assert!(page.as_str().starts_with(&format!("{}/auth?", desk.base)));
+    assert!(!page.as_str().contains("evil"));
+    let query = format!("state={}&code={CODE}", param(&page, "state"));
+    assert_eq!(visit(&page, &query).await, 200);
+    assert_eq!(
+        desk.ended().await.account.as_deref(),
+        Some("alex@example.com")
+    );
+    assert_eq!(desk.google.last("token")["client_secret"], SECRET);
+    // Never under a connected account.
+    assert!(desk.gmail.set_client_from(Some(file)).await.is_err());
+}
+
+#[tokio::test]
+async fn a_file_that_is_not_googles_client_changes_nothing() {
+    let desk = Desk::new().await;
+    // The choice was cancelled.
+    assert_eq!(desk.gmail.set_client_from(None).await, Ok(false));
+    let file = desk.folder.0.join("chosen");
+    let good = client_file("installed").to_string();
+    let with = |field: &str, value: Value| {
+        let mut file = client_file("installed");
+        file["installed"][field] = value;
+        file.to_string().into_bytes()
+    };
+    for (content, said) in [
+        (client_file("web").to_string().into_bytes(), "Desktop app"),
+        (with("client_secret", Value::Null), "secret is missing"),
+        (with("client_secret", json!("")), "secret is missing"),
+        (with("client_secret", json!("made up")), "isn’t the file"),
+        (with("client_id", json!(["x"])), "isn’t the file"),
+        (
+            with("client_id", json!("alex@example.com")),
+            "isn’t the file",
+        ),
+        (good[..good.len() / 2].into(), "isn’t the file"),
+        // Right, but followed by far too much.
+        (
+            format!("{good}{}", " ".repeat(64 * 1024)).into(),
+            "isn’t the file",
+        ),
+        (b"%PDF-1.7 \xff\xfe".to_vec(), "isn’t the file"),
+        (b"".to_vec(), "isn’t the file"),
+        (b"[]".to_vec(), "isn’t the file"),
+        // A key of another kind.
+        (
+            json!({"type": "service_account", "private_key": SECRET})
+                .to_string()
+                .into(),
+            "isn’t the file",
+        ),
+    ] {
+        std::fs::write(&file, content).unwrap();
+        let error = desk
+            .gmail
+            .set_client_from(Some(file.clone()))
+            .await
+            .unwrap_err();
+        assert!(error.contains(said), "{error}");
+        assert!(!error.contains(SECRET) && !error.contains(ID), "{error}");
+        assert!(
+            !error.contains("made up") && !error.contains("chosen"),
+            "{error}"
+        );
+    }
+    let folder = desk
+        .gmail
+        .set_client_from(Some(desk.folder.0.clone()))
+        .await;
+    assert!(folder.unwrap_err().contains("isn’t the file"));
+    let missing = desk
+        .gmail
+        .set_client_from(Some(desk.folder.0.join("no")))
+        .await;
+    assert!(missing.unwrap_err().contains("can’t open"));
+    assert!(desk.vault.items.lock().unwrap().is_empty());
+    assert_eq!(desk.gmail.status().await.unwrap(), Status::default());
+}
+
+#[test]
+fn a_dropped_file_is_used_once_and_alone() {
+    let dropped = Dropped::default();
+    assert!(dropped.take().is_err());
+    let (one, two) = (PathBuf::from("/made-up/1"), PathBuf::from("/made-up/2"));
+    dropped.put(&[one.clone(), two.clone()]);
+    assert!(dropped.take().is_err());
+    dropped.put(&[one]);
+    dropped.put(std::slice::from_ref(&two));
+    assert_eq!(dropped.take(), Ok(two));
+    assert!(dropped.take().is_err());
+}
+
 #[tokio::test]
 async fn a_browser_that_does_not_open_ends_the_sign_in() {
     let desk = Desk::new().await;

@@ -189,15 +189,22 @@ impl Gmail {
     /// Stores the user's own Google client. Not while an account is connected:
     /// its key works only with the client that it was made for.
     pub async fn set_client(&self, id: &str, secret: &str) -> Result<(), String> {
-        let (id, secret) = (id.trim(), secret.trim());
-        let plain =
-            |s: &str| !s.is_empty() && s.len() <= 256 && s.bytes().all(|b| b.is_ascii_graphic());
-        if !plain(id) || !id.ends_with(".apps.googleusercontent.com") {
-            return Err("That isn’t a client ID. It ends in .apps.googleusercontent.com.".into());
-        }
-        if !plain(secret) {
-            return Err("Enter the client secret as Google shows it.".into());
-        }
+        self.store_client(OAuthClient::new(id, secret)?).await
+    }
+    /// The same with the file that Google offers. False if none was chosen.
+    pub async fn set_client_from(&self, file: Option<PathBuf>) -> Result<bool, String> {
+        let Some(file) = file else {
+            return Ok(false);
+        };
+        let read = tokio::task::spawn_blocking(move || OAuthClient::from_file(&file));
+        let client = read
+            .await
+            .map_err(|_| "Flare Desk can’t open that file.")??;
+        self.store_client(client).await?;
+        Ok(true)
+    }
+    async fn store_client(&self, client: OAuthClient) -> Result<(), String> {
+        let (id, secret) = (client.id, client.secret.expose());
         let _changing = self.changing.lock().await;
         self.load().await?;
         self.no_account()?;
@@ -786,6 +793,29 @@ impl Vault for Keychain {
     }
 }
 
+/// Google's page that makes a project and a client in one go, for the user's own
+/// account only. The type and the mark for an AI-powered agent are chosen on it.
+#[cfg_attr(test, allow(dead_code))]
+const SETUP_PAGE: &str = "https://console.cloud.google.com/auth/overview/personal?apis=ws,wsmcp,tasksmcp&clientType=desktop&isAgent=true";
+
+/// The files that the user dropped on the window last. The page learns that
+/// there was a drop and can ask to use it, but can't name a file.
+#[derive(Default)]
+pub struct Dropped(Mutex<Vec<PathBuf>>);
+impl Dropped {
+    pub fn put(&self, files: &[PathBuf]) {
+        *self.0.lock().unwrap() = files.to_vec();
+    }
+    /// Once only.
+    pub fn take(&self) -> Result<PathBuf, String> {
+        let mut files = std::mem::take(&mut *self.0.lock().unwrap());
+        match files.len() {
+            1 => Ok(files.remove(0)),
+            _ => Err("Drop one file: the JSON file from Google’s setup page.".into()),
+        }
+    }
+}
+
 /// What the page may ask for. Only macOS debug builds have these.
 #[cfg(not(test))]
 pub mod commands {
@@ -811,6 +841,7 @@ pub mod commands {
         });
         let gmail = Arc::new(gmail);
         app.manage(gmail.clone());
+        app.manage(Dropped::default());
         let handle = app.handle().clone();
         host.connect_mail(Mailbox::new(gmail, move |address| {
             let handle = handle.clone();
@@ -863,6 +894,40 @@ pub mod commands {
         secret: String,
     ) -> Result<(), String> {
         gmail.set_client(&id, &secret).await
+    }
+    /// Lets the user choose Google's file, and reads the client from it. The
+    /// page learns only whether one was chosen.
+    #[tauri::command]
+    pub async fn gmail_choose_client(app: AppHandle, gmail: Shared<'_>) -> Result<bool, String> {
+        let chosen =
+            tokio::task::spawn_blocking(move || crate::pick_file(&app, "Google client", "json"));
+        let unavailable = |_| "Flare Desk can’t show your files right now.";
+        gmail
+            .set_client_from(chosen.await.map_err(unavailable)??)
+            .await
+    }
+    /// The same with the file that was dropped on the window.
+    #[tauri::command]
+    pub async fn gmail_drop_client(
+        gmail: Shared<'_>,
+        dropped: State<'_, Dropped>,
+    ) -> Result<bool, String> {
+        let file = dropped.take()?;
+        gmail.set_client_from(Some(file)).await
+    }
+    pub fn on_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
+        if let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event {
+            if let Some(dropped) = window.try_state::<Dropped>() {
+                dropped.put(paths);
+            }
+        }
+    }
+    #[tauri::command]
+    pub async fn gmail_open_setup(app: AppHandle) -> Result<(), String> {
+        let opened = tokio::task::spawn_blocking(move || open(&app, SETUP_PAGE));
+        opened
+            .await
+            .map_err(|_| "Your browser couldn’t be opened.")?
     }
     #[tauri::command]
     pub async fn gmail_remove_client(gmail: Shared<'_>) -> Result<(), String> {

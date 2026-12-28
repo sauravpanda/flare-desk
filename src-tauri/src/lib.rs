@@ -318,6 +318,20 @@ fn picked(path: Option<FilePath>) -> Result<Option<PathBuf>, String> {
     })
     .transpose()
 }
+/// Lets the user pick one file for the host to read. It takes its turn with the
+/// questions that only the user may answer: it fails while one is open, and
+/// none comes until it is closed and a moment has passed.
+#[cfg(all(target_os = "macos", debug_assertions, not(test)))]
+fn pick_file(
+    app: &tauri::AppHandle,
+    kind: &str,
+    extension: &str,
+) -> Result<Option<PathBuf>, String> {
+    phones::alone(false, || {
+        let dialog = app.dialog().file().add_filter(kind, &[extension]);
+        picked(dialog.blocking_pick_file())
+    })?
+}
 /// Saves the history to a file the user picks. The host opens the dialog, so
 /// the page never names a path to write. Returns false when it was cancelled.
 #[tauri::command]
@@ -580,6 +594,12 @@ pub fn run() {
             #[cfg(all(target_os = "macos", debug_assertions, not(test)))]
             gmail::commands::gmail_set_client,
             #[cfg(all(target_os = "macos", debug_assertions, not(test)))]
+            gmail::commands::gmail_choose_client,
+            #[cfg(all(target_os = "macos", debug_assertions, not(test)))]
+            gmail::commands::gmail_drop_client,
+            #[cfg(all(target_os = "macos", debug_assertions, not(test)))]
+            gmail::commands::gmail_open_setup,
+            #[cfg(all(target_os = "macos", debug_assertions, not(test)))]
             gmail::commands::gmail_remove_client,
             #[cfg(all(target_os = "macos", debug_assertions, not(test)))]
             gmail::commands::gmail_sign_in,
@@ -685,6 +705,8 @@ fn working(managed: &ManagedHost) -> bool {
 // host (and its worker) alive and the window reachable from the taskbar/dock.
 #[cfg(desktop)]
 fn on_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
+    #[cfg(all(target_os = "macos", debug_assertions, not(test)))]
+    gmail::commands::on_window_event(window, event);
     if let tauri::WindowEvent::CloseRequested { api, .. } = event {
         if working(&window.state::<ManagedHost>()) {
             api.prevent_close();
