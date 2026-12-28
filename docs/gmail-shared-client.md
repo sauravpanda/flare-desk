@@ -1,6 +1,6 @@
 # A Google client for everyone
 
-Without a Google client in the app, every user has to [make their own](gmail-setup.md). A build can carry one instead. Then Settings shows only **Connect Gmail**. There is no such client yet. This page says how a build gets one, and what Google asks of its owner first.
+Without a Google client in the app, every user has to [make their own](gmail-setup.md). A build can carry one instead. Then **Connect Gmail** in Settings is all they need. There is no such client yet. This page says how a build gets one, and what Google asks of its owner first.
 
 Google's pages were read on 28 December 2026. This is a reading by a developer, not legal advice.
 
@@ -15,8 +15,8 @@ Set both variables when building:
 
 - **Never commit them.** Google's [terms](https://developers.google.com/terms) say: "Developer credentials may not be embedded in open source projects." They belong in the secret store of whatever makes the builds.
 - With neither, the app leads the user through making a client. With only one, or an ID in another form, Gmail is off, and the terminal says why.
-- A user's own client in the Keychain is used first. After **Remove client**, the build's is used.
-- A sign-in works only with the client that it was made with. After a build with another client, the user has to disconnect and connect again.
+- A user's own client in the Keychain is used first. Settings offers to set one, folded away under **Connect Gmail**. After **Remove client**, the build's is used.
+- A sign-in works only with the client that it was made with. With a build that carries another client, Settings asks the user to sign in again. With one that carries none, they have to disconnect, which also removes the answers from their mail.
 - Gmail is still in debug builds for macOS only. This doesn't change that.
 
 **Anyone can read the secret out of the finished app.** Google expects that of desktop apps: it is ["obviously not treated as a secret"](https://developers.google.com/identity/protocols/oauth2#installed). The sign-in is protected by PKCE and the listener on this Mac. But somebody could make another app that passes for this one on Google's page, or use up its quota.

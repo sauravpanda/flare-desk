@@ -92,14 +92,13 @@ class FakeHost {
     this.calls.push({ command, args });
     if (this.failing[command]) throw this.failing[command];
     switch (command) {
-      case "plugin:dialog|open":
-        return this.picked;
-      case "desk_grant_folder": {
+      case "desk_share_folder": {
+        if (!this.picked) return null;
         const grant = {
           id: `grant-${this.snapshot.grants.length + 1}`,
           device: "desktop",
-          root: args.path,
-          label: args.path.split("/").pop(),
+          root: this.picked,
+          label: this.picked.split("/").pop(),
           createdAt: 1,
           revokedAt: null,
         };
@@ -505,10 +504,8 @@ test.describe("sharing a folder", () => {
   }) => {
     await host.attach(page);
     await shareFolder(page);
-    expect(host.sent("plugin:dialog|open")).toEqual([
-      { options: expect.objectContaining({ directory: true }) },
-    ]);
-    expect(host.sent("desk_grant_folder")).toEqual([{ path: root }]);
+    // The host lets the user choose it. The page names no folder.
+    expect(host.sent("desk_share_folder")).toEqual([{}]);
     await expect(page.getByTitle(root)).toHaveText("Garden");
     await expect(composer(page)).toHaveAttribute(
       "placeholder",
@@ -537,18 +534,18 @@ test.describe("sharing a folder", () => {
     host.picked = null;
     await host.attach(page);
     await page.getByRole("button", { name: "Share folder" }).click();
-    await expect.poll(() => host.sent("plugin:dialog|open").length).toBe(1);
+    await expect.poll(() => host.sent("desk_share_folder").length).toBe(1);
     await expect(
       page.getByRole("button", { name: "Share folder" }),
     ).toBeEnabled();
-    expect(host.sent("desk_grant_folder")).toEqual([]);
+    expect(host.snapshot.grants).toEqual([]);
     await expect(page.getByRole("alert")).toHaveCount(0);
   });
 
   test("explains a folder that can't be shared", async ({ page }) => {
     const reason = "Share a specific folder, not the whole disk.";
     host.picked = "/";
-    host.failing.desk_grant_folder = reason;
+    host.failing.desk_share_folder = reason;
     await host.attach(page);
     await page.getByRole("button", { name: "Share folder" }).click();
     await expect(page.getByRole("alert")).toContainText(reason);
@@ -563,7 +560,7 @@ test.describe("sharing a folder", () => {
     await host.attach(page);
     await ask(page, "Hello");
     await expect(page.getByText("Answered without the folder.")).toBeVisible();
-    host.failing.desk_grant_folder = "Choose a folder on this device.";
+    host.failing.desk_share_folder = "Choose a folder on this device.";
     await page.getByRole("button", { name: "Share folder" }).click();
     await expect(page.getByRole("alert")).toContainText("Choose a folder");
     await expect(page.getByRole("button", { name: "Retry" })).toHaveCount(0);
@@ -579,7 +576,7 @@ test.describe("sharing a folder", () => {
     await ask(page, "Hello");
     await expect(page.getByText("Answered without the folder.")).toBeVisible();
     Object.assign(host.task, { state: "failed", error: "Flare stopped." });
-    host.failing.desk_grant_folder = "Choose a folder on this device.";
+    host.failing.desk_share_folder = "Choose a folder on this device.";
     await page.getByRole("button", { name: "Share folder" }).click();
     await expect(page.getByRole("alert")).toContainText("Choose a folder");
     await expect(page.getByRole("button", { name: "Retry" })).toHaveCount(0);

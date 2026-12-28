@@ -85,12 +85,18 @@ class FakeHost {
     // Asked when Settings opens; not a user action either.
     if (command === "phones_status" || command === "gmail_status") return null;
     this.calls.push(command);
+    if (command === "desk_choose_file") return this.choose(args.part);
+    if (command === "desk_use_file") return args.path;
+    if (command === "desk_check_model")
+      return { name: "Own", bytes: 1e9, contextTokens: 2048, threads: null };
     if (command === "desk_settings") this.settings = args.settings;
     if (command === "desk_repair_model" && this.repairError)
       throw this.repairError;
     if (command === "desk_delete_model")
       this.update({ installed: null, damaged: null });
   }
+  /** What the user does when the host lets them choose a file. */
+  choose: (part: string) => string | null = () => null;
   update(change: object) {
     this.entry = { ...this.entry, ...change };
   }
@@ -244,4 +250,31 @@ test("saving Settings keeps the model's name", async ({ page }) => {
   await save.click();
   await expect.poll(() => host.calls).toContain("desk_settings");
   expect(host.settings.model).toBe("own");
+});
+
+test("the host lets the user choose a model file of their own", async ({
+  page,
+}) => {
+  const host = new FakeHost(page);
+  await host.open();
+  await page.getByText("Use your own model file").click();
+  const field = page.locator(".native-model");
+  const model = field.getByRole("button").nth(0);
+  const said = field.getByRole("status");
+  const before = await model.textContent();
+  await model.click();
+  await expect.poll(() => host.calls).toContain("desk_choose_file");
+  await expect(model).toHaveText(before!);
+  expect(host.calls).not.toContain("desk_use_file");
+  host.choose = () => {
+    throw "Another window of Flare Desk is waiting for you.";
+  };
+  await model.click();
+  await expect(said).toContainText("Another window");
+  await expect(model).toBeEnabled();
+  host.choose = (part) => `/Users/test/${part}.file`;
+  await model.click();
+  await expect(model).toHaveText("model.file");
+  await field.getByRole("button").nth(1).click();
+  await expect(said).toContainText("Ready: Own");
 });

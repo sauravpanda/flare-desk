@@ -2,14 +2,12 @@
 //! can start a pairing and remove a phone, but only the user can let one in:
 //! the question is a system dialog that the host opens and the page can't
 //! answer.
+use crate::dialogs::{alone, WINDOW};
 use crate::gateway::{Answer, ApprovingQuestion, PairingQuestion, PhoneAccess, PhoneStatus, Setup};
 use crate::phone_folders::FolderQuestion;
 use qrcode::{Color, EcLevel, QrCode};
 use serde::Serialize;
-use std::{
-    sync::{Arc, Mutex, TryLockError},
-    time::{Duration, Instant},
-};
+use std::sync::Arc;
 use tauri::{AppHandle, Manager};
 use tauri_plugin_dialog::{
     DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult,
@@ -144,8 +142,6 @@ fn draw(text: &str) -> Result<(usize, String), String> {
     Ok((size, path))
 }
 
-/// The label that Tauri gives the app's only window.
-const WINDOW: &str = "main";
 const REFUSE: &str = "Don’t Allow";
 const ALLOW: &str = "Allow";
 const CANCEL: &str = "Cancel";
@@ -234,31 +230,6 @@ fn folder_message(question: &FolderQuestion) -> String {
 fn spaced(digits: &str) -> String {
     let (first, last) = digits.split_at(digits.len() / 2);
     format!("{first} {last}")
-}
-/// Between two dialogs. The second click of a double click on one must not press
-/// a button of the next, which is in the same place.
-const PAUSE: Duration = Duration::from_millis(1500);
-/// Shows one dialog at a time, whatever it asks, with a pause after each. If
-/// another one is open, it waits for that or fails.
-pub(crate) fn alone<T>(wait: bool, show: impl FnOnce() -> T) -> Result<T, String> {
-    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
-    let mut last = if wait {
-        LAST.lock().unwrap_or_else(|e| e.into_inner())
-    } else {
-        match LAST.try_lock() {
-            Ok(last) => last,
-            Err(TryLockError::Poisoned(e)) => e.into_inner(),
-            Err(TryLockError::WouldBlock) => {
-                return Err("Answer the question that is already open first.".into())
-            }
-        }
-    };
-    if let Some(closed) = *last {
-        std::thread::sleep(PAUSE.saturating_sub(closed.elapsed()));
-    }
-    let answer = show();
-    *last = Some(Instant::now());
-    Ok(answer)
 }
 /// Asks a question that only the Allow button answers with yes. It belongs to
 /// Desk's window. Without one, macOS would show it from another process, where it
@@ -422,44 +393,6 @@ mod tests {
         let gmail = include_str!("gmail.rs");
         assert_eq!(gmail.matches("crate::phones::allowed(").count(), 1);
         assert!(!gmail.contains("blocking_show") && !gmail.contains("tauri_plugin_dialog"));
-    }
-    /// Gmail's file picker is a sheet on the same window as the questions.
-    #[test]
-    fn a_file_picker_never_comes_with_a_question() {
-        let gmail = include_str!("gmail.rs");
-        assert_eq!(gmail.matches("crate::pick_file(").count(), 1);
-        assert!(!gmail.contains(".dialog()") && !gmail.contains("blocking_pick"));
-        let shell = include_str!("lib.rs");
-        let (_, pick) = shell.split_once("\nfn pick_file(").unwrap();
-        let pick = pick.split("\n}").next().unwrap();
-        let (before, _) = pick.split_once(".blocking_pick_file(").unwrap();
-        // Refused while a question is open, instead of waiting behind it.
-        assert!(before.contains("phones::alone(false, "), "{pick}");
-    }
-    #[test]
-    fn dialogs_come_one_after_another_with_a_pause() {
-        let (tell, told) = std::sync::mpsc::channel();
-        let (close, closed) = std::sync::mpsc::channel::<()>();
-        let first = std::thread::spawn(move || {
-            alone(true, || {
-                tell.send(()).unwrap();
-                closed.recv().unwrap();
-                Instant::now()
-            })
-        });
-        told.recv().unwrap();
-        // The page's question doesn't wait. A phone that is being paired does.
-        assert!(alone(false, || ()).is_err());
-        let second = std::thread::spawn(|| alone(true, Instant::now));
-        std::thread::sleep(Duration::from_millis(50));
-        assert!(!second.is_finished());
-        close.send(()).unwrap();
-        let ended = first.join().unwrap().unwrap();
-        let shown = second.join().unwrap().unwrap();
-        assert!(shown.duration_since(ended) >= PAUSE);
-        // Also when the question comes after the other one was closed.
-        let next = alone(false, Instant::now).unwrap();
-        assert!(next.duration_since(shown) >= PAUSE);
     }
     #[test]
     fn the_question_names_the_phone_its_login_and_the_digits() {

@@ -9,6 +9,7 @@ mod contract;
 #[allow(dead_code)]
 mod devices;
 mod diagnostics;
+mod dialogs;
 mod export;
 // Phone access isn't finished, so release builds don't contain its server. In a
 // debug build it also needs the developer switch below.
@@ -76,7 +77,6 @@ use models::{Downloads, ModelsView};
 use runtime::{FlareNative, ModelFiles, ModelInfo};
 use std::{path::PathBuf, sync::Arc};
 use tauri::{Emitter, Manager};
-use tauri_plugin_dialog::{DialogExt, FilePath};
 
 // Keep the UI available to explain startup/storage errors without overwriting data.
 struct ManagedHost(Result<Arc<Host>, String>);
@@ -129,6 +129,38 @@ async fn desk_check_model(
             tokenizer: local_path(&tokenizer_path)?,
         })
         .await
+}
+#[derive(Clone, Copy, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum ModelPart {
+    Model,
+    Tokenizer,
+}
+/// Lets the user choose a file of their own model. Nothing if they cancelled.
+#[tauri::command]
+async fn desk_choose_file(
+    app: tauri::AppHandle,
+    part: ModelPart,
+) -> Result<Option<String>, String> {
+    let (title, kind, extension) = match part {
+        ModelPart::Model => ("Choose a GGUF model", "GGUF model", "gguf"),
+        ModelPart::Tokenizer => ("Choose tokenizer.json", "Tokenizer", "json"),
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = dialogs::choose(&app, |dialog| {
+            let dialog = dialog.set_title(title);
+            // iOS and Android have no file type for .gguf, so it would be hidden.
+            let dialog = if cfg!(desktop) {
+                dialog.add_filter(kind, &[extension])
+            } else {
+                dialog
+            };
+            dialog.blocking_pick_file()
+        });
+        Ok(path?.map(|path| path.to_string_lossy().into_owned()))
+    })
+    .await
+    .map_err(|_| "Flare Desk can't show your files right now.".to_string())?
 }
 /// Resolves a file the user picked into a path the engine can keep opening.
 /// Phones hand the app a temporary copy, so mobile imports it into the app's
@@ -258,11 +290,26 @@ fn desk_settings(host: tauri::State<ManagedHost>, settings: Settings) -> Result<
 fn desk_delete(host: tauri::State<ManagedHost>, conversation_id: String) -> Result<bool, String> {
     host.get()?.store.lock().unwrap().delete(&conversation_id)
 }
-/// Shares a folder the user picked with the file tools, on this device only.
+/// Lets the user choose a folder and shares it with the file tools, on this
+/// device only. The page can't name one. Nothing if they cancelled.
+#[cfg(desktop)]
 #[tauri::command]
-fn desk_grant_folder(host: tauri::State<ManagedHost>, path: String) -> Result<Grant, String> {
-    let path = local_path(&path)?;
-    host.get()?.grant_folder(&path.to_string_lossy())
+async fn desk_share_folder(
+    app: tauri::AppHandle,
+    host: tauri::State<'_, ManagedHost>,
+) -> Result<Option<Grant>, String> {
+    let host = host.get()?.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = dialogs::choose(&app, |dialog| {
+            let dialog = dialog.set_title("Share a folder with Flare");
+            dialog.blocking_pick_folder()
+        });
+        path?
+            .map(|path| host.grant_folder(&path.to_string_lossy()))
+            .transpose()
+    })
+    .await
+    .map_err(|_| "The folder couldn't be shared.".to_string())?
 }
 #[tauri::command]
 fn desk_revoke_grant(host: tauri::State<ManagedHost>, grant_id: String) -> Result<(), String> {
@@ -311,27 +358,6 @@ fn desk_note_draft(
 fn desk_save_note(host: tauri::State<ManagedHost>, input: SaveNote) -> Result<Task, String> {
     host.get()?.save_note(input)
 }
-fn picked(path: Option<FilePath>) -> Result<Option<PathBuf>, String> {
-    path.map(|path| {
-        path.into_path()
-            .map_err(|_| "Choose a file on this device.".into())
-    })
-    .transpose()
-}
-/// Lets the user pick one file for the host to read. It takes its turn with the
-/// questions that only the user may answer: it fails while one is open, and
-/// none comes until it is closed and a moment has passed.
-#[cfg(all(target_os = "macos", debug_assertions, not(test)))]
-fn pick_file(
-    app: &tauri::AppHandle,
-    kind: &str,
-    extension: &str,
-) -> Result<Option<PathBuf>, String> {
-    phones::alone(false, || {
-        let dialog = app.dialog().file().add_filter(kind, &[extension]);
-        picked(dialog.blocking_pick_file())
-    })?
-}
 /// Saves the history to a file the user picks. The host opens the dialog, so
 /// the page never names a path to write. Returns false when it was cancelled.
 #[tauri::command]
@@ -341,11 +367,13 @@ async fn desk_export(
 ) -> Result<bool, String> {
     let host = host.get()?.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let dialog = app.dialog().file();
-        let dialog = dialog
-            .set_file_name("flare-desk-export.json")
-            .add_filter("Flare Desk export", &["json"]);
-        let Some(path) = picked(dialog.blocking_save_file())? else {
+        let path = dialogs::choose(&app, |dialog| {
+            dialog
+                .set_file_name("flare-desk-export.json")
+                .add_filter("Flare Desk export", &["json"])
+                .blocking_save_file()
+        });
+        let Some(path) = path? else {
             return Ok(false);
         };
         let file = export::export(&host.store.lock().unwrap())?;
@@ -365,9 +393,11 @@ async fn desk_import(
 ) -> Result<Option<export::ImportReport>, String> {
     let host = host.get()?.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let dialog = app.dialog().file();
-        let dialog = dialog.add_filter("Flare Desk export", &["json"]);
-        let Some(path) = picked(dialog.blocking_pick_file())? else {
+        let path = dialogs::choose(&app, |dialog| {
+            let dialog = dialog.add_filter("Flare Desk export", &["json"]);
+            dialog.blocking_pick_file()
+        });
+        let Some(path) = path? else {
             return Ok(None);
         };
         let file = export::parse(&export::read_file(&path)?)?;
@@ -399,11 +429,13 @@ async fn desk_save_diagnostics(app: tauri::AppHandle, text: String) -> Result<bo
         return Err("The report is too large to save.".into());
     }
     tauri::async_runtime::spawn_blocking(move || {
-        let dialog = app.dialog().file();
-        let dialog = dialog
-            .set_file_name("flare-desk-diagnostics.json")
-            .add_filter("Diagnostic report", &["json"]);
-        let Some(path) = picked(dialog.blocking_save_file())? else {
+        let path = dialogs::choose(&app, |dialog| {
+            dialog
+                .set_file_name("flare-desk-diagnostics.json")
+                .add_filter("Diagnostic report", &["json"])
+                .blocking_save_file()
+        });
+        let Some(path) = path? else {
             return Ok(false);
         };
         export::write_file(&path, text.as_bytes())?;
@@ -536,7 +568,8 @@ pub fn run() {
             desk_cancel,
             desk_settings,
             desk_delete,
-            desk_grant_folder,
+            #[cfg(desktop)]
+            desk_share_folder,
             desk_revoke_grant,
             desk_approve,
             desk_deny,
@@ -549,6 +582,7 @@ pub fn run() {
             desk_diagnostics,
             desk_save_diagnostics,
             desk_check_model,
+            desk_choose_file,
             desk_use_file,
             desk_models,
             desk_download_model,

@@ -1,6 +1,6 @@
 # Connecting your Gmail
 
-Flare Desk on your Mac can read your mail through a small Google Cloud project of your own. Settings leads you through it in a few minutes, and it costs nothing. Only debug builds of the app for macOS have Gmail so far. [Reading Gmail](gmail.md) says what the app does with your mail. If Settings shows only **Connect Gmail**, your build [carries a client](gmail-shared-client.md), and you can start with the sign-in in step 2.
+Flare Desk on your Mac can read your mail through a small Google Cloud project of your own. Settings leads you through it in a few minutes, and it costs nothing. Only debug builds of the app for macOS have Gmail so far. [Reading Gmail](gmail.md) says what the app does with your mail. If Settings shows **Connect Gmail** right away, your build [carries a client](gmail-shared-client.md), and you can start with the sign-in in step 2.
 
 **Not yet tried with a real account.** Google's pages are described as its documentation had them on 28 December 2026. Steps marked with † are ones that it doesn't fully describe.
 

@@ -183,8 +183,11 @@ export interface DeskHost {
   saveSettings(settings: Settings): Promise<void>;
   /** Not true if parts of its text may be in the storage until a restart. */
   deleteConversation(id: string): Promise<boolean>;
-  /** Shares a folder with the file tools on this device. */
-  grantFolder(path: string): Promise<Grant>;
+  /**
+   * Lets the user choose a folder and shares it with the file tools on this
+   * device. Null if they cancelled.
+   */
+  shareFolder(): Promise<Grant | null>;
   revokeGrant(grantId: string): Promise<void>;
   /** Decides a pending action; approving resumes the task. */
   approve(approvalId: string): Promise<void>;
