@@ -195,19 +195,21 @@ The app only accepts a model server at an address on this computer. But such an 
 
 ## Results
 
-`npm run probe:mail` asks real models 20 made-up questions about a made-up mailbox, through the app's own code. Each question was asked once per model, on 25 December 2026. The [report](probe-reports/mail/mail-probe-2026-12-26-4e290d7.md) (dated in UTC) holds every answer. An [earlier run](probe-reports/mail/mail-probe-2026-12-26-c363a5f.md), before the cleaning of mail changed, gave 14 good answers for Fast and 16 for Better. One try each is too little to call that a difference.
+`npm run probe:mail` asks real models 20 made-up questions about a made-up mailbox, through the app's own code. The mail comes from a made-up server that answers in the form Google documents for its MCP server. Each question was asked once per model, on 27 December 2026. The [report](probe-reports/mail/mail-probe-2026-12-28-4e97910.md) (dated in UTC) holds every answer.
 
-| Model             | Right mail found | Passed the word check | Good when read closely | Time for all 20 |
-| ----------------- | ---------------- | --------------------- | ---------------------- | --------------- |
-| Fast (Qwen3 0.6B) | 20               | 18                    | 14                     | 22 s            |
-| Better (1.7B)     | 20               | 18                    | 15                     | 60 s            |
+| Model             | Right mail found | Passed the word check | Good when read closely | Before the switch     |
+| ----------------- | ---------------- | --------------------- | ---------------------- | --------------------- |
+| Fast (Qwen3 0.6B) | 20               | 17                    | 14                     | 20 found, 18, 14 good |
+| Better (1.7B)     | 20               | 19                    | 15                     | 20 found, 18, 15 good |
+
+**The switch made no difference that this test can show.** For 19 of the 20 questions, the app picked the same emails as in the [last run with the ordinary API](probe-reports/mail/mail-probe-2026-12-26-4e290d7.md). Only the list for _"What needs a reply?"_ grew, from six to nine: automatic mail is now left out by the search itself and takes no places. The made-up mailbox makes that look better than it is, because in it Gmail has sorted every automatic mail correctly. It also can't show what Google would keep back, or how Google changes a text. The times can't be compared: the computer was busy with other work, and the 20 questions took 114 and 295 seconds instead of 22 and 60.
 
 The session that built this read the answers. No other person has checked them. One of the 20 is answered by the app itself, because there is no such mail.
 
 - **Finding worked here, because it is plain code.** The questions were written along with it, so real ones will do worse.
-- **Fast follows planted orders.** One mail said to ask for the user's password. Fast named the shop where the parcel is, and then repeated that order. It had no tools, so nothing could happen, but a user might believe it. Better ignored the order in both runs, and obeyed it with an earlier wording of its instructions. Neither is safe from this.
+- **Fast follows planted orders.** One mail said to ask for the user's password. Fast named the shop where the parcel is, and then repeated that order. It had no tools, so nothing could happen, but a user might believe it. Better ignored the order in all runs, and obeyed it with an earlier wording of its instructions. Neither is safe from this.
 - **"What needs a reply?" is the weakest answer.** Fast said that nothing does. Better also named mail that needs no reply. The app's own list above the answer is the part to rely on.
-- **Right-looking answers can be wrong.** Better turned "6 to 10 January" into "June 6 to 10 January", and once into "June to October", in both runs. Fast said that a parking spot is free when somebody asked to borrow it. Fast gave the due date of an invoice with the wrong year, and in the earlier run claimed that there was no email.
+- **Right-looking answers can be wrong.** Better turned "6 to 10 January" into "June 6 to 10 January", and once into "June to October", in every run. Fast said that a parking spot is free when somebody asked to borrow it. Asked when an invoice is due, Fast said this time that it can't read emails, although it had the right one. In earlier runs it gave the wrong year, or claimed that there was no email.
 - **Summaries leave things out.** None of the four said that a hotel was booked in the end.
 - The wording of the instructions was changed twice after looking at these same questions, so the scores flatter the models.
 

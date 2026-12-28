@@ -99,18 +99,7 @@ There are two addresses. `/mcp/v1self` doesn't offer the tools that send or forw
 | Signing in, signing out, ending access | The same sign-in service, so our code should stay                                                                                                                                                     |
 | Opening an email in Gmail              | Better. Each message comes with a documented link, where we build one ourselves today. The app has to check that it leads to Gmail                                                                    |
 
-**What happens to our code** (estimates, without tests: 300 to 500 changed lines out of about 3,700)
-
-| Part                                                                       | Change                                                                       |
-| -------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
-| Keychain, disconnect, clearing answers, the phone rule, the screens        | Stays                                                                        |
-| From question to search, cleaning HTML, quotes and links, the model's step | Stays, apart from choosing a message within a conversation and "newsletters" |
-| Signing in (`gmail_auth.rs`)                                               | Small: one more permission, and the address comes from the sign-in           |
-| Fetching (`gmail_api.rs`, 185 lines)                                       | Rewritten                                                                    |
-| Taking a message apart (about 130 of the 515 lines in `mail_text.rs`)      | Goes                                                                         |
-| Tests with a made-up Google, the setup guide, and the run with real models | Reworked and repeated. The tests are likely more work than the app's code    |
-
-It fits in one pull request. We wouldn't keep both ways in: that would be twice the code to check, and the old one may break the rules in five weeks.
+We don't keep both ways in: that would be twice the code to check, and the old one may break the rules from February.
 
 Google's [command-line tool](https://developers.google.com/workspace/guides/workspace-cli) is allowed as well. It would add a program from outside that holds its own sign-in, so it fits worse.
 
@@ -123,7 +112,6 @@ Google's [command-line tool](https://developers.google.com/workspace/guides/work
 - How often search leaves out mail that the user can see in Gmail, and whether it says so.
 - How long answers take.
 - What Google's page shows when the app asks for both permissions.
-- What "technical enforcement" does to an app that stays with the ordinary API. That shows only after 1 February.
 
 ## What was built
 
