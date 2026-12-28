@@ -9,7 +9,7 @@ use ring::rand::{SecureRandom, SystemRandom};
 use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::{fmt, time::Duration};
+use std::{fmt, io::Read, path::Path, time::Duration};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
@@ -93,6 +93,65 @@ impl fmt::Display for Problem {
 pub struct OAuthClient {
     pub id: String,
     pub secret: Secret,
+}
+/// Google's file with a client has about 500 bytes.
+const MAX_CLIENT_FILE: u64 = 64 * 1024;
+const WRONG_FILE: &str = "That isn’t the file with your Google client. Choose the JSON file that you downloaded from Google’s setup page.";
+/// What is used of Google's file. It also names Google's addresses, which are
+/// ignored: see `Google`.
+#[derive(Deserialize)]
+struct ClientFile {
+    installed: Option<Installed>,
+    web: Option<serde::de::IgnoredAny>,
+}
+#[derive(Deserialize)]
+struct Installed {
+    client_id: String,
+    client_secret: Option<String>,
+}
+impl OAuthClient {
+    /// Reads the file that Google offers for a new client. What is wrong with
+    /// it is said without anything from it.
+    pub fn from_file(path: &Path) -> Result<Self, String> {
+        let unreadable = |_| "Flare Desk can’t open that file.".to_string();
+        // Opening something else, such as a pipe, could wait for ever.
+        if !std::fs::metadata(path).map_err(unreadable)?.is_file() {
+            return Err(WRONG_FILE.into());
+        }
+        let mut read = Vec::new();
+        let file = std::fs::File::open(path).map_err(unreadable)?;
+        let mut file = file.take(MAX_CLIENT_FILE + 1);
+        file.read_to_end(&mut read).map_err(unreadable)?;
+        if read.len() as u64 > MAX_CLIENT_FILE {
+            return Err(WRONG_FILE.into());
+        }
+        let file: ClientFile = serde_json::from_slice(&read).map_err(|_| WRONG_FILE)?;
+        let Some(client) = file.installed else {
+            return Err(match file.web {
+                Some(_) => "This client is for a website, so Flare Desk can’t sign in with it. Make a new one on Google’s setup page, and choose Desktop app as the application type.",
+                None => WRONG_FILE,
+            }
+            .into());
+        };
+        let secret = client.client_secret.filter(|secret| !secret.is_empty());
+        let secret = secret.ok_or("The client secret is missing in this file. Google gives it only right after the client was made. Make a new client on Google’s setup page and download its file there.")?;
+        Self::new(&client.client_id, &secret).map_err(|_| WRONG_FILE.into())
+    }
+    pub fn new(id: &str, secret: &str) -> Result<Self, String> {
+        let (id, secret) = (id.trim(), secret.trim());
+        let plain =
+            |s: &str| !s.is_empty() && s.len() <= 256 && s.bytes().all(|b| b.is_ascii_graphic());
+        if !plain(id) || !id.ends_with(".apps.googleusercontent.com") {
+            return Err("That isn’t a client ID. It ends in .apps.googleusercontent.com.".into());
+        }
+        if !plain(secret) {
+            return Err("Enter the client secret as Google shows it.".into());
+        }
+        Ok(Self {
+            id: id.into(),
+            secret: Secret::new(secret),
+        })
+    }
 }
 /// Where Google is. Fixed in the code, so that nothing the user or a page
 /// enters can send a secret elsewhere.

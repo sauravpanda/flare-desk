@@ -580,6 +580,12 @@ pub fn run() {
             #[cfg(all(target_os = "macos", debug_assertions, not(test)))]
             gmail::commands::gmail_set_client,
             #[cfg(all(target_os = "macos", debug_assertions, not(test)))]
+            gmail::commands::gmail_choose_client,
+            #[cfg(all(target_os = "macos", debug_assertions, not(test)))]
+            gmail::commands::gmail_drop_client,
+            #[cfg(all(target_os = "macos", debug_assertions, not(test)))]
+            gmail::commands::gmail_open_setup,
+            #[cfg(all(target_os = "macos", debug_assertions, not(test)))]
             gmail::commands::gmail_remove_client,
             #[cfg(all(target_os = "macos", debug_assertions, not(test)))]
             gmail::commands::gmail_sign_in,
@@ -685,6 +691,8 @@ fn working(managed: &ManagedHost) -> bool {
 // host (and its worker) alive and the window reachable from the taskbar/dock.
 #[cfg(desktop)]
 fn on_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
+    #[cfg(all(target_os = "macos", debug_assertions, not(test)))]
+    gmail::commands::on_window_event(window, event);
     if let tauri::WindowEvent::CloseRequested { api, .. } = event {
         if working(&window.state::<ManagedHost>()) {
             api.prevent_close();

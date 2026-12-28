@@ -36,6 +36,8 @@ class Host {
   deleted = true;
   cleared = true;
   compacted = true;
+  /** The user chose a file, rather than cancelling. */
+  chosen = true;
   conversations: any[] = [];
   tasks: any[] = [];
   grants: any[] = [];
@@ -80,6 +82,10 @@ class Host {
       case "gmail_set_client":
         this.status.client = true;
         return;
+      case "gmail_choose_client":
+      case "gmail_drop_client":
+        if (this.chosen) this.status.client = true;
+        return this.chosen;
       case "gmail_remove_client":
         this.status.client = false;
         return;
@@ -158,8 +164,16 @@ class Host {
     await this.page.addInitScript(() => {
       (window as any).isTauri = true;
       (window as any).__TAURI_INTERNALS__ = {
-        transformCallback: () => 1,
+        transformCallback: (fn: unknown) => {
+          (window as any).callbacks ??= [];
+          return (window as any).callbacks.push(fn) - 1;
+        },
         invoke: async (command: string, args: any) => {
+          if (command === "plugin:event|listen") {
+            (window as any).listeners ??= {};
+            (window as any).listeners[args.event] = args.handler;
+            return 1;
+          }
           const result = await (window as any).gmailTestInvoke(command, args);
           if ("error" in result) throw result.error;
           return result.value ?? null;
@@ -174,30 +188,54 @@ class Host {
     await this.page.getByRole("button", { name: "Settings v0.1" }).click();
   }
 }
+/** What Tauri tells the page while a file is dragged. */
+const drag = (page: Page, what: "enter" | "leave" | "drop") =>
+  page.evaluate((event) => {
+    const { listeners, callbacks } = window as any;
+    callbacks[listeners[event]]({ event, id: 1, payload: {} });
+  }, `tauri://drag-${what}`);
 const section = (page: Page) => page.getByRole("region", { name: /^Gmail/ });
 
-test("connects with the user's own client and disconnects", async ({
-  page,
-}) => {
+test("connects with Google's file and disconnects", async ({ page }) => {
   const host = new Host(page);
   await host.open();
   const gmail = section(page);
-  const save = gmail.getByRole("button", { name: "Save client" });
-  await expect(save).toBeDisabled();
-  await gmail.getByLabel("Client ID").fill("1.apps.googleusercontent.com");
-  const secret = gmail.getByLabel("Client secret");
-  await expect(secret).toHaveAttribute("type", "password");
-  await secret.fill("made-up");
-  // Return saves the client, not the settings around it.
-  await secret.press("Enter");
-  const connect = gmail.getByRole("button", { name: "Connect Gmail" });
-  await expect(connect).toBeVisible();
-  expect(host.count("desk_settings")).toBe(0);
-  await expect(secret).toHaveCount(0);
+  await gmail.getByRole("button", { name: "Open Google’s setup page" }).click();
+  // The host knows the address.
+  await expect.poll(() => host.count("gmail_open_setup")).toBe(1);
+  const opened = host.calls.find((c) => c.command === "gmail_open_setup")!;
+  expect(opened.args).toEqual({});
+  await expect(gmail).toContainText("Desktop app");
+  await expect(gmail).toContainText("Use this client for an AI-powered agent");
+  // Before the sign-in, which follows at once.
+  await expect(gmail).toContainText("can’t send, change or delete mail");
+  await expect(gmail).toContainText("what a stranger writes can mislead");
+  const choose = gmail.getByRole("button", { name: "Choose file…" });
 
-  await connect.click();
+  // Nothing happens if the user chooses none.
+  host.chosen = false;
+  await choose.click();
+  await expect(choose).toBeEnabled();
+  expect(host.count("gmail_choose_client")).toBe(1);
+  expect(host.count("gmail_sign_in")).toBe(0);
+  await expect(gmail).not.toContainText("still holds your client’s secret");
+
+  // A wrong file is explained, and another one can be chosen.
+  host.refuse.gmail_choose_client = "This client is for a website.";
+  await choose.click();
+  await expect(gmail.getByRole("alert")).toContainText("for a website");
+  expect(host.count("gmail_sign_in")).toBe(0);
+  delete host.refuse.gmail_choose_client;
+
+  host.chosen = true;
+  await choose.click();
   await expect(gmail.getByRole("status")).toContainText("in your browser");
-  await expect(connect).toHaveCount(0);
+  await expect(gmail.getByRole("alert")).toHaveCount(0);
+  expect(host.count("gmail_sign_in")).toBe(1);
+  await expect(gmail).toContainText(
+    "The file still holds your client’s secret",
+  );
+  await expect(choose).toHaveCount(0);
   Object.assign(host.status, { signingIn: false, account: "alex@example.com" });
   await expect(gmail.getByText("alex@example.com")).toBeVisible();
 
@@ -208,7 +246,59 @@ test("connects with the user's own client and disconnects", async ({
   await expect(gmail.getByRole("status")).toHaveText(
     "Gmail is disconnected. Google ended the access.",
   );
-  await expect(connect).toBeVisible();
+  await expect(
+    gmail.getByRole("button", { name: "Connect Gmail" }),
+  ).toBeVisible();
+  await expect(gmail).toContainText("what a stranger writes can mislead");
+});
+
+test("takes a dropped file while it asks for one", async ({ page }) => {
+  const host = new Host(page);
+  await host.open();
+  const gmail = section(page);
+  const zone = gmail.locator(".gmail-drop");
+  await expect(zone).toBeVisible();
+  await drag(page, "enter");
+  await expect(zone).toHaveClass(/over/);
+  await drag(page, "leave");
+  await expect(zone).not.toHaveClass(/over/);
+  expect(host.count("gmail_drop_client")).toBe(0);
+  await drag(page, "drop");
+  await expect(gmail.getByRole("status")).toContainText("in your browser");
+  // The page passes on no path.
+  expect(
+    host.calls.find((c) => c.command === "gmail_drop_client")!.args,
+  ).toEqual({});
+  expect(host.count("gmail_sign_in")).toBe(1);
+  // Later ones aren't meant for it.
+  await drag(page, "drop");
+  expect(host.count("gmail_drop_client")).toBe(1);
+});
+
+test("connects with a pasted ID and secret", async ({ page }) => {
+  const host = new Host(page);
+  await host.open();
+  const gmail = section(page);
+  const id = gmail.getByLabel("Client ID");
+  await expect(id).toBeHidden();
+  await gmail.getByText("Paste the ID and secret instead").click();
+  const connect = gmail.getByRole("button", { name: "Connect Gmail" });
+  await expect(connect).toBeDisabled();
+  await id.fill("1.apps.googleusercontent.com");
+  const secret = gmail.getByLabel("Client secret");
+  await expect(secret).toHaveAttribute("type", "password");
+  await secret.fill("made-up");
+  // Return connects, and doesn't save the settings around it.
+  host.refuse.gmail_sign_in = "Your browser couldn’t be opened.";
+  await secret.press("Enter");
+  await expect(gmail.getByRole("alert")).toContainText("Your browser");
+  expect(host.count("gmail_set_client")).toBe(1);
+  expect(host.count("desk_settings")).toBe(0);
+  await expect(secret).toHaveCount(0);
+  await expect(gmail).not.toContainText("still holds your client’s secret");
+  delete host.refuse.gmail_sign_in;
+  await connect.click();
+  await expect(gmail.getByRole("status")).toContainText("in your browser");
 });
 
 test("says when Google didn't confirm the end of the access", async ({

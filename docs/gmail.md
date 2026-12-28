@@ -12,7 +12,7 @@ Every other choice is made below and can be changed in review.
 
 ## Summary
 
-- The user makes their own Google Cloud project and OAuth client, and enters its ID and secret in Settings. Nothing of it is in the repository.
+- The user makes their own Google Cloud project and OAuth client, and hands it to the app in Settings, as the file that Google offers for download. Nothing of it is in the repository.
 - Signing in happens on Google's page in the user's normal browser. The app asks for `gmail.readonly`, and for `openid email` to learn the account's address. Nothing else.
 - The Mac talks straight to Google. There is no server of ours.
 - The user turns Gmail on for a question. The app turns the question into a search, picks a few messages and cleans them. The model only reads the text and has no tools.
@@ -72,14 +72,14 @@ Answers and records stay until the user deletes the conversation or disconnects.
 
 ## Signing in
 
-1. The user enters the client ID and secret in Settings. The page passes them to the host and forgets them. The host stores them in the Keychain and never gives them back.
-2. **Connect Gmail** makes the host listen on `127.0.0.1` with a port that the system picks, make a random verifier, `state` and `nonce`, and open Google's page in the default browser.
+1. Settings opens [Google's setup page](https://support.google.com/cloud/answer/15544987), where the user makes a client and downloads it as a file. They choose the file in a system dialog or drop it on the window. The host reads it, so the secret never reaches the page. It takes at most 64 KB, uses only the ID and the secret of a desktop client, and stores them in the Keychain. The page can see that a file was dropped and its path, but it can't name one for the host to read. The file stays where it is, and Settings says that it can be deleted. Pasting the ID and secret is the other way. Then the page has them until it has passed them to the host.
+2. The sign-in follows at once. The host listens on `127.0.0.1` with a port that the system picks, makes a random verifier, `state` and `nonce`, and opens Google's page in the default browser.
 3. Google sends the browser back to the listener. The host accepts one `GET` for `/` with the right `Host` and `state`. Everything else gets an error page and changes nothing, so a wrong request can't end a sign-in either.
 4. The host trades the code and the verifier for tokens, checks that Google granted exactly what was asked for, and stores the refresh token in the Keychain. More or less permission ends the access again. A later answer from Google that names other permissions isn't used either.
 5. The account's address comes from the ID token that Google sends with the tokens. The host takes it only if Google issued it, for this client and with this sign-in's `nonce`, if it hasn't expired, and if Google calls the address verified. Its signature isn't checked: Google's guide says that isn't needed for a token that comes straight from Google over HTTPS, and this one never travels another way.
 6. The browser shows "You can close this window". It holds no detail of the account.
 
-One sign-in at a time. It ends after five minutes, or when the user cancels. Cancelling also deletes a key that was just stored and ends access that Google just gave. Only then can another sign-in start, because ending the old access late would end the new one too. If Google doesn't confirm it, the app says so. Google's addresses are constants in the code, so nothing the user pastes can send a secret elsewhere. Requests to Google use HTTPS only and follow no redirect.
+One sign-in at a time. It ends after five minutes, or when the user cancels. Cancelling also deletes a key that was just stored and ends access that Google just gave. Only then can another sign-in start, because ending the old access late would end the new one too. If Google doesn't confirm it, the app says so. Google's addresses are constants in the code, so nothing the user pastes, and no address in the file, can send a secret elsewhere. Requests to Google use HTTPS only and follow no redirect.
 
 The page can ask for a sign-in, a cancel and a disconnect, and read the state: the address, whether it works, and an error in plain words. It never sees a token, a code or the secret again.
 
