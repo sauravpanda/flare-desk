@@ -527,13 +527,22 @@ pub fn check_again(c: &mut Conversation, stored: bool) {
 }
 /// What stands in the place of an answer that is only highlights: they can say
 /// the opposite of the text without what is around them, so they never leave it.
-pub fn highlighted(check: &TextCheck) -> Option<String> {
-    let count = check.highlights.as_ref()?.len();
-    if count == 0 {
-        return Some("A small model highlighted nothing in your text.".into());
-    }
+/// Until it is finished, its content is what the model quotes.
+pub fn highlighted(m: &Message) -> Option<String> {
+    let highlights = m.text_check.as_ref()?.highlights.as_ref()?;
+    let count = highlights.len();
     let passages = if count == 1 { "passage" } else { "passages" };
-    Some(format!("A small model highlighted {count} {passages} in your text. Open the text in Flare Desk to read them where they stand."))
+    Some(match count {
+        0 if m.interrupted => "A small model was asked to highlight key points in your text.".into(),
+        0 => "A small model was asked to highlight key points in your text, but there are none to show.".into(),
+        _ => format!("A small model highlighted {count} {passages} in your text. Open the text in Flare Desk to read them where they stand."),
+    })
+}
+/// Puts that in the place of such an answer.
+pub fn only_note(m: &mut Message) {
+    if let Some(note) = highlighted(m) {
+        m.content = note;
+    }
 }
 
 #[cfg(test)]

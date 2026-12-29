@@ -281,8 +281,13 @@ test("shows what the model didn't get to read, and why", async ({ page }) => {
   phone.write("A note", "completed", {
     textCheck: { ...check, highlights: [[0, 9999]] },
   });
-  await expect(page.getByText(/highlights don’t fit this text/)).toBeVisible();
+  await expect(page.getByText(/There are no highlights to show/)).toBeVisible();
   await expect(highlights(page)).toHaveCount(0);
+  // Nor if the host has left them out.
+  phone.write("A note", "completed", {
+    textCheck: { ...check, highlights: [] },
+  });
+  await expect(page.getByText(/There are no highlights to show/)).toBeVisible();
   await expect(
     page.getByRole("group", { name: "Your whole text" }),
   ).toContainText("The heating is inspected");
@@ -476,9 +481,21 @@ test("a stopped or cut run keeps its highlights, and says so", async ({
     page.getByText(/stopped early, so it didn’t look at the rest/),
   ).toBeVisible();
   phone.write("A note", "completed", { textCheck, parts, cutOff: true });
-  await expect(page.getByText(/some of your text wasn’t looked/)).toBeVisible();
+  await expect(
+    page.getByText(/It didn’t finish choosing, so more may be missing/),
+  ).toBeVisible();
   await expect(page.getByText(/stopped early/)).toHaveCount(0);
   await expect(page.getByText(/Ask it to continue/)).toHaveCount(0);
+
+  // A later answer doesn't make this one look unfinished again.
+  phone.write("A note", "cancelled", { textCheck, parts });
+  await expect(page.getByText(/It stopped early/)).toBeVisible();
+  const box = page.getByRole("textbox", { name: "Message Flare" });
+  await box.fill("When is it?");
+  await box.press("Enter");
+  await expect(button(page, "Stop response")).toBeVisible();
+  await expect(highlights(page)).toHaveText(["Dear tenant,"]);
+  await expect(page.getByText(/Reading part|Choosing the key/)).toHaveCount(0);
 });
 
 test("keeps a text that is too long, and says so", async ({ page }) => {

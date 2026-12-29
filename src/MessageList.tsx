@@ -197,6 +197,7 @@ const MessageItem = memo(
     about,
     conversationId,
     busy,
+    last,
     sender,
     onSaveNote,
   }: {
@@ -205,6 +206,8 @@ const MessageItem = memo(
     about?: string;
     conversationId: string | null;
     busy: boolean;
+    /** Only the last message can still be made. */
+    last: boolean;
     /** The phone that wrote it; absent when it was typed here. */
     sender?: string;
     /** Offered on a finished answer while a folder is shared and nothing runs. */
@@ -226,7 +229,7 @@ const MessageItem = memo(
     // activity rows stand in for the text.
     const calls = m.toolCalls ?? [];
     // Until it is done, the content is what the model quotes.
-    const choosing = busy && m.interrupted;
+    const making = busy && last && m.interrupted;
     const check = m.textCheck?.highlights && m.textCheck;
     return (
       <article className={`message ${m.role}`}>
@@ -244,10 +247,10 @@ const MessageItem = memo(
             {m.role === "assistant" ? "Flare" : (sender ?? "You")}
             {m.role === "assistant" && <span>LOCAL</span>}
           </div>
-          {check && choosing && !m.parts && (
+          {check && making && !m.parts && (
             <small role="status">Choosing the key points…</small>
           )}
-          {check && !choosing && about && (
+          {check && !making && about && (
             <HighlightedText text={about} check={check} />
           )}
           {!check && (m.content || !calls.length) && (
@@ -258,7 +261,7 @@ const MessageItem = memo(
             </div>
           )}
           {calls.length > 0 && <ToolCalls calls={calls} />}
-          {busy && m.interrupted && m.parts && (
+          {making && m.parts && (
             <small role="status">
               Reading part {m.parts.part} of {m.parts.of}…
             </small>
@@ -304,7 +307,7 @@ const MessageItem = memo(
     prev.conversationId === next.conversationId &&
     prev.sender === next.sender &&
     prev.onSaveNote === next.onSaveNote &&
-    (prev.busy === next.busy ||
+    ((prev.busy === next.busy && prev.last === next.last) ||
       ((!!next.message.content || !!next.message.toolCalls?.length) &&
         !next.message.interrupted)),
 );
@@ -408,6 +411,7 @@ export const MessageList = memo(function MessageList({
             about={aboutText.get(m.id)?.text}
             conversationId={conversationId}
             busy={busy}
+            last={m === last}
             sender={
               m.phone === undefined
                 ? undefined

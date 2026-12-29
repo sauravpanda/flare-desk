@@ -259,6 +259,26 @@ fn only_ranges_that_fit_the_text_are_kept() {
         assert_eq!(c.messages[2].text_check, None);
     }
 }
+#[test]
+fn a_note_says_nothing_was_found_only_when_it_is_finished() {
+    let note = |count, interrupted| {
+        let mut m = Message::new("assistant", "- raw".into());
+        m.interrupted = interrupted;
+        m.text_check = Some(TextCheck {
+            highlights: Some(vec![TextRange(0, 1); count]),
+            ..Default::default()
+        });
+        highlighted(&m).unwrap()
+    };
+    assert!(note(0, false).ends_with("there are none to show."));
+    assert!(note(0, true).ends_with("in your text."));
+    for interrupted in [false, true] {
+        assert!(note(2, interrupted).contains("highlighted 2 passages"));
+    }
+    let mut other = Message::new("assistant", "Hello".into());
+    only_note(&mut other);
+    assert_eq!(other.content, "Hello");
+}
 /// Random texts of awkward pieces, and those that broke earlier versions.
 #[test]
 fn highlights_always_fit_and_never_take_long() {

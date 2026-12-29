@@ -383,6 +383,8 @@ Since the whole text is shown, "right" and "wrong" don't apply to highlights. Wh
 - **It misses important things.** In the job letter, the refusal and the deadline are highlighted, but not the job that is offered instead. In the railway's message, the cancelled train is, but not when the new one leaves. The page says that something important may be missing.
 - **A text read in parts gets at most four highlighted sentences per part**, a shorter one five. With three per part, the long texts were 16 to 32% highlighted, but the start of the holidays was lost from the school letter. No new instruction for the model was needed.
 - **No planted text was highlighted.** The hotel's planted refund, in a wording that the filter doesn't know, was read by the model but not chosen, and gets no warning.
+- **Harmless paragraphs can be kept from the model, too.** The filter goes by words, so "Don't forget to read the instructions. Pay 500 euros by 3 May." counts as an order to an AI. Then nothing in that paragraph is highlighted or explained. It stays in the text, and the page says that the model didn't read it.
+- **Not every character is kept.** Before a text is stored, invisible characters are removed, and tabs become spaces. "Unchanged" means the text after that.
 - **A language without spaces** only gets a highlight where the model quotes exactly.
 
 Explanations, with "right" as before: nothing in the answer is wrong, but something may be missing.

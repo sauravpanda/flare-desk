@@ -1172,6 +1172,7 @@ impl Host {
         } else if let Some(last) = c.messages.last_mut() {
             if last.role == "assistant" {
                 last.interrupted = true;
+                text_actions::only_note(last);
             }
         }
         let ended = if confirmed && !interrupted {
@@ -1356,11 +1357,7 @@ impl Host {
             let mut messages = c.messages[..asked].to_vec();
             messages.retain(|m| matches!(m.role.as_str(), "user" | "assistant"));
             for m in &mut messages {
-                // Also of one that was stopped, which has the model's own words.
-                let note = m.text_check.take();
-                if let Some(note) = note.as_ref().and_then(text_actions::highlighted) {
-                    m.content = note;
-                }
+                text_actions::only_note(m);
                 m.context = None;
                 m.tool_calls = None;
             }
@@ -1461,12 +1458,7 @@ impl Host {
                 return Ok(Flow::Done);
             }
         } else if finder.is_some() {
-            let answer = answer_of(c);
-            let note = answer
-                .text_check
-                .as_ref()
-                .and_then(text_actions::highlighted);
-            answer.content = note.unwrap_or_default();
+            text_actions::only_note(answer_of(c));
         }
         Ok(Flow::Continue)
     }
@@ -1893,6 +1885,9 @@ impl Host {
         given: Given,
     ) -> Result<Flow, String> {
         let mut messages = c.messages[..c.messages.len() - 1].to_vec();
+        // Also for a phone or a question about mail, and also if the app ended
+        // while the model was still quoting.
+        messages.iter_mut().for_each(text_actions::only_note);
         let mut settings = task.settings.clone();
         let asked = question(c).unwrap_or(0);
         let still_open = keeps_open(c);
@@ -1984,6 +1979,7 @@ impl Host {
                             } else {
                                 error
                             });
+                            text_actions::only_note(c.messages.last_mut().unwrap());
                             self.persist(task, c, Some(Status::Failed), "finished")?;
                             if task.state == Status::Cancelling {
                                 c.messages.last_mut().unwrap().interrupted = true;
@@ -2006,6 +2002,7 @@ impl Host {
                 _ = &mut deadline => {
                     task.error = Some("Task deadline exceeded. Backend cancellation is unconfirmed.".into());
                     task.cancellation = "client-disconnected-backend-unconfirmed".into();
+                    text_actions::only_note(c.messages.last_mut().unwrap());
                     self.persist(task, c, Some(Status::Interrupted), "timeout")?;
                     if task.state == Status::Cancelling { continue; }
                     return Ok(Flow::Done);
@@ -2016,6 +2013,7 @@ impl Host {
                         if message.content.len() + text.len() > task.budget.output_bytes {
                             task.error = Some("Output budget exceeded. Backend cancellation is unconfirmed.".into());
                             task.cancellation = "client-disconnected-backend-unconfirmed".into();
+                            text_actions::only_note(message);
                             self.persist(task, c, Some(Status::Failed), "output-limit")?;
                             if task.state == Status::Cancelling { continue; }
                             return Ok(Flow::Done);

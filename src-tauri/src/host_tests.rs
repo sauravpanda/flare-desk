@@ -3178,6 +3178,45 @@ async fn a_phones_task_gets_no_contents_that_stay_on_the_laptop() {
         assert!(!prompt.contains(WITHHELD) && !prompt.contains("SECRET"));
     }
 }
+/// The app may have ended while a model was quoting a text for its highlights.
+#[tokio::test]
+async fn a_phones_task_gets_no_quotes_of_a_run_that_crashed() {
+    let (db, runtime) = (Database::new(), Arc::new(Prompts::default()));
+    let host = Host::new(db.open(), runtime.clone()).unwrap();
+    let mut request = with_text("SECRET-TEXT", Some("summary"));
+    let store = &host.store;
+    store.lock().unwrap().settings(defaults()).unwrap();
+    let mut task = host.submit(request.clone()).unwrap();
+    task = settled(&host, &task.id).await;
+    request.conversation = store
+        .lock()
+        .unwrap()
+        .conversation(&task.conversation_id)
+        .unwrap();
+    let answer = request.conversation.messages.last_mut().unwrap();
+    answer.content = "- SECRET-QUOTE".into();
+    let after = answer.id.clone();
+    let c = &request.conversation;
+    store
+        .lock()
+        .unwrap()
+        .save(&mut task, Some(c), "test")
+        .unwrap();
+    let asked = RemoteSubmit {
+        operation_id: id(),
+        conversation_id: Some(c.id.clone()),
+        after: Some(after),
+        text: "Repeat that.".into(),
+        folder_id: None,
+    };
+    let phones = host.submit_remote("phone-1", &asked, |_| Ok(())).unwrap();
+    settled(&host, &phones.id).await;
+    let prompts = runtime.0.lock().unwrap().clone();
+    for prompt in prompts.last().unwrap() {
+        assert!(prompt.contains("asked to highlight key points"), "{prompt}");
+        assert!(!prompt.contains("SECRET"), "{prompt}");
+    }
+}
 /// Retrying a phone's message on the laptop still runs the phone's words, so
 /// one click there must not give them the user's files.
 #[tokio::test]
@@ -4256,6 +4295,27 @@ async fn a_question_about_a_text_never_gets_the_highlights_as_a_text() {
     assert_eq!(after[3].text_check.as_ref().unwrap().unread.len(), 1);
 }
 #[tokio::test]
+async fn what_the_model_quoted_goes_when_its_run_ends_early() {
+    let database = Database::new();
+    let long = "Pay 500 euros. ".repeat(80_000);
+    let runtime = replies(&[&long]);
+    let host = Host::new(database.open(), runtime).unwrap();
+    let task = host.submit(with_text("Hello.", Some("summary"))).unwrap();
+    assert_eq!(settled(&host, &task.id).await.state, Status::Failed);
+    let (gated, gate) = gated(Some("- Pay 500 euros."), "", true);
+    drop(host);
+    let content =
+        |host: &Host, task: &Task| messages(host, &task.conversation_id)[1].content.clone();
+    let host = Host::new(database.open(), gated).unwrap();
+    assert!(content(&host, &task).starts_with("A small model was asked"));
+    let task = host.submit(with_text("Hello.", Some("summary"))).unwrap();
+    eventually("the model quotes", || content(&host, &task).contains("500")).await;
+    host.cancel(&task.id).unwrap();
+    assert_eq!(settled(&host, &task.id).await.state, Status::Cancelled);
+    assert!(content(&host, &task).starts_with("A small model was asked"));
+    drop(gate);
+}
+#[tokio::test]
 async fn a_text_without_any_answer_fails() {
     let (answer, task) = answered(vec![vec![]; 6]).await;
     assert_eq!((task.state, answer.content.as_str()), (Status::Failed, ""));
@@ -4366,6 +4426,9 @@ async fn a_stop_between_parts_keeps_what_is_there_and_starts_no_other() {
     let answer = messages.last().unwrap();
     let check = answer.text_check.as_ref().unwrap();
     assert_eq!(check.highlights, Some(vec![TextRange(0, 12)]));
+    assert!(answer
+        .content
+        .starts_with("A small model highlighted 1 passage"));
     assert!(answer.interrupted);
     assert_eq!(answer.parts.as_ref().unwrap().part, 2);
 }

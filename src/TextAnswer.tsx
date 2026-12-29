@@ -48,10 +48,11 @@ export function TextAnswer({
             (interrupted
               ? "It stopped early, so it didn’t look at the rest. "
               : message.cutOff &&
-                "It didn’t finish everywhere, so some of your text wasn’t looked at. ")}
-          {highlights && !textPieces(about, check!).fits
-            ? "The highlights don’t fit this text, so none are shown. "
-            : highlights?.length === 0 && "There are no highlights. "}
+                "It didn’t finish choosing, so more may be missing. ")}
+          {/* The host may have dropped some that don't fit the text. */}
+          {highlights &&
+            (!highlights.length || !textPieces(about, check!).fits) &&
+            "There are no highlights to show. "}
           {!parts || highlights
             ? ""
             : !interrupted
