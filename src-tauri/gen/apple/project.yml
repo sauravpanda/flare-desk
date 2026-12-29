@@ -9,12 +9,25 @@ configs:
   release: release
 settings:
   base:
+    # Which app this is: Flare Desk, or "test" for Flare Test, which is installed
+    # beside it. scripts/flare-test-ios.sh chooses that with the environment.
+    # Tauri passes a variable on only if its name starts like this one.
+    FLARE_BUILD: $(TAURI_FLARE_BUILD:default=desk)
+    FLARE_NAME: $(FLARE_NAME_$(FLARE_BUILD))
+    FLARE_NAME_desk: Flare Desk
+    FLARE_NAME_test: Flare Test
+    # The app's bundle ID. Tauri sets the app's own from its configuration.
+    FLARE_ID: $(FLARE_ID_$(FLARE_BUILD))
+    FLARE_ID_desk: com.flarellm.desk
+    FLARE_ID_test: com.flarellm.desk.test
+    FLARE_APP_GROUP: group.$(FLARE_ID)
     # Whether the app has the share extension. It needs an app group and an app
-    # ID of its own from Apple, so builds for a device leave it out until this
-    # says YES. See docs/phone-text.md.
-    FLARE_SHARE: "NO"
+    # ID of its own from Apple, so Flare Desk's builds for a device leave it out
+    # until this says YES. See docs/phone-text.md.
+    FLARE_SHARE: $(FLARE_SHARE_$(FLARE_BUILD))
     FLARE_SHARE[sdk=iphonesimulator*]: "YES"
-    FLARE_APP_GROUP: group.com.flarellm.desk
+    FLARE_SHARE_desk: "NO"
+    FLARE_SHARE_test: "YES"
 settingGroups:
   app:
     base:
@@ -64,6 +77,7 @@ targets:
           - UIInterfaceOrientationPortraitUpsideDown
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
+        CFBundleDisplayName: $(FLARE_NAME)
         CFBundleShortVersionString: 0.1.0
         CFBundleVersion: "0.1.0"
         FlareAppGroup: $(FLARE_APP_GROUP)
@@ -119,7 +133,7 @@ targets:
     info:
       path: ShareToFlare/Info.plist
       properties:
-        CFBundleDisplayName: Flare Desk
+        CFBundleDisplayName: $(FLARE_NAME)
         CFBundleShortVersionString: 0.1.0
         CFBundleVersion: "0.1.0"
         FlareAppGroup: $(FLARE_APP_GROUP)
@@ -141,7 +155,7 @@ targets:
     settings:
       base:
         PRODUCT_NAME: ShareToFlare
-        PRODUCT_BUNDLE_IDENTIFIER: com.flarellm.desk.share
+        PRODUCT_BUNDLE_IDENTIFIER: $(FLARE_ID).share
         APPLICATION_EXTENSION_API_ONLY: true
         CODE_SIGNING_ALLOWED: $(FLARE_SHARE)
         CODE_SIGN_ENTITLEMENTS: ShareToFlare/ShareToFlare.entitlements
