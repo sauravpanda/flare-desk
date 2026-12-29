@@ -1321,8 +1321,13 @@ impl Host {
             .context_tokens
             .map_or(USUAL_TEXT_CONTEXT, |tokens| tokens as usize);
         let own = text_actions::attached(&c.messages[asked]).filter(|text| text.action.is_some());
-        let (action, steps, cut) = if let Some(text) = own {
+        let (action, steps, cut, left_out) = if let Some(text) = own {
             let action = text.action?;
+            let (read, left_out) = text_actions::without_orders(text.text);
+            let text = text_actions::Attached {
+                text: &read,
+                ..text
+            };
             let frame = text_actions::prompt(action, "", text.say);
             let plan = text_actions::plan(&text, context, &[text_actions::SYSTEM, &frame]);
             let step = |part: &&str| TextStep {
@@ -1331,11 +1336,13 @@ impl Host {
                     "user",
                     text_actions::prompt(action, part, text.say),
                 )],
+                part: part.to_string(),
             };
             (
                 Some(action),
                 plan.parts.iter().map(step).collect(),
                 plan.cut,
+                left_out,
             )
         } else {
             let text = text_actions::Attached {
@@ -1357,11 +1364,22 @@ impl Host {
             let question = text_actions::question(part, content);
             messages.push(Message::new("user", question));
             let system = system.clone();
-            (None, vec![TextStep { system, messages }], plan.cut)
+            let part = part.to_string();
+            (
+                None,
+                vec![TextStep {
+                    system,
+                    messages,
+                    part,
+                }],
+                plan.cut,
+                false,
+            )
         };
         let steps: Vec<TextStep> = steps;
         let answer = c.messages.last_mut()?;
         answer.partly_read = cut.then(|| text_actions::THE_TEXT.into());
+        answer.left_out = left_out;
         Some(TextSteps { action, steps })
     }
     /// Gives the model one part of the text after the other. Its replies follow
@@ -1389,6 +1407,7 @@ impl Host {
                 self.persist(task, c, None, "part")?;
             }
             let was_cut = std::mem::take(&mut answer_of(c).cut_off);
+            let part = step.part.clone();
             if let Flow::Done = self.step(task, c, cancel, Given::Text(step)).await? {
                 return Ok(Flow::Done);
             }
@@ -1396,6 +1415,13 @@ impl Host {
             // Nothing was offered, so a call is the model's mistake. What it
             // wrote besides is still an answer.
             let called = answer.tool_calls.take().is_some();
+            if action == Some(TextAction::Summary) {
+                let quoted = text_actions::quoted(&answer.content[before..], &part);
+                answer.content.truncate(before);
+                answer.content.push_str(&quoted);
+                // A quote that was cut is whole again.
+                answer.cut_off &= quoted.is_empty();
+            }
             let own = !answer.content[before..].trim().is_empty();
             wrote |= own;
             asked_for_tool |= called;
@@ -2003,6 +2029,8 @@ enum Given {
 struct TextStep {
     system: String,
     messages: Vec<Message>,
+    /// The part of the text that the model reads.
+    part: String,
 }
 /// All steps of working on a text.
 struct TextSteps {

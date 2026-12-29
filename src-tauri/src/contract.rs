@@ -126,6 +126,10 @@ pub struct Message {
     /// the middle. Reported by the runtime, never guessed from the text.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cut_off: bool,
+    /// Assistant only: a paragraph of the user's text seemed to give orders to
+    /// an AI, so the model didn't get it. Recorded by the host.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub left_out: bool,
     /// The host's own notes only: the emails whose text the model got for the
     /// answer that follows. Recorded by the host. Their text isn't stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -176,6 +180,7 @@ impl Message {
             partly_read: None,
             parts: None,
             cut_off: false,
+            left_out: false,
             mail: None,
             tool_call_id: None,
             name: None,

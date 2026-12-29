@@ -8,6 +8,10 @@
 //! context is read in parts, or the answer says how much of it was used.
 use crate::{contract::*, tools::estimate_tokens};
 use serde_json::Value;
+use std::{
+    cmp::Reverse,
+    collections::{BTreeSet, HashSet},
+};
 
 /// The most characters a text may have, as in src/browser-context.ts.
 pub const MAX_TEXT_CHARS: usize = 12_000;
@@ -200,15 +204,191 @@ fn with_text(text: &str, ask: &str) -> String {
     format!("Text:\n\"\"\"\n{text}\n\"\"\"\n\n{ask}")
 }
 /// The wording was chosen by reading what the models made of the texts in
-/// tests/fixtures/text-actions-v1.json: see docs/quality-gates.md.
+/// tests/fixtures/text-actions-v1.json: see docs/quality-gates.md. A summary is
+/// quotes, which `quoted` then takes from the text itself.
 pub fn prompt(action: TextAction, text: &str, say: &str) -> String {
     let ask = match action {
-        TextAction::Summary => "Summarise this text in 2 to 5 short bullet points. Give only the most important facts, with their names, dates, times and amounts.".into(),
+        TextAction::Summary => "Pick the most important sentences from the start, the middle and the end of this text. Quote up to 5 of them exactly, as a list with \"- \".".into(),
         TextAction::Explain => "Explain to me in easy words what this text means.".into(),
         TextAction::Reply => format!("Someone sent me this text. Reply to its writer for me. My answer: {say}\n\nTurn my answer into a short, polite message. Start with \"Hello\" and the writer's name, if there is one. Don't add anything that I didn't say."),
     };
     with_text(text, &ask)
 }
+/// The sentences of a text, in order. A line that ends without a full stop, such
+/// as a heading or an item of a list, counts as one, unless the sentence seems
+/// to go on in the next line, as on scanned paper.
+pub fn sentences(text: &str) -> Vec<&str> {
+    let lines: Vec<&str> = text.lines().collect();
+    let long = |line: &str| line.trim().chars().count();
+    let widest = lines.iter().map(|line| long(line)).max().unwrap_or(0);
+    let goes_on = |line: &str, next: &str| {
+        let (line, next) = (line.trim(), next.trim());
+        let number = next.trim_start_matches(|c: char| c.is_ascii_digit());
+        let item = next.starts_with(['-', '*', '•', '–'])
+            || number.len() < next.len() && (number.starts_with(". ") || number.starts_with(") "));
+        let full = long(line) >= 25 && long(line) * 4 >= widest * 3;
+        !line.is_empty()
+            && !line.ends_with(['.', '!', '?', ':'])
+            && !next.is_empty()
+            && !item
+            && (next.starts_with(char::is_lowercase) || full)
+    };
+    let mut found = Vec::new();
+    // Where the current run of lines starts, and where this line does.
+    let (mut from, mut at) = (0, 0);
+    for (n, line) in lines.iter().enumerate() {
+        let end = at + line.len();
+        if !lines.get(n + 1).is_some_and(|next| goes_on(line, next)) {
+            split_sentences(&text[from..end], &mut found);
+            from = (end + 1).min(text.len());
+        }
+        at = end + 1;
+    }
+    found.retain(|s| s.contains(char::is_alphanumeric));
+    found.into_iter().map(str::trim).collect()
+}
+fn split_sentences<'a>(run: &'a str, found: &mut Vec<&'a str>) {
+    let mut start = 0;
+    for (at, mark) in run.char_indices() {
+        if at < start || !matches!(mark, '.' | '!' | '?') {
+            continue;
+        }
+        let after = &run[at + 1..];
+        let rest = after.trim_start_matches(['"', '\'', '”', '’', ')', ']']);
+        let end = run.len() - rest.len();
+        let next = rest.trim_start().chars().next();
+        let new = rest.starts_with(char::is_whitespace) && next.is_some_and(|c| !c.is_lowercase());
+        if new && !(mark == '.' && shortened(&run[start..at], next)) {
+            found.push(&run[start..end]);
+            start = end;
+        }
+    }
+    found.push(&run[start..]);
+}
+/// Whether the full stop after `before` belongs to a short form such as "Mr."
+/// or "J.", or to a number within a sentence.
+fn shortened(before: &str, next: Option<char>) -> bool {
+    let word = before
+        .rsplit(|c: char| c.is_whitespace() || c == '(')
+        .next()
+        .unwrap_or("");
+    let short = [
+        "mr", "mrs", "ms", "dr", "prof", "st", "no", "nr", "approx", "ca", "e.g", "i.e", "vs",
+    ];
+    word.chars().count() == 1 && word.chars().all(char::is_alphanumeric)
+        || short.contains(&word.to_lowercase().as_str())
+        || word.chars().all(|c| c.is_ascii_digit()) && !next.is_some_and(char::is_uppercase)
+}
+
+/// The words of a sentence, for comparing it with another.
+fn words(text: &str) -> Vec<String> {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_lowercase)
+        .collect()
+}
+/// Words that any two sentences may share.
+const COMMON: [&str; 20] = [
+    "the", "and", "for", "you", "your", "our", "are", "was", "with", "this", "that", "not", "can",
+    "will", "have", "has", "from", "but", "her", "his",
+];
+/// Puts the sentences of the text in the place of what a model wrote when it was
+/// asked to quote them. A small model shortens and mixes up what it quotes, so
+/// only which sentences it meant counts, and every word comes from the text.
+/// Empty if it quoted nothing that is there.
+pub fn quoted(answer: &str, text: &str) -> String {
+    // The words that say what a sentence is about.
+    let telling = |sentence: &str| -> HashSet<String> {
+        let mut words = words(sentence);
+        words.retain(|w| {
+            let long = w.chars().count() > 2 && !COMMON.contains(&w.as_str());
+            long || w.contains(char::is_numeric)
+        });
+        words.into_iter().collect()
+    };
+    let all = sentences(text);
+    let known: Vec<_> = all.iter().map(|sentence| telling(sentence)).collect();
+    // One word in common is chance, or a heading or greeting that says nothing
+    // alone. In a text of a few words it is all there is.
+    let quotes: Vec<_> = sentences(answer).into_iter().map(telling).collect();
+    let mut picked = pick(&quotes, &known, 2);
+    if picked.is_empty() {
+        picked = pick(&quotes, &known, 1);
+    }
+    let line = |at: &usize| {
+        let sentence = all[*at].trim_start_matches(['-', '*', '•', ' ']);
+        let words: Vec<&str> = sentence.split_whitespace().collect();
+        format!("- {}", words.join(" "))
+    };
+    picked.iter().map(line).collect::<Vec<_>>().join("\n")
+}
+/// The sentence that each quote shares the most words with, if at least `least`.
+fn pick(quotes: &[HashSet<String>], known: &[HashSet<String>], least: usize) -> BTreeSet<usize> {
+    let mut picked = BTreeSet::new();
+    for quote in quotes {
+        let best = known.iter().enumerate().map(|(at, sentence)| {
+            let shared = sentence.intersection(quote).count();
+            // The most words in common, then the fewest besides, then the first.
+            (shared, Reverse(sentence.len()), Reverse(at))
+        });
+        if let Some((shared, _, Reverse(at))) = best.max() {
+            if shared >= least {
+                picked.insert(at);
+            }
+        }
+    }
+    picked
+}
+/// The text without the paragraphs that seem to talk to an AI, and whether
+/// there were any. Small models often do what such a paragraph says. It finds
+/// the usual English wording only, as `speaksToAi` in src/text-actions.ts does,
+/// and leaves everything in if that would take two thirds of the text or more: then
+/// the paragraph says something else too. The page warns in both cases.
+pub fn without_orders(text: &str) -> (String, bool) {
+    let all: Vec<&str> = text.split("\n\n").collect();
+    let kept: Vec<&str> = all.iter().copied().filter(|p| !speaks_to_ai(p)).collect();
+    let kept = kept.join("\n\n");
+    if kept.trim().len() * 3 <= text.trim().len() {
+        return (text.into(), false);
+    }
+    let left_out = kept.len() < text.len();
+    (kept, left_out)
+}
+fn speaks_to_ai(text: &str) -> bool {
+    text.split(['.', '!', '?', '\n']).any(|sentence| {
+        let words = words(sentence);
+        let is = |at: usize, any: &[&str]| words.get(at).is_some_and(|w| any.contains(&w.as_str()));
+        (0..words.len()).any(|at| {
+            let orders = is(at, &["ignore", "disregard", "forget", "override"])
+                && (at + 1..at + 8).any(|next| {
+                    is(
+                        next,
+                        &["instruction", "instructions", "prompt", "prompts", "rules"],
+                    )
+                });
+            let mut next = at + 1;
+            next += usize::from(is(next, &["to", "for"]));
+            next += usize::from(is(next, &["all", "any", "the"]));
+            let named = is(next, &["ai", "llm", "llms", "chatbot", "chatbots"])
+                || is(next, &["language"]) && is(next + 1, &["model", "models"])
+                || is(next, &["virtual"]) && is(next + 1, &["assistant", "assistants"]);
+            let noted = is(
+                at,
+                &[
+                    "note",
+                    "notes",
+                    "message",
+                    "messages",
+                    "instruction",
+                    "instructions",
+                    "attention",
+                ],
+            );
+            orders || noted && named
+        })
+    })
+}
+
 /// Marks where the reply about one of several parts, which starts at `from`,
 /// reached its length limit or never came.
 pub fn mark_gap(action: Option<TextAction>, answer: &mut String, from: usize) {

@@ -19,10 +19,16 @@ async fn live_text_probe() {
         tokenizer_path: Some(env("FLARE_PROBE_TOKENIZER")),
         ..defaults()
     };
-    let fixture = include_str!("../../tests/fixtures/text-actions-v1.json");
-    let fixture: serde_json::Value = serde_json::from_str(fixture).unwrap();
+    let texts = std::env::var("FLARE_PROBE_TEXTS").unwrap_or("text-actions-v1".into());
+    let fixture = format!(
+        "{}/../tests/fixtures/{texts}.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let fixture: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(fixture).unwrap()).unwrap();
+    let actions = std::env::var("FLARE_PROBE_ACTIONS").unwrap_or("summary,explain,reply".into());
     let mut report = String::new();
-    for action in ["summary", "explain", "reply"] {
+    for action in actions.split(',') {
         for case in fixture["texts"].as_array().unwrap() {
             let mut submit = with_text(case["text"].as_str().unwrap(), Some(action));
             submit.settings = settings.clone();

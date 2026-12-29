@@ -51,6 +51,7 @@ export function sameMessage(a: Message, b: Message) {
     a.unreadFile === b.unreadFile &&
     a.partlyRead === b.partlyRead &&
     !!a.cutOff === !!b.cutOff &&
+    !!a.leftOut === !!b.leftOut &&
     a.mail?.length === b.mail?.length &&
     sameCalls(a, b) &&
     a.parts?.part === b.parts?.part &&

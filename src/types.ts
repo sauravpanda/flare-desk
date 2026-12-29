@@ -54,6 +54,8 @@ export type Message = {
   parts?: { part: number; of: number };
   /** Assistant only: the reply reached its length limit, so it may stop in the middle. */
   cutOff?: boolean;
+  /** Assistant only: the model didn't get a paragraph of the text that talks to an AI. */
+  leftOut?: boolean;
   /** The host's own notes only: the emails that the model got for the answer. */
   mail?: MailSource[];
 };

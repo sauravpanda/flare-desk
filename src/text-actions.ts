@@ -112,5 +112,78 @@ export const speaksToAi = (text: string) =>
     text,
   );
 
+/**
+ * The sentences of a text, much as the host finds them (`sentences` in
+ * src-tauri/src/text_actions.rs): a line that ends without a full stop counts as
+ * one, unless the sentence seems to go on in the next line, as on scanned paper.
+ */
+function sentences(text: string): string[] {
+  const lines = text.split("\n").map((line) => line.trim());
+  const widest = Math.max(...lines.map((line) => line.length));
+  const runs: string[] = [];
+  let goesOn = false;
+  for (const [at, line] of lines.entries()) {
+    if (goesOn) runs[runs.length - 1] += ` ${line}`;
+    else runs.push(line);
+    const next = lines[at + 1] ?? "";
+    goesOn =
+      !!line &&
+      !!next &&
+      !/[.!?:]$/.test(line) &&
+      !/^([-*•–]|\d+[.)]\s)/.test(next) &&
+      (/^\p{Ll}/u.test(next) ||
+        (line.length >= 25 && line.length * 4 >= widest * 3));
+  }
+  return runs
+    .flatMap(split)
+    .map((sentence) => sentence.replace(/^[-*•\s]+/, "").replace(/\s+/g, " "))
+    .filter((sentence) => /[\p{L}\p{N}]/u.test(sentence));
+}
+/** Not a lookbehind, which iOS before 16.4 can't read. */
+function split(run: string): string[] {
+  const found: string[] = [];
+  let start = 0;
+  for (const end of run.matchAll(/[.!?]["'”’)\]]*\s+/g)) {
+    const next = end.index + end[0].length;
+    const before = run.slice(start, end.index);
+    const short =
+      end[0][0] === "." &&
+      /(^|[\s(])(mr|mrs|ms|dr|prof|st|no|nr|e\.g|i\.e|\p{L})$/iu.test(before);
+    if (short || /^\p{Ll}/u.test(run.slice(next))) continue;
+    found.push(run.slice(start, next).trim());
+    start = next;
+  }
+  return [...found, run.slice(start)];
+}
+/**
+ * What the text itself says about dates, times and amounts, for checking an
+ * answer: every sentence with a number or a weekday that the answer doesn't
+ * already have word for word. Paragraphs that talk to an AI are left out.
+ */
+export function factsIn(text: string, answer: string): string[] {
+  const calm = text.split("\n\n").filter((part) => !speaksToAi(part));
+  const facts = calm
+    .flatMap(sentences)
+    .filter((sentence) =>
+      /\p{N}|\b(mon|tues|wednes|thurs|fri|satur|sun)day\b/iu.test(sentence),
+    );
+  return [...new Set(facts)].filter((fact) => !answer.includes(fact));
+}
+/**
+ * Whether an answer is a list of sentences from the text, word for word. The
+ * host makes such summaries, but not the ones in older conversations.
+ */
+export function isQuoted(answer: string, text: string): boolean {
+  const flat = text.replace(/\s+/g, " ");
+  const lines = answer
+    .split("\n")
+    .map((line) => line.replace(cutMark, "").trim())
+    .filter((line) => line && line !== "-");
+  return (
+    lines.length > 0 &&
+    lines.every((line) => line.startsWith("- ") && flat.includes(line.slice(2)))
+  );
+}
+
 /** Where the host's answer about one of several parts was cut or never came. */
 export const cutMark = "[…]";

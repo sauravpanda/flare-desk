@@ -8,7 +8,13 @@ import {
   Share,
   ShieldAlert,
 } from "lucide-react";
-import { cutMark, plainText, speaksToAi } from "./text-actions";
+import {
+  cutMark,
+  factsIn,
+  isQuoted,
+  plainText,
+  speaksToAi,
+} from "./text-actions";
 import type { Message, TextAction } from "./types";
 
 /** What the user can do with an answer about their text, and how far to trust it. */
@@ -35,6 +41,11 @@ export function TextAnswer({
   }, [copied]);
   const text = plainText(message.content);
   const { parts, interrupted } = message;
+  const quoted = action === "summary" && isQuoted(message.content, about);
+  const facts =
+    action === "summary" || action === "explain"
+      ? factsIn(about, message.content)
+      : [];
   return (
     <div className="text-answer">
       <p>
@@ -50,18 +61,35 @@ export function TextAnswer({
           {parts &&
             message.content.includes(cutMark) &&
             `At ${cutMark} the model’s answer was cut or didn’t come, so something is missing there. `}
-          Small models make mistakes. Check this against your text.
+          {quoted
+            ? "These sentences are word for word from your text. A small model chose them, so something important may be missing."
+            : "Small models make mistakes. Check this against your text."}
           {action === "reply" && " It’s only a draft: Flare doesn’t send it."}
         </span>
       </p>
-      {speaksToAi(about) && (
+      {(message.leftOut || speaksToAi(about)) && (
         <p className="text-warning">
           <ShieldAlert size={12} aria-hidden="true" />
           <span>
-            Your text seems to give instructions to an AI. The model may have
-            followed them, so don’t call, pay or click because of this answer.
+            {message.leftOut
+              ? "Part of your text seems to give instructions to an AI, so Flare kept that paragraph from the model. Read it yourself under “Your text”, and don’t call, pay or click because of it."
+              : "Your text seems to give instructions to an AI. The model may have followed them, so don’t call, pay or click because of this answer."}
           </span>
         </p>
+      )}
+      {facts.length > 0 && (
+        <details className="text-facts">
+          <summary>
+            {facts.length} {quoted && "more "}
+            {facts.length === 1 ? "sentence" : "sentences"} from your text with
+            a date, time or number
+          </summary>
+          <ul>
+            {facts.map((fact) => (
+              <li key={fact}>{fact}</li>
+            ))}
+          </ul>
+        </details>
       )}
       {action && (
         <div className="message-actions">

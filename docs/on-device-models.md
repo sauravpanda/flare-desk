@@ -77,7 +77,12 @@ On the phone's empty chat, the user can paste or type a text, or on an iPhone [r
 - **The text stays with the message.** **Your text** above the answer opens the original. It is stored in the conversation like any message, with where it came from (`pasted`, `camera`, `photo` or `shared`).
 - **Nothing is left out silently.** A text may have 12,000 characters; the app refuses a longer one and keeps it in the field. The host asks the runtime for its context and splits a text that doesn't fit at paragraphs, else at sentences. Summaries and explanations work through all parts, and the answers follow each other. Where the answer to one part reaches its length limit or doesn't come, it says **[…]**, and a note below says that something is missing there. Explanations get smaller parts, because they are often as long as their text. A draft reply and a question in the chat use only the first part, and the answer says so.
 - **The text is untrusted.** Before it is stored, the host removes characters that show nothing, such as zero-width spaces; this also takes some emoji and scripts apart that use them. The model gets no tools. A conversation with such a text can't get a folder, and its answers can't be saved as notes. For the three actions it sees only the text and the task, not the user's instructions or another part.
-- **The answers can be wrong.** Each says so. [Quality gates](quality-gates.md#text-actions-on-the-phone) has the results, and why there is no button for to-dos.
+- **A summary is the text's own sentences.** The model only chooses them, and the host copies them from the text, so it can leave something out but not change a name, a date or an amount. While it works, you see the model's own words; the sentences replace them once a part is done.
+- **Dates and amounts are there to compare.** Under a summary or an explanation, a list has the text's other sentences with a number or a weekday, word for word. No model is involved.
+![Three phone screens: a summary of a railway's message in its own sentences, with four more that have a time or a number; a summary with a note that a paragraph for an AI was kept from the model; and an explanation with the list of dates under it](screenshots/text-answers.jpg)
+
+- **A paragraph that seems to talk to an AI is kept from the model**, for all three actions, and the answer says so. It stays in **Your text**. Only common English wordings are recognized, and a paragraph that is most of the text is left in. A question in the chat still uses the whole text.
+- **Explanations and replies can be wrong.** Each says so. [Quality gates](quality-gates.md#text-actions-on-the-phone) has the results, and why there is no button for to-dos.
 
 ## Choosing a model
 
