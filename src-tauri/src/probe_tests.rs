@@ -178,7 +178,7 @@ async fn live_folder_probe() {
     let store = Store::open(&db_path).unwrap();
     let runtimes = Runtimes {
         http: FlareHttp,
-        native: FlareNative::new(None),
+        native: FlareNative::new(crate::runtime::ContextRule::Always(2048), None),
     };
     let runtime = Arc::new(Recorder(runtimes, Default::default()));
     let host = Host::new(store, runtime.clone()).unwrap();
@@ -418,13 +418,13 @@ async fn live_folder_probe() {
 #[test]
 #[ignore]
 fn measure_tool_prompt_tokens() {
-    use crate::runtime::NATIVE_CONTEXT;
+    use crate::runtime::DESKTOP_CONTEXT;
     use flare_native::{GenerationRequest, LoadOptions, NativeEngine};
     use std::num::NonZeroUsize;
     let model = env("FLARE_PROBE_MODEL").expect("FLARE_PROBE_MODEL");
     let tokenizer = env("FLARE_PROBE_TOKENIZER").expect("FLARE_PROBE_TOKENIZER");
     let options = LoadOptions {
-        context: NATIVE_CONTEXT,
+        context: DESKTOP_CONTEXT,
         threads: NonZeroUsize::new(2),
     };
     let mut engine = NativeEngine::load(Path::new(&model), Path::new(&tokenizer), options).unwrap();

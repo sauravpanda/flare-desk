@@ -560,6 +560,11 @@ pub struct Capabilities {
     pub incremental: bool,
     pub cancellation: String,
     pub context_tokens: Option<u32>,
+    /// About how many tokens of the user's own text fit, beside the system
+    /// prompt and a reply of useful length. To be compared with
+    /// `tools::estimate_tokens`. `None` when the context isn't known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_tokens: Option<u32>,
     pub tools: bool,
     /// Why `tools` is false for a runtime that has them, when the reason is
     /// the selected model (its context is too small for the instructions, one

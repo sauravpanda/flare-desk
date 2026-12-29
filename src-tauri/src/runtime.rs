@@ -13,7 +13,7 @@ use std::{
     pin::Pin,
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
-        Arc, Mutex, OnceLock,
+        Arc, Mutex, OnceLock, TryLockError,
     },
 };
 use tokio::sync::mpsc::Sender;
@@ -378,6 +378,7 @@ impl Runtime for FlareHttp {
             incremental: false,
             cancellation: "client-disconnect-only".into(),
             context_tokens: None,
+            input_tokens: None,
             // Prompt-described tools; calls are parsed from text or tool_calls deltas.
             tools: true,
             tools_note: None,
@@ -534,14 +535,87 @@ impl Runtime for Runtimes {
 /// and waiting, since the engine reads the whole prompt again for every reply
 /// (measurements in docs/on-device-models.md).
 pub const DESKTOP_CONTEXT: usize = 2048;
-/// Context on iOS and Android, where nothing longer has been measured.
+/// The longest context measured on an iPhone, with the Fast model.
+pub const LIGHT_PHONE_CONTEXT: usize = 1024;
+/// Context on phones for everything that hasn't been measured on one.
 pub const PHONE_CONTEXT: usize = 512;
-/// Context the on-device engine is loaded with on this platform.
-pub const NATIVE_CONTEXT: usize = if cfg!(mobile) {
-    PHONE_CONTEXT
-} else {
-    DESKTOP_CONTEXT
-};
+/// The size of the largest model file that counts as light: more than the
+/// Fast model's 639 MB, less than the Better model's 1.1 GB.
+const LIGHT_MODEL_BYTES: u64 = 700_000_000;
+/// The context for a phone with this much memory, where that is known, and a
+/// model file of this size. Systems report a little less memory than is sold,
+/// so the limit is below 6 GB.
+fn phone_context(physical: Option<u64>, model_bytes: Option<u64>) -> usize {
+    let light = model_bytes.is_some_and(|bytes| bytes <= LIGHT_MODEL_BYTES);
+    let roomy = physical.is_some_and(|bytes| bytes >= 5 << 30);
+    if light && roomy {
+        LIGHT_PHONE_CONTEXT
+    } else {
+        PHONE_CONTEXT
+    }
+}
+/// The context to load a model with.
+#[derive(Clone, Copy, Debug)]
+pub enum ContextRule {
+    Always(usize),
+    /// By the phone's memory, if known, and the model's size.
+    Phone(Option<u64>),
+}
+impl ContextRule {
+    pub fn platform() -> Self {
+        if cfg!(mobile) {
+            Self::Phone(crate::memory::physical())
+        } else {
+            Self::Always(DESKTOP_CONTEXT)
+        }
+    }
+    fn context(self, model: &Path) -> usize {
+        match self {
+            Self::Always(context) => context,
+            Self::Phone(physical) => {
+                let bytes = std::fs::metadata(model).ok().map(|file| file.len());
+                phone_context(physical, bytes)
+            }
+        }
+    }
+}
+/// Memory of the app's limit that a reply must leave alone: for the engine's
+/// working space, the page, and whatever else the app does meanwhile.
+const MEMORY_RESERVE: u64 = 256 << 20;
+/// What loading a model takes, without the file itself, which the system can
+/// drop: about 100 MiB on an iPhone, mostly for the tokenizer.
+const LOAD_BYTES: u64 = 128 << 20;
+/// The most that a context token takes: the cache of the largest model that
+/// the engine accepts, and a quarter more for what grows along with it.
+const TOKEN_BYTES: u64 = (224 << 10) * 5 / 4;
+/// How much of `context` fits in the memory that is left. `held` is how many
+/// tokens a loaded model has memory for already: it keeps that of its longest
+/// request. `None` means that too little is left to answer at all.
+fn usable_context(context: usize, held: Option<usize>, left: Option<u64>) -> Option<usize> {
+    let Some(left) = left else {
+        return Some(context);
+    };
+    let load = if held.is_some() { 0 } else { LOAD_BYTES };
+    let more = left.saturating_sub(MEMORY_RESERVE + load) / TOKEN_BYTES;
+    let usable = context.min(held.unwrap_or(0).saturating_add(more as usize));
+    (usable >= context.min(PHONE_CONTEXT)).then_some(usable)
+}
+/// Why a reply was stopped when the phone ran out of memory.
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+pub const STOPPED_FOR_MEMORY: &str = "This phone ran low on memory, so the reply was stopped. Your conversation is kept. Close other apps, then retry.";
+const TOO_LITTLE_MEMORY: &str = "This phone is too low on memory to answer right now. Your conversation is kept. Close other apps, then retry.";
+/// About how many tokens of the user's own text fit beside the system prompt
+/// and a reply of useful length, by `tools::estimate_tokens`.
+fn input_tokens(context: usize, settings: &Settings) -> usize {
+    // The markers around the system turn, the user's and the reply.
+    const AROUND: usize = 20;
+    let system: usize = render(settings, Vec::new(), None)
+        .iter()
+        .map(|turn| crate::tools::estimate_tokens(&turn.content))
+        .sum();
+    let reply = (context / 4).min(256);
+    context.saturating_sub(system + AROUND + reply)
+}
 /// Reply lengths to try, longest first, when a conversation is long enough that
 /// prompt plus reply would overflow the context.
 pub(crate) const NATIVE_REPLY_TOKENS: [usize; 4] = [512, 256, 128, 64];
@@ -553,9 +627,7 @@ fn reply_tokens(context: usize) -> impl Iterator<Item = usize> {
         .into_iter()
         .filter(move |&reply| reply <= longest)
 }
-fn native_limits() -> String {
-    format!("On-device models are a preview: Flare runs dense Qwen3 models up to 1.7B parameters with Q8_0, Q4_K_M, Q4_0 or F32 weights, plus their tokenizer.json, with a {NATIVE_CONTEXT}-token context.")
-}
+const NATIVE_LIMITS: &str = "On-device models are a preview: Flare runs dense Qwen3 models up to 1.7B parameters with Q8_0, Q4_K_M, Q4_0 or F32 weights, plus their tokenizer.json.";
 
 /// A GGUF model and its tokenizer, as chosen in Settings.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -592,6 +664,15 @@ pub struct ModelInfo {
 struct Loaded {
     files: ModelFiles,
     engine: NativeEngine,
+    held: Held,
+}
+/// How many tokens the loaded engine has cache memory for, or `None` without
+/// one. Apart from the engine, which is locked for as long as it answers.
+type Held = Arc<Mutex<Option<usize>>>;
+impl Drop for Loaded {
+    fn drop(&mut self) {
+        *self.held.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
 }
 
 /// Lets the model store veto a load and react to a failed one.
@@ -609,21 +690,25 @@ pub trait LoadGuard: Send + Sync {
 #[derive(Clone)]
 pub struct FlareNative {
     slot: Arc<Mutex<Option<Loaded>>>,
-    options: LoadOptions,
+    context: ContextRule,
+    threads: Option<NonZeroUsize>,
+    held: Held,
     loads: Arc<AtomicUsize>,
     guard: Arc<OnceLock<Arc<dyn LoadGuard>>>,
+    /// Memory the app may still take. Tests set their own.
+    left: Arc<dyn Fn() -> Option<u64> + Send + Sync>,
     /// Makes the next reply panic after its first piece of text.
     #[cfg(test)]
     panic_next: Arc<AtomicBool>,
 }
 impl FlareNative {
-    pub fn new(threads: Option<NonZeroUsize>) -> Self {
+    pub fn new(context: ContextRule, threads: Option<NonZeroUsize>) -> Self {
         Self {
             slot: Arc::new(Mutex::new(None)),
-            options: LoadOptions {
-                context: NATIVE_CONTEXT,
-                threads,
-            },
+            context,
+            threads,
+            held: Arc::default(),
+            left: Arc::new(crate::memory::available),
             loads: Arc::new(AtomicUsize::new(0)),
             guard: Arc::new(OnceLock::new()),
             #[cfg(test)]
@@ -643,12 +728,21 @@ impl FlareNative {
             }
             return Err(reason);
         }
-        ensure_loaded(slot, files, self.options, &self.loads).map_err(|error| {
+        let options = LoadOptions {
+            context: self.context.context(&files.model),
+            threads: self.threads,
+        };
+        ensure_loaded(slot, files, options, &self.loads, &self.held).map_err(|error| {
             match guard.and_then(|g| g.load_failed(files)) {
                 Some(note) => format!("{error} {note}"),
                 None => error,
             }
         })
+    }
+    /// How much of `context` the next reply can use.
+    fn usable(&self, context: usize) -> Option<usize> {
+        let held = *self.held.lock().unwrap_or_else(|e| e.into_inner());
+        usable_context(context, held, (self.left)())
     }
     /// Phones share a few performance cores with the UI; desktops keep
     /// flarellm's default pool.
@@ -676,8 +770,8 @@ impl FlareNative {
             Ok(ModelInfo {
                 name: model_name(&files.model),
                 bytes,
-                context_tokens: this.options.context as u32,
-                threads: this.options.threads.map(NonZeroUsize::get),
+                context_tokens: this.context.context(&files.model) as u32,
+                threads: this.threads.map(NonZeroUsize::get),
             })
         })
         .await
@@ -698,6 +792,28 @@ impl FlareNative {
         })
         .await;
     }
+    /// The system asks for memory back. An idle model goes at once, and the next
+    /// message loads it again. During a reply it stays as long as there is
+    /// enough left; otherwise `stop` ends the reply first.
+    #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+    pub fn on_memory_warning(&self, stop: impl FnOnce()) {
+        let idle = match self.slot.try_lock() {
+            Ok(mut slot) => {
+                *slot = None;
+                true
+            }
+            Err(TryLockError::Poisoned(slot)) => {
+                *slot.into_inner() = None;
+                true
+            }
+            Err(TryLockError::WouldBlock) => false,
+        };
+        if idle || (self.left)().is_none_or(|left| left >= MEMORY_RESERVE / 2) {
+            return;
+        }
+        stop();
+        *self.slot.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
     fn run(
         &self,
         files: ModelFiles,
@@ -708,12 +824,28 @@ impl FlareNative {
     ) -> Result<(), String> {
         let mut slot = self.slot.lock().unwrap_or_else(|e| e.into_inner());
         self.load(&mut slot, &files)?;
+        let context = self.context.context(&files.model);
         let mut parser = ToolCallParser::for_tools(tools.as_ref());
         // The engine contains its own panics. One in our code around it would
         // leave it in the middle of this reply, refusing every later one.
         let result = catch_unwind(AssertUnwindSafe(|| {
-            let engine = &mut slot.as_mut().expect("loaded above").engine;
-            let request = fit_request(engine, messages)?;
+            let Loaded { engine, held, .. } = slot.as_mut().expect("loaded above");
+            let context = engine.context();
+            let room = self.usable(context).ok_or(FitError::Memory)?;
+            let request = match fit_request(engine, messages.clone(), room) {
+                // Only for want of memory: it would fit otherwise.
+                Err(FitError::Overflow(_))
+                    if room < context && fit_request(engine, messages, context).is_ok() =>
+                {
+                    return Err(FitError::Memory);
+                }
+                fitted => fitted?,
+            };
+            // Before it runs, since a stopped reply keeps its memory too.
+            let takes = engine.count_tokens(&request.input)? + request.max_tokens;
+            let mut held = held.lock().unwrap_or_else(|e| e.into_inner());
+            *held = (*held).max(Some(takes));
+            drop(held);
             engine
                 .generate(request, &cancel, |chunk| {
                     for event in parser.feed(chunk) {
@@ -746,9 +878,14 @@ impl FlareNative {
                 }
                 Ok(())
             }
-            Err(FitError::Overflow(what)) => Err(what.describe()),
+            Err(FitError::Overflow(what)) => Err(what.describe(context)),
+            Err(FitError::Memory) => {
+                // What the model holds may be what is missing.
+                *slot = None;
+                Err(TOO_LITTLE_MEMORY.into())
+            }
             Err(FitError::Engine(error)) => {
-                let (message, reload) = describe(&error);
+                let (message, reload) = describe(&error, context);
                 if reload {
                     // A panicked engine is poisoned for good; the next request loads a fresh one.
                     *slot = None;
@@ -782,6 +919,8 @@ impl NativePrompt {
 pub(crate) enum FitError {
     Engine(EngineError),
     Overflow(Overflow),
+    /// It would fit the context, but not the memory that is left.
+    Memory,
 }
 impl From<EngineError> for FitError {
     fn from(error: EngineError) -> Self {
@@ -799,11 +938,11 @@ pub(crate) enum Overflow {
     Exchange,
 }
 impl Overflow {
-    pub fn describe(self) -> String {
+    pub fn describe(self, context: usize) -> String {
         match self {
-            Overflow::Question => format!("Your message is too long for the on-device model's {NATIVE_CONTEXT}-token context. Shorten it or start a new conversation."),
-            Overflow::ToolResult => format!("The last tool result does not fit the on-device model's {NATIVE_CONTEXT}-token context beside your message, even on its own with the shortest reply. Ask about a smaller file or a narrower search, or start a new conversation."),
-            Overflow::Exchange => format!("The conversation does not fit the on-device model's {NATIVE_CONTEXT}-token context, even with the earlier turns left out. Ask a shorter question or start a new conversation."),
+            Overflow::Question => format!("Your message is too long for the on-device model's {context}-token context. Shorten it or start a new conversation."),
+            Overflow::ToolResult => format!("The last tool result does not fit the on-device model's {context}-token context beside your message, even on its own with the shortest reply. Ask about a smaller file or a narrower search, or start a new conversation."),
+            Overflow::Exchange => format!("The conversation does not fit the on-device model's {context}-token context, even with the earlier turns left out. Ask a shorter question or start a new conversation."),
         }
     }
 }
@@ -813,6 +952,7 @@ fn ensure_loaded(
     files: &ModelFiles,
     options: LoadOptions,
     loads: &AtomicUsize,
+    held: &Held,
 ) -> Result<(), String> {
     if slot.as_ref().is_some_and(|loaded| &loaded.files == files) {
         return Ok(());
@@ -821,23 +961,27 @@ fn ensure_loaded(
     *slot = None;
     loads.fetch_add(1, Ordering::SeqCst);
     let engine = NativeEngine::load(&files.model, &files.tokenizer, options)
-        .map_err(|error| describe(&error).0)?;
+        .map_err(|error| describe(&error, options.context).0)?;
+    *held.lock().unwrap_or_else(|e| e.into_inner()) = Some(0);
     *slot = Some(Loaded {
         files: files.clone(),
         engine,
+        held: held.clone(),
     });
     Ok(())
 }
 
-/// Fits the prompt into the context. Older history goes first, longest reply
-/// first, down to the most recent earlier exchange; that exchange is kept
-/// through every shorter reply before it goes, so a chat remembers at least
-/// its last turn. The question itself is never dropped: after it, the reply
-/// is shortened, and only then are the oldest exchanges after the question
-/// dropped, so the latest tool result stays as long as anything does.
+/// Fits the prompt into `context` tokens, at most the engine's own. Older
+/// history goes first, longest reply first, down to the most recent earlier
+/// exchange; that exchange is kept through every shorter reply before it goes,
+/// so a chat remembers at least its last turn. The question itself is never
+/// dropped: after it, the reply is shortened, and only then are the oldest
+/// exchanges after the question dropped, so the latest tool result stays as
+/// long as anything does.
 fn fit_request(
     engine: &mut NativeEngine,
     prompt: NativePrompt,
+    context: usize,
 ) -> Result<GenerationRequest, FitError> {
     let NativePrompt { messages, question } = prompt;
     let systems = messages.iter().filter(|m| m.role == Role::System).count();
@@ -849,7 +993,6 @@ fn fit_request(
         .map(|i| i.saturating_sub(systems))
         .unwrap_or(0)
         .min(turns.len().saturating_sub(1));
-    let context = engine.context();
     let mut fits = |input: Vec<ChatMessage>, max_tokens: usize| {
         let request = GenerationRequest::messages(input, max_tokens);
         let prompt = engine.count_tokens(&request.input)?;
@@ -913,15 +1056,15 @@ fn fit_request(
 }
 
 /// A message for the user, and whether the engine must be reloaded.
-pub fn describe(error: &EngineError) -> (String, bool) {
+pub fn describe(error: &EngineError, context: usize) -> (String, bool) {
     let message = match error {
-        EngineError::UnsupportedModel => format!("This model can't run on this device yet. {}", native_limits()),
+        EngineError::UnsupportedModel => format!("This model can't run on this device yet. {NATIVE_LIMITS}"),
         EngineError::MissingPackedWeights => "This model's weights are not in a layout the on-device engine can run. Use a Q8_0, Q4_K_M, Q4_0 or F32 export.".into(),
         EngineError::Io(_) => "Flare can't open the model file. Choose it again in Settings.".into(),
         EngineError::Model(detail) => format!("Flare can't read this model file ({}). Choose a GGUF model in Settings.", clip(detail)),
         EngineError::Tokenizer(detail) => format!("Flare can't use this tokenizer ({}). Choose the model's tokenizer.json in Settings.", clip(detail)),
         EngineError::TokenizerVocabMismatch => "This tokenizer doesn't belong to the chosen model. Choose the model's own tokenizer.json in Settings.".into(),
-        EngineError::ContextOverflow => Overflow::Question.describe(),
+        EngineError::ContextOverflow => Overflow::Question.describe(context),
         EngineError::TokenOutOfVocabulary => "Your message contains text the model's tokenizer can't represent.".into(),
         EngineError::Panicked | EngineError::Poisoned => "The on-device model stopped unexpectedly. It will reload for your next message.".into(),
         other => format!("On-device generation failed ({}). Try again, or choose the model again in Settings.", clip(&other.to_string()).trim_end_matches('.')),
@@ -979,18 +1122,27 @@ impl Runtime for FlareNative {
             // In-process: the engine checks the flag before every token, and
             // between steps of at most 256 tokens while it reads the prompt.
             cancellation: "confirmed".into(),
-            context_tokens: Some(NATIVE_CONTEXT as u32),
+            // Both depend on the model: see `capabilities_for`.
+            context_tokens: None,
+            input_tokens: None,
             // Prompt-described tools, parsed from the Qwen3 <tool_call> format.
             tools: true,
             tools_note: None,
         }
     }
-    /// The tools are offered only when their instructions, one result and a
-    /// short reply fit the engine's context; otherwise the reason is reported.
+    /// The context is what the next reply can really use, so less than usual
+    /// when memory is short: the host sizes files and long texts by it. If
+    /// there is too little to answer at all, it is the usual one, and the reply
+    /// then says so. The tools are offered only when their instructions, one
+    /// result and a short reply fit; otherwise the reason is reported.
     fn capabilities_for(&self, settings: &Settings) -> Capabilities {
         let mut capabilities = self.capabilities();
-        if let Some(note) = crate::tools::context_shortfall(NATIVE_CONTEXT, &settings.system_prompt)
-        {
+        let model = settings.model_path.as_deref().unwrap_or_default();
+        let whole = self.context.context(Path::new(model));
+        let context = self.usable(whole).unwrap_or(whole);
+        capabilities.context_tokens = Some(context as u32);
+        capabilities.input_tokens = Some(input_tokens(context, settings) as u32);
+        if let Some(note) = crate::tools::context_shortfall(context, &settings.system_prompt) {
             capabilities.tools = false;
             capabilities.tools_note = Some(note);
         }
@@ -1038,6 +1190,7 @@ impl Runtime for FakeRuntime {
             }
             .into(),
             context_tokens: Some(4096),
+            input_tokens: None,
             tools: true,
             tools_note: None,
         }
@@ -1088,6 +1241,7 @@ impl Runtime for ScriptedRuntime {
             incremental: true,
             cancellation: "confirmed".into(),
             context_tokens: Some(4096),
+            input_tokens: None,
             tools: true,
             tools_note: None,
         }

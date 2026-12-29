@@ -22,7 +22,10 @@ fn user(content: &str) -> Message {
     Message::new("user", content.into())
 }
 fn engine() -> FlareNative {
-    FlareNative::new(NonZeroUsize::new(2))
+    FlareNative::new(
+        crate::runtime::ContextRule::Always(2048),
+        NonZeroUsize::new(2),
+    )
 }
 /// The fixture loaded with a given context. Tests run on a desktop, so the
 /// phone size is covered only by asking for it.
@@ -37,6 +40,14 @@ fn engine_with(context: usize) -> NativeEngine {
 const SMALL_CONTEXT: usize = PHONE_CONTEXT;
 fn small_engine() -> NativeEngine {
     engine_with(SMALL_CONTEXT)
+}
+/// Fitting without a shortage of memory.
+fn fit_request(
+    engine: &mut NativeEngine,
+    prompt: NativePrompt,
+) -> Result<GenerationRequest, FitError> {
+    let context = engine.context();
+    super::fit_request(engine, prompt, context)
 }
 /// Runs one generation to the end and returns its text.
 async fn complete(
@@ -162,9 +173,13 @@ async fn long_conversations_drop_old_turns_to_fit_the_context() {
     let text = complete(&native, settings(), history).await.unwrap();
     assert!(!text.is_empty());
     // A single message that cannot fit even a short reply is a clear error.
-    let error = complete(&native, settings(), vec![user(&"a".repeat(NATIVE_CONTEXT))])
-        .await
-        .unwrap_err();
+    let error = complete(
+        &native,
+        settings(),
+        vec![user(&"a".repeat(DESKTOP_CONTEXT))],
+    )
+    .await
+    .unwrap_err();
     assert!(error.contains("2048-token context"), "{error}");
 }
 
@@ -187,6 +202,7 @@ fn prompts_and_replies_fill_at_most(context: usize) {
             Err(FitError::Overflow(Overflow::Question)) => break,
             Err(FitError::Overflow(what)) => panic!("{what:?} with one message"),
             Err(FitError::Engine(error)) => panic!("{error}"),
+            Err(FitError::Memory) => panic!("nothing is short of memory"),
         };
         let prompt = engine.begin(request.clone()).unwrap().prompt_tokens;
         engine.reset().unwrap();
@@ -206,7 +222,7 @@ fn prompts_and_replies_fill_at_most(context: usize) {
 /// turns as fit: one more would overflow beside the longest reply.
 #[test]
 fn a_longer_context_keeps_more_of_the_conversation() {
-    let mut large = engine_with(NATIVE_CONTEXT);
+    let mut large = engine_with(DESKTOP_CONTEXT);
     let chat = |exchanges: usize| {
         let mut messages = Vec::new();
         for turn in 0..exchanges {
@@ -236,13 +252,13 @@ fn a_longer_context_keeps_more_of_the_conversation() {
     let long = chat(100);
     let (messages, tokens, reply) = kept(&mut large, long.clone());
     assert_eq!(reply, NATIVE_REPLY_TOKENS[0]);
-    assert!(tokens + reply <= NATIVE_CONTEXT);
+    assert!(tokens + reply <= DESKTOP_CONTEXT);
     // The system turn, then the newest turns; the next older one had no room.
     let dropped = long.messages.len() - messages.len();
     assert!(dropped > 0);
     let one_more = [&long.messages[..1], &long.messages[dropped..]].concat();
     let input = flare_native::Input::Messages(one_more);
-    assert!(large.count_tokens(&input).unwrap() + reply > NATIVE_CONTEXT);
+    assert!(large.count_tokens(&input).unwrap() + reply > DESKTOP_CONTEXT);
 }
 
 #[test]
@@ -387,15 +403,15 @@ async fn load_and_selection_errors_are_reported_for_people() {
 
 #[test]
 fn engine_errors_map_to_host_failures_and_reload_only_when_poisoned() {
-    let (unsupported, reload) = describe(&EngineError::UnsupportedModel);
+    let (unsupported, reload) = describe(&EngineError::UnsupportedModel, DESKTOP_CONTEXT);
     assert!(unsupported.contains("Qwen3") && unsupported.contains("Q8_0"));
     assert!(!reload);
     for poisoned in [EngineError::Panicked, EngineError::Poisoned] {
-        let (message, reload) = describe(&poisoned);
+        let (message, reload) = describe(&poisoned, DESKTOP_CONTEXT);
         assert!(message.contains("reload"), "{message}");
         assert!(reload, "a panicked engine must be replaced");
     }
-    assert!(!describe(&EngineError::Busy).1);
+    assert!(!describe(&EngineError::Busy, DESKTOP_CONTEXT).1);
 }
 
 #[test]
@@ -544,7 +560,7 @@ fn fitting_keeps_the_question_and_the_latest_tool_result() {
     assert_eq!(prompt.question, Some(1));
     assert_eq!(prompt.messages[1].content, question);
     assert_eq!(
-        Overflow::ToolResult.describe().split('.').next().unwrap(),
+        Overflow::ToolResult.describe(DESKTOP_CONTEXT).split('.').next().unwrap(),
         "The last tool result does not fit the on-device model's 2048-token context beside your message, even on its own with the shortest reply"
     );
 }
@@ -910,4 +926,146 @@ async fn an_abort_during_a_reply_keeps_the_chat_and_offers_a_retry_on_reopening(
         assert!(std::time::Instant::now() < deadline, "the retry never ends");
         tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     }
+}
+
+#[test]
+fn a_phone_gets_the_longer_context_only_with_a_light_model_and_enough_memory() {
+    const GIB: u64 = 1 << 30;
+    const FAST: Option<u64> = Some(639_446_688);
+    const BETTER: Option<u64> = Some(1_107_409_472);
+    // Reported sizes are a little below what is sold.
+    for (physical, model, context) in [
+        (Some(12 * GIB - GIB / 2), FAST, 1024),
+        (Some(6 * GIB - GIB / 2), FAST, 1024),
+        (Some(4 * GIB), FAST, 512),
+        (Some(12 * GIB - GIB / 2), BETTER, 512),
+        (Some(12 * GIB - GIB / 2), None, 512),
+        // Android, where the app doesn't ask.
+        (None, FAST, 512),
+    ] {
+        assert_eq!(phone_context(physical, model), context, "{physical:?}");
+    }
+    let small = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/flare-native/tiny.gguf");
+    let phone = ContextRule::Phone(Some(8 * GIB));
+    assert_eq!(phone.context(&small), 1024);
+    assert_eq!(phone.context(Path::new("missing.gguf")), 512);
+}
+
+#[test]
+fn a_reply_takes_no_more_context_than_the_memory_left_allows() {
+    let left = |tokens: u64| Some(MEMORY_RESERVE + tokens * TOKEN_BYTES);
+    assert_eq!(usable_context(1024, Some(0), None), Some(1024));
+    assert_eq!(usable_context(1024, Some(0), left(5000)), Some(1024));
+    assert_eq!(usable_context(1024, Some(0), left(700)), Some(700));
+    // What an earlier reply took is still there to be used again.
+    assert_eq!(usable_context(2048, Some(600), left(700)), Some(1300));
+    // Loading the model takes some of it.
+    assert_eq!(usable_context(1024, None, left(700)), None);
+    let loading = left(700).map(|left| left + LOAD_BYTES);
+    assert_eq!(usable_context(1024, None, loading), Some(700));
+    assert_eq!(usable_context(1024, Some(0), left(500)), None);
+    assert_eq!(usable_context(1024, Some(0), Some(0)), None);
+}
+
+/// So little memory that a loaded model can take `tokens` more.
+fn with_room_for(tokens: u64, native: &mut FlareNative) {
+    let left = MEMORY_RESERVE + tokens * TOKEN_BYTES;
+    native.left = Arc::new(move || Some(left));
+}
+
+#[tokio::test]
+async fn low_memory_shortens_the_conversation_then_refuses_without_breaking() {
+    let mut history = vec![user(&"a".repeat(500))];
+    history.push(Message::new("assistant", "e".repeat(500)));
+    history.push(user("ace"));
+    let full = engine();
+    let whole = complete(&full, settings(), history.clone()).await.unwrap();
+    assert_eq!(whole.len(), 512);
+
+    // Room for the question, but not for the turns before it.
+    let mut native = engine();
+    native
+        .prepare(ModelFiles::from_settings(&settings()).unwrap())
+        .await
+        .unwrap();
+    with_room_for(700, &mut native);
+    let told = || native.capabilities_for(&settings()).context_tokens;
+    assert_eq!(told(), Some(700), "what the host sizes texts by");
+    let short = complete(&native, settings(), history.clone()).await;
+    assert!(!short.unwrap().is_empty());
+    let held = native.held.lock().unwrap().unwrap();
+    assert!((1..=700).contains(&held), "{held}");
+
+    // Too little for any answer: said so, and the model's memory is freed.
+    let mut native = engine();
+    native
+        .prepare(ModelFiles::from_settings(&settings()).unwrap())
+        .await
+        .unwrap();
+    with_room_for(300, &mut native);
+    let told = native.capabilities_for(&settings()).context_tokens;
+    assert_eq!(told, Some(2048));
+    let error = complete(&native, settings(), history.clone()).await;
+    assert_eq!(error.unwrap_err(), TOO_LITTLE_MEMORY);
+    assert!(native.slot.lock().unwrap().is_none());
+    assert_eq!(*native.held.lock().unwrap(), None);
+    // With memory again, the same question is answered.
+    native.left = Arc::new(|| None);
+    complete(&native, settings(), history).await.unwrap();
+
+    // A message that never fits is still said to be too long.
+    with_room_for(700, &mut native);
+    let long = vec![user(&"a".repeat(DESKTOP_CONTEXT))];
+    let error = complete(&native, settings(), long).await.unwrap_err();
+    assert!(error.contains("too long"), "{error}");
+}
+
+#[tokio::test]
+async fn a_memory_warning_frees_an_idle_model_and_stops_a_reply_only_when_it_must() {
+    let native = engine();
+    complete(&native, settings(), vec![user("ace")])
+        .await
+        .unwrap();
+    native.on_memory_warning(|| panic!("nothing to stop"));
+    assert!(native.slot.lock().unwrap().is_none());
+
+    for (left, stops) in [(MEMORY_RESERVE, false), (MEMORY_RESERVE / 4, true)] {
+        let mut native = engine();
+        let (tx, mut rx) = mpsc::channel(1);
+        let mut future = native.generate(settings(), vec![user("ace")], None, tx);
+        tokio::select! {
+            _ = &mut future => panic!("generation should still be running"),
+            first = rx.recv() => assert!(first.is_some()),
+        }
+        native.left = Arc::new(move || Some(left));
+        // The channel is full, so the engine stays busy until the reply is
+        // dropped, as the host does when it is told to stop.
+        let mut reply = Some((future, rx));
+        native.on_memory_warning(|| drop(reply.take()));
+        assert_eq!(reply.is_none(), stops);
+        assert_eq!(native.slot.try_lock().is_ok_and(|s| s.is_none()), stops);
+    }
+}
+
+#[test]
+fn the_page_learns_how_much_text_fits_beside_a_useful_reply() {
+    for context in [PHONE_CONTEXT, LIGHT_PHONE_CONTEXT, DESKTOP_CONTEXT] {
+        let native = FlareNative::new(ContextRule::Always(context), None);
+        let told = native.capabilities_for(&settings());
+        assert_eq!(told.context_tokens, Some(context as u32));
+        let input = told.input_tokens.unwrap() as usize;
+        let system = &render(&settings(), Vec::new(), None)[0].content;
+        let beside = input + crate::tools::estimate_tokens(system);
+        // The rest is the reply and the turn markers, 17 tokens with Qwen3.
+        let reply = (context / 4).min(256);
+        assert!((17..=20).contains(&(context - beside - reply)), "{context}");
+    }
+    let longer = Settings {
+        system_prompt: "word ".repeat(100),
+        ..settings()
+    };
+    let native = FlareNative::new(ContextRule::Always(LIGHT_PHONE_CONTEXT), None);
+    let usual = native.capabilities_for(&settings()).input_tokens;
+    assert!(native.capabilities_for(&longer).input_tokens < usual);
+    assert_eq!(FlareHttp.capabilities().input_tokens, None);
 }

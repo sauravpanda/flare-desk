@@ -95,7 +95,7 @@ In-app models run on the CPU only. You can also load your own Qwen3 model file o
 - **Simple folder questions work; harder ones often don't.** In [recorded runs](docs/quality-gates.md#folder-workflow-real-model-probe), all three in-app models could look up a fact and answer simple questions about a named file. They mostly failed when a question needed a second file, and always at the end of a long one. No person has reviewed these results yet.
 - **Notes the model writes by itself are unreliable.** It often invents the contents. **Save as note** uses the answer you already see, so check that answer.
 - **Text in a file or web page can steer the model.** In tests, models often followed instructions planted there, and some proposed a note that the file asked for. The approval card names the files that were read and says when you didn't clearly ask for a note. Approve only notes you wanted.
-- **Little context.** In-app models have 2,048 tokens on a computer and 512 on a phone for the instructions, conversation and reply together. Older messages are dropped to fit. Replies are at most 512 tokens (256 on a phone), and long chats answer more slowly.
+- **Little context.** In-app models have 2,048 tokens on a computer for the instructions, conversation and reply together. On a phone it is 512, or 1,024 with the Fast or Smallest model on an iPhone with at least 6 GB of memory. Older messages are dropped to fit. Replies are at most 512 tokens (256 on a phone), and long chats answer more slowly.
 
 ## Privacy
 
