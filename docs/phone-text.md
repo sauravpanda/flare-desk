@@ -84,7 +84,7 @@ In the iOS 27.0 Simulator, with made-up pictures (28 December 2026):
 
 Sharing, in the same Simulator with made-up pages and files:
 
-- A page in Safari gave the text that it shows, without a hidden paragraph. A two-page PDF and a text file gave all their text.
+- A page in Safari gave the text that it shows, without a hidden paragraph. A word selected on that page gave only that word. A two-page PDF and a text file gave all their text.
 - A PDF with only a drawing gave the message that says why not.
 - The app took the three waiting texts in the order they were shared, each one once. Afterwards the folder was empty.
 
@@ -95,5 +95,5 @@ Sharing, in the same Simulator with made-up pages and files:
 - **Scanning with a real camera.** The Simulator has none, so nobody has scanned a page with this app yet, neither one nor several.
 - A real iPhone or iPad: how long reading takes, and how much memory it needs with large photos.
 - Sharing on a real device. That needs the entries in the Apple account, and nobody has made a signed build with the extension.
-- In the share menu itself: selected text, a link from another app, cancelling the sheet, and whether Flare Desk stays out of the menu for pictures.
+- In the share menu itself: text selected in apps other than Safari, a link from another app, cancelling the sheet, and whether Flare Desk stays out of the menu for pictures.
 - iOS 15 to 26, languages other than English, handwriting, and photos that are only in iCloud.

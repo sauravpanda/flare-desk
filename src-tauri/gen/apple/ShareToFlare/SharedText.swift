@@ -26,6 +26,7 @@ struct SharedText: Encodable {
   private static let characters = 40_000
   private static let bytes = 200_000
   private static let largestPDF = 20 * 1024 * 1024
+  private static let largestArchive = 5 * 1024 * 1024
 
   #if os(iOS)
     private static let pageResults = NSExtensionJavaScriptPreprocessingResultsKey
@@ -49,9 +50,19 @@ struct SharedText: Encodable {
         done(cut(results?["text"] as? String ?? "", more: results?["more"] as? Bool ?? false))
       }
     } else if let pdf = first(.pdf) {
-      load(pdf, .pdf, done, read: readPDF)
+      load(pdf, .pdf) { file, size in
+        done(readPDF(file, size: size))
+      } failed: {
+        done(.failure(.failed))
+      }
     } else if let text = first(.plainText) {
-      load(text, .plainText, done, read: readText)
+      load(text, .plainText) { file, size in
+        if isArchive(file) && size <= largestArchive { loadString(text, done) } else {
+          done(readText(file, size: size))
+        }
+      } failed: {
+        done(.failure(.failed))
+      }
     } else if first(.url) != nil {
       // Some apps send words along with a link, such as its title.
       let words = items.compactMap { $0.attributedContentText?.string }.joined(separator: "\n")
@@ -64,16 +75,32 @@ struct SharedText: Encodable {
 
   /// iOS copies the item to a file of its own and deletes that afterwards.
   private static func load(
-    _ item: NSItemProvider, _ type: UTType,
-    _ done: @escaping (Result<SharedText, Problem>) -> Void,
-    read: @escaping (URL, Int) -> Result<SharedText, Problem>
+    _ item: NSItemProvider, _ type: UTType, read: @escaping (URL, Int) -> Void,
+    failed: @escaping () -> Void
   ) {
     item.loadFileRepresentation(forTypeIdentifier: type.identifier) { file, _ in
       let values = try? file?.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
       guard let file = file, values?.isRegularFile == true, let size = values?.fileSize else {
-        return done(.failure(.failed))
+        return failed()
       }
-      done(read(file, size))
+      read(file, size)
+    }
+  }
+
+  /// Safari shares a selection as a string in memory. As a file, iOS gives the
+  /// archive of that string, not its text.
+  private static func isArchive(_ file: URL) -> Bool {
+    let start = try? FileHandle(forReadingFrom: file).read(upToCount: 8)
+    return start == Data("bplist00".utf8)
+  }
+  /// Takes only a string. For anything else, such as the address of a file that
+  /// the other app names, the answer is no.
+  private static func loadString(
+    _ item: NSItemProvider, _ done: @escaping (Result<SharedText, Problem>) -> Void
+  ) {
+    item.loadItem(forTypeIdentifier: UTType.plainText.identifier) { found, _ in
+      let text = found as? String ?? (found as? NSAttributedString)?.string
+      done(text.map { cut($0, more: false) } ?? .failure(.kind))
     }
   }
 

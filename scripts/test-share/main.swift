@@ -74,6 +74,18 @@ func pdf(_ pages: [String?], password: String? = nil) -> Data {
 }
 
 gives("selected text", [NSItemProvider(object: "Eggs\nTea" as NSString)]) { $0 == "Eggs\nTea" }
+// Safari shares a selection like this.
+func inMemory(_ text: NSSecureCoding) -> [NSItemProvider] {
+  [NSItemProvider(item: text, typeIdentifier: UTType.plainText.identifier)]
+}
+gives("text selected in Safari", inMemory("Eggs\nTea" as NSString)) { $0 == "Eggs\nTea" }
+gives("styled text", inMemory(NSAttributedString(string: "Eggs"))) { $0 == "Eggs" }
+gives(
+  "the start of a long selection", inMemory(String(repeating: "a", count: 50_000) as NSString),
+  more: true
+) { $0.count == 40_000 }
+refuses("only spaces selected", inMemory(" \n" as NSString), .empty)
+refuses("an archive that isn't text", file("g.txt", Data("bplist00x".utf8), .plainText), .kind)
 gives("a text file", file("a.txt", Data("Zoë: 5 €".utf8), .plainText)) { $0 == "Zoë: 5 €" }
 gives("UTF-16", file("b.txt", "Zoë".data(using: .utf16)!, .plainText)) { $0 == "Zoë" }
 gives(
