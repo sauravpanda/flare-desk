@@ -39,6 +39,7 @@ jobs:
       # newer than it is picked up.
       - run: cp src-tauri/Cargo.lock plugins/tauri-plugin-phone/Cargo.lock
       - run: cargo fmt --check --manifest-path plugins/tauri-plugin-phone/Cargo.toml
+      - run: cargo fmt --check --manifest-path plugins/tauri-plugin-capture/Cargo.toml
       - run: cargo test --offline --manifest-path plugins/tauri-plugin-phone/Cargo.toml --target-dir src-tauri/target
   # Compiles the Kotlin and the Android-only Rust, which no other job sees.
   # Slow, so a branch with a pull request builds once and not for its push too.

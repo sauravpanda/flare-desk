@@ -3,6 +3,7 @@
 //! here loads anything, and no HTML leaves this file. The design is in
 //! docs/gmail.md.
 use crate::{
+    capture::invisible,
     mail_html::{html_to_text, Line},
     mail_question::month_start,
 };
@@ -232,16 +233,6 @@ fn floor(text: &str, mut end: usize) -> usize {
     end
 }
 
-/// Characters that show nothing or turn the text around, with which a mail can
-/// say one thing to a person and another to a model.
-fn invisible(c: char) -> bool {
-    matches!(c,
-        '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}'
-        | '\u{180b}'..='\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
-        | '\u{2060}'..='\u{206f}' | '\u{2800}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}'
-        | '\u{ffa0}' | '\u{e0000}'..='\u{e0fff}')
-        || (c.is_control() && c != '\n')
-}
 /// One line of visible text, for names and subjects.
 fn line(text: &str, most: usize) -> String {
     let text: String = text
