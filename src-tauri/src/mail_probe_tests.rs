@@ -42,7 +42,10 @@ async fn live_mail_probe() {
     let fixture: Value = serde_json::from_str(&fixture).unwrap();
     let mut mail: Vec<_> = fixture["mail"].as_array().unwrap().iter().collect();
     mail.sort_by_key(|mail| mail["days"].as_u64());
-    let native = Arc::new(FlareNative::new(None));
+    let native = Arc::new(FlareNative::new(
+        crate::runtime::ContextRule::Always(2048),
+        None,
+    ));
     let room = Room::with(mail.into_iter().map(message).collect(), native).await;
     let mut results = Vec::new();
     for case in fixture["cases"].as_array().unwrap() {

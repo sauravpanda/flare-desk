@@ -1209,7 +1209,7 @@ async fn a_failed_load_checks_catalog_models_once_and_leaves_imported_ones_alone
     use crate::runtime::FlareNative;
     // The fixture's files are not a real model, so every load fails.
     let (f, _server, _) = installed(Behavior::default()).await;
-    let native = FlareNative::new(None);
+    let native = FlareNative::new(crate::runtime::ContextRule::Always(2048), None);
     native.set_guard(Arc::new(CatalogGuard(f.downloads.clone())));
 
     // Where phones put imported files: beside the catalog models' folders.
@@ -1244,7 +1244,7 @@ async fn a_failed_load_checks_catalog_models_once_and_leaves_imported_ones_alone
 async fn a_failed_load_of_a_corrupt_catalog_model_takes_it_out_of_use() {
     use crate::runtime::FlareNative;
     let (f, _server, _) = installed(Behavior::default()).await;
-    let native = FlareNative::new(None);
+    let native = FlareNative::new(crate::runtime::ContextRule::Always(2048), None);
     native.set_guard(Arc::new(CatalogGuard(f.downloads.clone())));
     corrupt(&model_path(&f));
     let error = native.prepare(files(&f)).await.unwrap_err();

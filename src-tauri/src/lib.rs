@@ -6,6 +6,10 @@ mod companion;
 // Text from the camera or a photo, which only phones and tablets have so far.
 #[allow(dead_code)]
 mod capture;
+// Measures the on-device model on a real phone. No release build has it.
+#[cfg(any(test, all(target_os = "ios", debug_assertions)))]
+#[cfg_attr(test, allow(dead_code))]
+mod context_check;
 mod contract;
 // Records of paired phones and laptops. Release builds have no gateway and no
 // phone client yet.
@@ -50,6 +54,7 @@ mod mail_html;
 mod mail_question;
 #[cfg(all(target_os = "macos", any(test, debug_assertions)))]
 mod mail_text;
+mod memory;
 mod models;
 mod note_request;
 // Phone tools: the registry and executor the host will use once phone control
@@ -116,6 +121,12 @@ fn desk_initialize(
 #[tauri::command]
 fn desk_snapshot(host: tauri::State<ManagedHost>) -> Result<Snapshot, String> {
     host.get()?.snapshot()
+}
+/// About how many tokens a text takes, to compare with the `inputTokens` of the
+/// capabilities. Meant to be too high rather than too low.
+#[tauri::command]
+fn desk_text_tokens(text: String) -> usize {
+    tools::estimate_tokens(&text)
 }
 #[tauri::command]
 fn desk_capabilities(host: tauri::State<ManagedHost>) -> Result<Capabilities, String> {
@@ -495,7 +506,10 @@ fn override_interface_style(window: &tauri::WebviewWindow, theme: Option<tauri::
 /// generated `start_app` symbol that `mobile_entry_point` exports.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let native = FlareNative::new(FlareNative::platform_threads());
+    let native = FlareNative::new(
+        runtime::ContextRule::platform(),
+        FlareNative::platform_threads(),
+    );
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_phone::init());
@@ -525,12 +539,24 @@ pub fn run() {
             if let Ok(downloads) = &downloads {
                 native.set_guard(Arc::new(models::CatalogGuard(downloads.clone())));
             }
+            #[cfg(all(target_os = "ios", debug_assertions))]
+            let check_models = models.clone();
             app.manage(ManagedNative {
                 engine: native.clone(),
                 models,
                 downloads,
             });
+            #[cfg(target_os = "ios")]
+            let engine = native.clone();
+            // Decided before the conversations are opened: the check leaves them alone.
+            #[cfg(all(target_os = "ios", debug_assertions))]
+            let checking = context_check::commands::start(app, check_models);
+            #[cfg(not(all(target_os = "ios", debug_assertions)))]
+            let checking = false;
             let initialized = (|| -> Result<Arc<Host>, String> {
+                if checking {
+                    return Err("Flare Desk was started to measure its on-device model.".into());
+                }
                 // Desktop: the OS per-user app data folder. iOS: the app sandbox's
                 // Library/Application Support (backed up, not purgeable like Caches).
                 let directory = app
@@ -563,6 +589,10 @@ pub fn run() {
             }
             #[cfg(all(target_os = "ios", debug_assertions))]
             lock_test::commands::start(app);
+            #[cfg(target_os = "ios")]
+            if let Ok(host) = &initialized {
+                free_memory_when_asked(host.clone(), engine);
+            }
             app.manage(ManagedHost(initialized));
             #[cfg(target_os = "ios")]
             edge_to_edge(app);
@@ -573,6 +603,7 @@ pub fn run() {
             desk_initialize,
             desk_snapshot,
             desk_capabilities,
+            desk_text_tokens,
             desk_submit,
             desk_cancel,
             desk_settings,
@@ -719,6 +750,21 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("failed to run Flare Desk");
+}
+
+/// iOS ends an app that takes too much memory, after one warning. The model is
+/// the only large thing here, and it can be loaded again.
+#[cfg(target_os = "ios")]
+fn free_memory_when_asked(host: Arc<Host>, engine: FlareNative) {
+    memory::on_warning(move || {
+        let (host, engine) = (host.clone(), engine.clone());
+        // Not on the main thread, which has to stay free for the page.
+        std::thread::spawn(move || {
+            engine.on_memory_warning(|| {
+                let _ = host.interrupt(runtime::STOPPED_FOR_MEMORY);
+            })
+        });
+    });
 }
 
 /// Listens for paired phones again if phone access was turned on, but only in a
