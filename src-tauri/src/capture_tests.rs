@@ -73,6 +73,14 @@ fn says_when_there_is_no_text() {
     }
 }
 #[test]
+fn counts_the_pages_without_text() {
+    let words = || vec![at("words", 1.0, 0.1, 0.4)];
+    let blank = || vec![at(" \u{200b}", 1.0, 0.1, 0.2)];
+    let empty = |pages: &[_]| captured(pages, false).unwrap().empty;
+    assert_eq!(empty(&[words(), words()]), 0);
+    assert_eq!(empty(&[vec![], words(), blank()]), 2);
+}
+#[test]
 fn drops_what_a_person_cannot_see() {
     let tidied = tidy("a\u{202e}b\u{0}c\td\r\n\r\n\n \n  e\u{e0041}  \n\n", false).unwrap();
     assert_eq!(tidied.text, "abc d\n\n  e");

@@ -11,6 +11,8 @@ const letter = "Dear tenant,\n\nThe heating is inspected on 9 March.";
 class Phone {
   submits: any[] = [];
   refuse = "";
+  /** What the camera or the photo picker gives. Null is a cancel. */
+  capture: () => unknown = () => null;
   snapshot: any = {
     version: 1,
     deviceId: "phone",
@@ -51,6 +53,8 @@ class Phone {
       this.task.state = "cancelled";
       return;
     }
+    if (command === "capture_scan" || command === "capture_photo")
+      return this.capture();
     if (command !== "desk_submit") return;
     if (this.refuse) throw this.refuse;
     const { input } = args;
@@ -345,6 +349,134 @@ test("keeps a text that is too long, and says so", async ({ page }) => {
   await expect(start(page, "Summarise")).toBeEnabled();
 });
 
+test("reads a scan into the text, and says where it is from", async ({
+  page,
+}) => {
+  const phone = new Phone(page);
+  let finish = (_: unknown) => {};
+  phone.capture = () => new Promise((resolve) => (finish = resolve));
+  await phone.open();
+  await button(page, /^Summarise/).click();
+  await button(page, "Scan").click();
+  await expect(page.getByRole("status")).toContainText("Reading the text");
+  await expect(button(page, "From a photo")).toBeDisabled();
+  // Closing the screen loses nothing.
+  await button(page, "Close").click();
+  finish({ text: letter, truncated: false, empty: 1 });
+  await button(page, /^Summarise/).click();
+  await expect(field(page)).toHaveValue(letter);
+  await expect(page.getByText("No text was found in 1 page.")).toBeVisible();
+  await expect(page.getByText(/Reading the text/)).toHaveCount(0);
+  await start(page, "Summarise").click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  expect(phone.submits[0].conversation.messages[0].context).toEqual({
+    kind: "text",
+    source: "camera",
+    action: "summary",
+    text: letter,
+  });
+});
+
+test("says that a long text was cut, until there is a new one", async ({
+  page,
+}) => {
+  const phone = new Phone(page);
+  phone.capture = () => ({
+    text: "ü".repeat(12_000),
+    truncated: true,
+    empty: 0,
+  });
+  await phone.open();
+  await button(page, /^Summarise/).click();
+  await button(page, "From a photo").click();
+  const cut = page.getByText("Only the first 12,000 characters are here.");
+  await expect(cut).toBeVisible();
+  await expect(start(page, "Summarise")).toBeEnabled();
+  await field(page).fill("");
+  await expect(cut).toHaveCount(0);
+});
+
+test("asks before a photo changes a text that is there", async ({ page }) => {
+  const phone = new Phone(page);
+  phone.capture = () => ({ text: "Page two", truncated: false, empty: 0 });
+  await phone.open();
+  await button(page, /^Summarise/).click();
+  await field(page).fill("Page one");
+  const asked = page.getByText("You already have a text here.");
+  const photo = async () => {
+    await button(page, "From a photo").click();
+    await expect(asked).toBeFocused();
+    await expect(start(page, "Summarise")).toBeDisabled();
+  };
+  await photo();
+  await expect(field(page)).toHaveValue("Page one");
+  await button(page, "Don’t use it").click();
+  await expect(asked).toHaveCount(0);
+  await expect(field(page)).toHaveValue("Page one");
+  await photo();
+  await button(page, "Add it below").click();
+  await expect(field(page)).toHaveValue("Page one\n\nPage two");
+  await photo();
+  await button(page, "Replace my text").click();
+  await expect(page.getByRole("heading", { name: "Your text" })).toBeFocused();
+  await expect(field(page)).toHaveValue("Page two");
+  phone.capture = () => ({
+    text: "b".repeat(11_999),
+    truncated: false,
+    empty: 0,
+  });
+  await button(page, "From a photo").click();
+  await expect(page.getByText(/Together they are too long/)).toBeVisible();
+});
+
+test("asks also about a text that was typed meanwhile", async ({ page }) => {
+  const phone = new Phone(page);
+  let finish = (_: unknown) => {};
+  phone.capture = () => new Promise((resolve) => (finish = resolve));
+  await phone.open();
+  await button(page, /^Summarise/).click();
+  await button(page, "Scan").click();
+  await field(page).fill("Typed meanwhile");
+  finish({ text: letter, truncated: false, empty: 0 });
+  await expect(page.getByText("You already have a text here.")).toBeVisible();
+  await expect(field(page)).toHaveValue("Typed meanwhile");
+});
+
+test("keeps the text when the user cancels or nothing can be read", async ({
+  page,
+}) => {
+  const phone = new Phone(page);
+  await phone.open();
+  await button(page, /^Summarise/).click();
+  await field(page).fill(letter);
+  await button(page, "Scan").click();
+  await expect(button(page, "Scan")).toBeEnabled();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await expect(field(page)).toHaveValue(letter);
+  phone.capture = () => {
+    throw "No text was found in the picture.";
+  };
+  await button(page, "Scan").click();
+  await expect(page.getByRole("alert")).toHaveText(
+    "No text was found in the picture.",
+  );
+  await expect(field(page)).toHaveValue(letter);
+  await button(page, "Close").click();
+  await button(page, /^Summarise/).click();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+});
+
+test.describe("on Android", () => {
+  test.use({ userAgent: "Mozilla/5.0 (Linux; Android 16; Pixel 9) Mobile" });
+  test("offers no camera or photos", async ({ page }) => {
+    await new Phone(page).open();
+    await button(page, /^Summarise/).click();
+    await expect(button(page, "Paste")).toBeVisible();
+    await expect(button(page, "Scan")).toHaveCount(0);
+    await expect(button(page, "From a photo")).toHaveCount(0);
+  });
+});
+
 // What iOS uses for body text: the usual size, the largest one without the
 // accessibility sizes, and the smallest and the largest of those.
 for (const size of [17, 23, 28, 53])
@@ -386,7 +518,14 @@ for (const size of [17, 23, 28, 53])
     await page.addStyleTag({ content: `:root { font-size: ${size}px; }` });
     await fits();
     await button(page, /^Draft a reply/).click();
-    await field(page).fill(letter);
+    phone.capture = () => ({ text: letter, truncated: true, empty: 2 });
+    await fits();
+    await button(page, "Scan").click();
+    await expect(field(page)).toHaveValue(letter);
+    await button(page, "From a photo").click();
+    await expect(button(page, "Add it below")).toBeVisible();
+    await fits();
+    await button(page, "Don’t use it").click();
     await page.getByLabel(/What do you want to say/).fill("I’ll be there");
     await fits();
     await start(page, "Draft a reply").click();

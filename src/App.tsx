@@ -63,6 +63,7 @@ import { pairedLaptop, pairedPhones } from "./host/companion";
 import { phoneControl } from "./phone-control";
 import SharedFolders from "./SharedFolders";
 import { TextActionsDialog, TextStart } from "./TextActions";
+import { useTextCapture } from "./text-capture";
 import {
   attachedText,
   emptyDraft,
@@ -210,12 +211,18 @@ export default function App() {
 
   // Needs the app's host, which works through long texts.
   const textOnPhone = isPhone && !!nativeModels;
+  const changeText = useCallback(
+    (change: Partial<TextDraft>) =>
+      setTextDraft((before) => ({ ...before, ...change })),
+    [],
+  );
+  const textCapture = useTextCapture(textDraft, changeText);
   const ownText = useMemo(() => attachedText(messages), [messages]);
   const askText = useCallback(() => textarea.current?.focus(), []);
   const reuseText = useCallback(() => {
     if (!ownText) return;
     const { text, source, action = "summary", say = "" } = ownText;
-    setTextDraft({ text, source, action, say });
+    setTextDraft({ text, source, action, say, missing: "" });
     setTextError("");
     setTextOpen(true);
   }, [ownText]);
@@ -1141,9 +1148,8 @@ export default function App() {
           onDevice={onDevice}
           busy={busy}
           error={textError}
-          onChange={(change) =>
-            setTextDraft((before) => ({ ...before, ...change }))
-          }
+          capture={textCapture}
+          onChange={changeText}
           onStart={() => void startText()}
           onClose={() => setTextOpen(false)}
         />
