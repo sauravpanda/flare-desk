@@ -7,6 +7,14 @@ fileGroups: [../../src]
 configs:
   debug: debug
   release: release
+settings:
+  base:
+    # Whether the app has the share extension. It needs an app group and an app
+    # ID of its own from Apple, so builds for a device leave it out until this
+    # says YES. See docs/phone-text.md.
+    FLARE_SHARE: "NO"
+    FLARE_SHARE[sdk=iphonesimulator*]: "YES"
+    FLARE_APP_GROUP: group.com.flarellm.desk
 settingGroups:
   app:
     base:
@@ -58,10 +66,9 @@ targets:
           - UIInterfaceOrientationLandscapeRight
         CFBundleShortVersionString: 0.1.0
         CFBundleVersion: "0.1.0"
+        FlareAppGroup: $(FLARE_APP_GROUP)
         NSCameraUsageDescription: Flare Desk uses the camera to read text from paper, and to scan your laptop's pairing code. Pictures aren't kept.
         NSFaceIDUsageDescription: Flare Desk asks for Face ID before it approves a note on your laptop.
-    entitlements:
-      path: flare-desk_iOS/flare-desk_iOS.entitlements
     scheme:
       environmentVariables:
         RUST_BACKTRACE: full
@@ -69,6 +76,12 @@ targets:
     settings:
       base:
         ENABLE_BITCODE: false
+        # The second one has the app group.
+        CODE_SIGN_ENTITLEMENTS: $(FLARE_ENTITLEMENTS_$(FLARE_SHARE))
+        FLARE_ENTITLEMENTS_NO: flare-desk_iOS/flare-desk_iOS.entitlements
+        FLARE_ENTITLEMENTS_YES: ShareToFlare/ShareToFlare.entitlements
+        EXCLUDED_SOURCE_FILE_NAMES: $(FLARE_LEFT_OUT_$(FLARE_SHARE))
+        FLARE_LEFT_OUT_NO: ShareToFlare.appex
         ARCHS: [arm64]
         VALID_ARCHS: arm64 
         LIBRARY_SEARCH_PATHS[arch=x86_64]: $(inherited) $(PROJECT_DIR)/Externals/x86_64/$(CONFIGURATION) $(SDKROOT)/usr/lib/swift $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/$(PLATFORM_NAME) $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift-5.0/$(PLATFORM_NAME)
@@ -77,6 +90,7 @@ targets:
         EXCLUDED_ARCHS[sdk=iphoneos*]: x86_64
       groups: [app]
     dependencies:
+      - target: ShareToFlare
       - framework: libapp.a
         embed: false
       - sdk: CoreGraphics.framework
@@ -94,3 +108,40 @@ targets:
         outputFiles:
           - $(SRCROOT)/Externals/x86_64/${CONFIGURATION}/libapp.a
           - $(SRCROOT)/Externals/arm64/${CONFIGURATION}/libapp.a
+  ShareToFlare:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: ShareToFlare
+        excludes: [Info.plist, "*.entitlements"]
+      - path: ShareToFlare/page.js
+        buildPhase: resources
+    info:
+      path: ShareToFlare/Info.plist
+      properties:
+        CFBundleDisplayName: Flare Desk
+        CFBundleShortVersionString: 0.1.0
+        CFBundleVersion: "0.1.0"
+        FlareAppGroup: $(FLARE_APP_GROUP)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.share-services
+          NSExtensionPrincipalClass: ShareViewController
+          NSExtensionAttributes:
+            NSExtensionJavaScriptPreprocessingFile: page
+            # One text, text file, PDF, web page or link.
+            NSExtensionActivationRule: >-
+              SUBQUERY(extensionItems, $item, SUBQUERY($item.attachments, $one,
+              ANY $one.registeredTypeIdentifiers UTI-CONFORMS-TO "public.plain-text"
+              OR ANY $one.registeredTypeIdentifiers UTI-CONFORMS-TO "com.adobe.pdf"
+              OR ANY $one.registeredTypeIdentifiers UTI-CONFORMS-TO "com.apple.property-list"
+              OR (ANY $one.registeredTypeIdentifiers UTI-CONFORMS-TO "public.url"
+              AND NOT ANY $one.registeredTypeIdentifiers UTI-CONFORMS-TO "public.file-url")
+              ).@count >= 1).@count == 1
+    settings:
+      base:
+        PRODUCT_NAME: ShareToFlare
+        PRODUCT_BUNDLE_IDENTIFIER: com.flarellm.desk.share
+        APPLICATION_EXTENSION_API_ONLY: true
+        CODE_SIGNING_ALLOWED: $(FLARE_SHARE)
+        CODE_SIGN_ENTITLEMENTS: ShareToFlare/ShareToFlare.entitlements
+        SKIP_INSTALL: true

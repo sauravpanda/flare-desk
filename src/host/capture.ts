@@ -28,6 +28,13 @@ export function captureFor(app: boolean, device: Navigator) {
     scanText: () => read("capture_scan"),
     /** The same for up to 10 photos that the user chooses. */
     textFromPhoto: () => read("capture_photo"),
+    /**
+     * The oldest text that another app shared with Flare, or null. Each is given
+     * once and then deleted, so keep it until the user has dealt with it, and
+     * ask again for the next. Ask when the app starts and each time it is shown
+     * again (`visibilitychange`). Never start the model on it by itself.
+     */
+    takeShared: () => invoke<Captured | null>("capture_shared"),
   };
 }
 export const capture = captureFor(isTauri(), navigator);

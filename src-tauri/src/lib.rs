@@ -70,6 +70,9 @@ mod phones;
 #[allow(dead_code)]
 mod review;
 mod runtime;
+// Text that other apps share, which only phones and tablets have so far.
+#[allow(dead_code)]
+mod shared;
 mod store;
 mod tools;
 #[cfg(all(test, desktop))]
@@ -602,6 +605,8 @@ pub fn run() {
             capture::commands::capture_scan,
             #[cfg(target_os = "ios")]
             capture::commands::capture_photo,
+            #[cfg(target_os = "ios")]
+            shared::commands::capture_shared,
             #[cfg(all(desktop, debug_assertions))]
             phones::phones_status,
             #[cfg(all(desktop, debug_assertions))]

@@ -9,42 +9,136 @@
 /* Begin PBXBuildFile section */
 		02CB1FFABDD8091710AA3B29 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A1FE71BD04522E70F8EED7F6 /* Assets.xcassets */; };
 		343F29C50D46C2F2FDBF305C /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 6F800C4174709EA6E9756754 /* LaunchScreen.storyboard */; };
+		4AEFFF05C8A4A5D4085877DA /* SharedText.swift in Sources */ = {isa = PBXBuildFile; fileRef = DAE49CC9C23F0621B6F64335 /* SharedText.swift */; };
 		4EA2259DB623397E9934BCBA /* libapp.a in Frameworks */ = {isa = PBXBuildFile; fileRef = 87E7C6223EBF9A58EABB5FAE /* libapp.a */; };
 		79C33B8D27AA33264E32C61C /* UIKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 55DFF24C1E6CFEAECDA62F4A /* UIKit.framework */; };
 		7EA8D989816D127B3E232B5F /* WebKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = ACAF329C33D7D75FE8E857EA /* WebKit.framework */; };
+		88741594BE34260EB7032259 /* ShareViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 855F1B00651B6219477BE871 /* ShareViewController.swift */; };
 		A6C99C83DC7AA44B09E6F9E0 /* MetalKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 1F7AD2FDC23C0940E42AA782 /* MetalKit.framework */; };
+		A85E5660D3B736273EAC3BFF /* Inbox.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7D98329C29C62771CB98EDC /* Inbox.swift */; };
 		B12069AA13FCD0B78BB767DA /* CoreGraphics.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 014756E817F7566DB13A9E63 /* CoreGraphics.framework */; };
 		C2090B71922A4500D191900C /* assets in Resources */ = {isa = PBXBuildFile; fileRef = F6C1DB3A0C97F0D39342F7F5 /* assets */; };
+		CAB327DCB82433969A7E97DA /* ShareToFlare.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 1430984E745D6D80F8FCD2C5 /* ShareToFlare.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		CD03EDC7553DA5F6219C1E39 /* main.mm in Sources */ = {isa = PBXBuildFile; fileRef = C58D4F30D0C00463EC54F855 /* main.mm */; };
 		DF8771513A0630986B596892 /* Metal.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 98554F8541D29836052AAEBE /* Metal.framework */; };
 		E003BC6D6B5BF0F2DDEA208F /* QuartzCore.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 21C04F5BD12D91687CFA3474 /* QuartzCore.framework */; };
+		F79A06A77EAE3BFE79FB6965 /* page.js in Resources */ = {isa = PBXBuildFile; fileRef = A7E3DCF62EFAF67F766A0E64 /* page.js */; };
 		FABE912D6B7E135C3D2CB7EB /* Security.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 03FECE5749657E71EC2374EE /* Security.framework */; };
 /* End PBXBuildFile section */
 
+/* Begin PBXContainerItemProxy section */
+		BEDA0D9AEE7DA2DB4C2CE977 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 17BBD16159D1491F3E07E2CE /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 5D049A1B822070B45D19BE00;
+			remoteInfo = ShareToFlare;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		F853040005501F8317F2176A /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				CAB327DCB82433969A7E97DA /* ShareToFlare.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
 /* Begin PBXFileReference section */
+		003CDF83CF32A22201465EA2 /* shared.rs */ = {isa = PBXFileReference; path = shared.rs; sourceTree = "<group>"; };
 		014756E817F7566DB13A9E63 /* CoreGraphics.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CoreGraphics.framework; path = System/Library/Frameworks/CoreGraphics.framework; sourceTree = SDKROOT; };
+		02EF36CBE8BCB88C27F9FFF3 /* remote_tests.rs */ = {isa = PBXFileReference; path = remote_tests.rs; sourceTree = "<group>"; };
+		02FEDE2E4956E5741942EED7 /* review_tests.rs */ = {isa = PBXFileReference; path = review_tests.rs; sourceTree = "<group>"; };
 		03FECE5749657E71EC2374EE /* Security.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Security.framework; path = System/Library/Frameworks/Security.framework; sourceTree = SDKROOT; };
+		066CAF2810D1400019721599 /* phone_tools_tests.rs */ = {isa = PBXFileReference; path = phone_tools_tests.rs; sourceTree = "<group>"; };
+		07E97841CC129053466FC28A /* phone_tools.rs */ = {isa = PBXFileReference; path = phone_tools.rs; sourceTree = "<group>"; };
+		09AD07E7DB9ED134B1C87882 /* laptop.rs */ = {isa = PBXFileReference; path = laptop.rs; sourceTree = "<group>"; };
+		11D8BD13E9EC4C9B96DE540A /* mail_text.rs */ = {isa = PBXFileReference; path = mail_text.rs; sourceTree = "<group>"; };
+		123C2B8E5D120BE2C9A481F9 /* diagnostics_tests.rs */ = {isa = PBXFileReference; path = diagnostics_tests.rs; sourceTree = "<group>"; };
+		1430984E745D6D80F8FCD2C5 /* ShareToFlare.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = ShareToFlare.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		175A39142C7C27C3D21FD5A5 /* gmail_api.rs */ = {isa = PBXFileReference; path = gmail_api.rs; sourceTree = "<group>"; };
 		1F7AD2FDC23C0940E42AA782 /* MetalKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = MetalKit.framework; path = System/Library/Frameworks/MetalKit.framework; sourceTree = SDKROOT; };
 		21C04F5BD12D91687CFA3474 /* QuartzCore.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = QuartzCore.framework; path = System/Library/Frameworks/QuartzCore.framework; sourceTree = SDKROOT; };
 		236278C245030D9C08B388D7 /* flare-desk_iOS.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = "flare-desk_iOS.entitlements"; sourceTree = "<group>"; };
+		2DD606E23FB215310A38ADBB /* lock_test.rs */ = {isa = PBXFileReference; path = lock_test.rs; sourceTree = "<group>"; };
+		35BBCAD3973F4ACFCEFF045A /* models.rs */ = {isa = PBXFileReference; path = models.rs; sourceTree = "<group>"; };
+		366E6262D3D89BC38317D3FA /* remote.rs */ = {isa = PBXFileReference; path = remote.rs; sourceTree = "<group>"; };
+		37192AE6BB623677B0090FDE /* gmail_api_tests.rs */ = {isa = PBXFileReference; path = gmail_api_tests.rs; sourceTree = "<group>"; };
 		3B3017B69D76BA7EA39F22E6 /* contract.rs */ = {isa = PBXFileReference; path = contract.rs; sourceTree = "<group>"; };
+		3D3BC4EA29FDE06F6B174C4A /* gateway.rs */ = {isa = PBXFileReference; path = gateway.rs; sourceTree = "<group>"; };
+		3FF0063CE981954ABDEF1CDA /* tools.rs */ = {isa = PBXFileReference; path = tools.rs; sourceTree = "<group>"; };
+		418A6CF79E0D2F6BA4DD1509 /* phones.rs */ = {isa = PBXFileReference; path = phones.rs; sourceTree = "<group>"; };
+		4412817D6FAB0242E96A14F4 /* host_mail_tests.rs */ = {isa = PBXFileReference; path = host_mail_tests.rs; sourceTree = "<group>"; };
 		48378E901014D1DF345FDB87 /* lib.rs */ = {isa = PBXFileReference; path = lib.rs; sourceTree = "<group>"; };
 		48FED2AEA51B6E0500457D7A /* flare-desk_iOS.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = "flare-desk_iOS.app"; sourceTree = BUILT_PRODUCTS_DIR; };
+		4AF6D42BEFBD85C0018EA2EB /* window_tests.rs */ = {isa = PBXFileReference; path = window_tests.rs; sourceTree = "<group>"; };
+		4F3029E7AA98BE961E7FECD8 /* folders_mail_tests.rs */ = {isa = PBXFileReference; path = folders_mail_tests.rs; sourceTree = "<group>"; };
+		4F6D2CB405C5B5AA20D43FB0 /* companion.rs */ = {isa = PBXFileReference; path = companion.rs; sourceTree = "<group>"; };
+		4FDA57A3020A9249B753A501 /* mail_question_tests.rs */ = {isa = PBXFileReference; path = mail_question_tests.rs; sourceTree = "<group>"; };
 		55DFF24C1E6CFEAECDA62F4A /* UIKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = UIKit.framework; path = System/Library/Frameworks/UIKit.framework; sourceTree = SDKROOT; };
+		57F6B2C27206D5AA6CED2965 /* companion_approving_tests.rs */ = {isa = PBXFileReference; path = companion_approving_tests.rs; sourceTree = "<group>"; };
+		5847B122B00646C85C1BDE3B /* folders_tests.rs */ = {isa = PBXFileReference; path = folders_tests.rs; sourceTree = "<group>"; };
 		62D444EB6B7768071FB559EC /* bindings.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = bindings.h; sourceTree = "<group>"; };
+		65107B26A06CEA78BCB1A150 /* lock_test_tests.rs */ = {isa = PBXFileReference; path = lock_test_tests.rs; sourceTree = "<group>"; };
+		6840AFAA38B0056D0D6F5452 /* devices.rs */ = {isa = PBXFileReference; path = devices.rs; sourceTree = "<group>"; };
+		692DBD3FB6E5021E8CF7EF98 /* devices_tests.rs */ = {isa = PBXFileReference; path = devices_tests.rs; sourceTree = "<group>"; };
+		6D23BBD88ED1FCC63D09EC9A /* mail_text_tests.rs */ = {isa = PBXFileReference; path = mail_text_tests.rs; sourceTree = "<group>"; };
 		6F800C4174709EA6E9756754 /* LaunchScreen.storyboard */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; path = LaunchScreen.storyboard; sourceTree = "<group>"; };
+		77D45F4E315F378FA8DCE164 /* approving_tests.rs */ = {isa = PBXFileReference; path = approving_tests.rs; sourceTree = "<group>"; };
+		7A7BD843EE0C9320780F9789 /* companion_approving.rs */ = {isa = PBXFileReference; path = companion_approving.rs; sourceTree = "<group>"; };
 		7BCE02CBB79A34BDAB2C0539 /* main.rs */ = {isa = PBXFileReference; path = main.rs; sourceTree = "<group>"; };
+		7FF5C0679195B304915CD99D /* mail_html.rs */ = {isa = PBXFileReference; path = mail_html.rs; sourceTree = "<group>"; };
+		80D5327631E09621040BECF0 /* probe_tests.rs */ = {isa = PBXFileReference; path = probe_tests.rs; sourceTree = "<group>"; };
+		855F1B00651B6219477BE871 /* ShareViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareViewController.swift; sourceTree = "<group>"; };
+		86E865E98249ECFCAAF7B8CF /* phone_folders.rs */ = {isa = PBXFileReference; path = phone_folders.rs; sourceTree = "<group>"; };
 		87E7C6223EBF9A58EABB5FAE /* libapp.a */ = {isa = PBXFileReference; lastKnownFileType = archive.ar; path = libapp.a; sourceTree = "<group>"; };
+		904AF23BD271F7C35B729E16 /* capture.rs */ = {isa = PBXFileReference; path = capture.rs; sourceTree = "<group>"; };
+		908C3CA514F5DF958F6C6F87 /* keys.rs */ = {isa = PBXFileReference; path = keys.rs; sourceTree = "<group>"; };
+		90E7FA5F6FC7D574B3B5CFF1 /* mail_question.rs */ = {isa = PBXFileReference; path = mail_question.rs; sourceTree = "<group>"; };
+		937302839457E0B67EA6B684 /* companion_folders_tests.rs */ = {isa = PBXFileReference; path = companion_folders_tests.rs; sourceTree = "<group>"; };
+		97038BAAAFDE925DE1464C55 /* companion_tests.rs */ = {isa = PBXFileReference; path = companion_tests.rs; sourceTree = "<group>"; };
 		98554F8541D29836052AAEBE /* Metal.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Metal.framework; path = System/Library/Frameworks/Metal.framework; sourceTree = SDKROOT; };
 		A1FE71BD04522E70F8EED7F6 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		A4DA66EA25F1B4B97E404695 /* models_tests.rs */ = {isa = PBXFileReference; path = models_tests.rs; sourceTree = "<group>"; };
+		A7D98329C29C62771CB98EDC /* Inbox.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Inbox.swift; sourceTree = "<group>"; };
+		A7E3DCF62EFAF67F766A0E64 /* page.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = page.js; sourceTree = "<group>"; };
+		AAD82508998502D98C50FB8A /* keys_tests.rs */ = {isa = PBXFileReference; path = keys_tests.rs; sourceTree = "<group>"; };
 		ACAF329C33D7D75FE8E857EA /* WebKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = WebKit.framework; path = System/Library/Frameworks/WebKit.framework; sourceTree = SDKROOT; };
+		AD4B21903F98743AD22EA3B5 /* gateway_tests.rs */ = {isa = PBXFileReference; path = gateway_tests.rs; sourceTree = "<group>"; };
+		AF135C36FDE288B483F8C466 /* laptop_tests.rs */ = {isa = PBXFileReference; path = laptop_tests.rs; sourceTree = "<group>"; };
+		B72A8F38997D4FE394058B5E /* export.rs */ = {isa = PBXFileReference; path = export.rs; sourceTree = "<group>"; };
+		B867FB8F622EC6E198E84F35 /* gmail_auth.rs */ = {isa = PBXFileReference; path = gmail_auth.rs; sourceTree = "<group>"; };
 		BBB1425CF4F5CD05FA3365C6 /* store.rs */ = {isa = PBXFileReference; path = store.rs; sourceTree = "<group>"; };
 		BCD4C250DFC53D3CED94BD02 /* runtime.rs */ = {isa = PBXFileReference; path = runtime.rs; sourceTree = "<group>"; };
 		C58D4F30D0C00463EC54F855 /* main.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = main.mm; sourceTree = "<group>"; };
+		CD74CDA8017E225DFD3B13EE /* tools_tests.rs */ = {isa = PBXFileReference; path = tools_tests.rs; sourceTree = "<group>"; };
+		CE61C76B9C1A82DFB285FA49 /* dialogs.rs */ = {isa = PBXFileReference; path = dialogs.rs; sourceTree = "<group>"; };
+		CEABDF116D9B096D859E7396 /* approval_key_test_tests.rs */ = {isa = PBXFileReference; path = approval_key_test_tests.rs; sourceTree = "<group>"; };
+		D2BE9A345FF0F399F06577AB /* native_tests.rs */ = {isa = PBXFileReference; path = native_tests.rs; sourceTree = "<group>"; };
+		D4E58BB4CD0561E85872FBDE /* review.rs */ = {isa = PBXFileReference; path = review.rs; sourceTree = "<group>"; };
+		D5EFF1BDE755C62C9F0BE572 /* diagnostics.rs */ = {isa = PBXFileReference; path = diagnostics.rs; sourceTree = "<group>"; };
+		D76245CCF3D90BDCB566A0D9 /* export_tests.rs */ = {isa = PBXFileReference; path = export_tests.rs; sourceTree = "<group>"; };
 		D8E0ADCCAFF02E95CAAA3EAE /* host_tests.rs */ = {isa = PBXFileReference; path = host_tests.rs; sourceTree = "<group>"; };
+		DAE49CC9C23F0621B6F64335 /* SharedText.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharedText.swift; sourceTree = "<group>"; };
+		DD0C0A4C9A322B489156C46D /* host_mail.rs */ = {isa = PBXFileReference; path = host_mail.rs; sourceTree = "<group>"; };
+		E1FC582CB5070A0F82506119 /* phone_folders_tests.rs */ = {isa = PBXFileReference; path = phone_folders_tests.rs; sourceTree = "<group>"; };
 		E221DEA059E4B29B95F5DE93 /* host.rs */ = {isa = PBXFileReference; path = host.rs; sourceTree = "<group>"; };
+		E295B0079C7750ECAD93063B /* gmail_tests.rs */ = {isa = PBXFileReference; path = gmail_tests.rs; sourceTree = "<group>"; };
+		E7FBCB4664A048F2EFCD2597 /* note_request.rs */ = {isa = PBXFileReference; path = note_request.rs; sourceTree = "<group>"; };
+		E83F8E90D5D621E2662AE88A /* capture_tests.rs */ = {isa = PBXFileReference; path = capture_tests.rs; sourceTree = "<group>"; };
+		ED05E6FB875087CC97E306DD /* mail_probe_tests.rs */ = {isa = PBXFileReference; path = mail_probe_tests.rs; sourceTree = "<group>"; };
+		EF629916CF9E1E6C97D599BB /* shared_tests.rs */ = {isa = PBXFileReference; path = shared_tests.rs; sourceTree = "<group>"; };
+		F035F579007BE8F3101D00BF /* approval_key_test.rs */ = {isa = PBXFileReference; path = approval_key_test.rs; sourceTree = "<group>"; };
+		F371A9F4341DA7EB4EF2AEDF /* http_tests.rs */ = {isa = PBXFileReference; path = http_tests.rs; sourceTree = "<group>"; };
 		F490CCFA5BBC810121CED82A /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		F6C1DB3A0C97F0D39342F7F5 /* assets */ = {isa = PBXFileReference; lastKnownFileType = folder; path = assets; sourceTree = SOURCE_ROOT; };
+		F873C46E72B7F52BC9DCF4D1 /* gmail.rs */ = {isa = PBXFileReference; path = gmail.rs; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -74,6 +168,7 @@
 				6F800C4174709EA6E9756754 /* LaunchScreen.storyboard */,
 				9C540778DE440650972ABAF8 /* Externals */,
 				9B4CE17835F30C9348A25D5D /* flare-desk_iOS */,
+				D4E7E7E8101E241CB0F3D6F7 /* ShareToFlare */,
 				2AD7D651F112F894DCF3E90B /* Sources */,
 				5B2F1F6C1D4F75E0F4AD3347 /* src */,
 				224AAEB37AA85738316C6B6A /* Frameworks */,
@@ -124,13 +219,73 @@
 		5B2F1F6C1D4F75E0F4AD3347 /* src */ = {
 			isa = PBXGroup;
 			children = (
+				CEABDF116D9B096D859E7396 /* approval_key_test_tests.rs */,
+				F035F579007BE8F3101D00BF /* approval_key_test.rs */,
+				77D45F4E315F378FA8DCE164 /* approving_tests.rs */,
+				E83F8E90D5D621E2662AE88A /* capture_tests.rs */,
+				904AF23BD271F7C35B729E16 /* capture.rs */,
+				57F6B2C27206D5AA6CED2965 /* companion_approving_tests.rs */,
+				7A7BD843EE0C9320780F9789 /* companion_approving.rs */,
+				937302839457E0B67EA6B684 /* companion_folders_tests.rs */,
+				97038BAAAFDE925DE1464C55 /* companion_tests.rs */,
+				4F6D2CB405C5B5AA20D43FB0 /* companion.rs */,
 				3B3017B69D76BA7EA39F22E6 /* contract.rs */,
+				692DBD3FB6E5021E8CF7EF98 /* devices_tests.rs */,
+				6840AFAA38B0056D0D6F5452 /* devices.rs */,
+				123C2B8E5D120BE2C9A481F9 /* diagnostics_tests.rs */,
+				D5EFF1BDE755C62C9F0BE572 /* diagnostics.rs */,
+				CE61C76B9C1A82DFB285FA49 /* dialogs.rs */,
+				D76245CCF3D90BDCB566A0D9 /* export_tests.rs */,
+				B72A8F38997D4FE394058B5E /* export.rs */,
+				4F3029E7AA98BE961E7FECD8 /* folders_mail_tests.rs */,
+				5847B122B00646C85C1BDE3B /* folders_tests.rs */,
+				AD4B21903F98743AD22EA3B5 /* gateway_tests.rs */,
+				3D3BC4EA29FDE06F6B174C4A /* gateway.rs */,
+				37192AE6BB623677B0090FDE /* gmail_api_tests.rs */,
+				175A39142C7C27C3D21FD5A5 /* gmail_api.rs */,
+				B867FB8F622EC6E198E84F35 /* gmail_auth.rs */,
+				E295B0079C7750ECAD93063B /* gmail_tests.rs */,
+				F873C46E72B7F52BC9DCF4D1 /* gmail.rs */,
+				4412817D6FAB0242E96A14F4 /* host_mail_tests.rs */,
+				DD0C0A4C9A322B489156C46D /* host_mail.rs */,
 				D8E0ADCCAFF02E95CAAA3EAE /* host_tests.rs */,
 				E221DEA059E4B29B95F5DE93 /* host.rs */,
+				F371A9F4341DA7EB4EF2AEDF /* http_tests.rs */,
+				AAD82508998502D98C50FB8A /* keys_tests.rs */,
+				908C3CA514F5DF958F6C6F87 /* keys.rs */,
+				AF135C36FDE288B483F8C466 /* laptop_tests.rs */,
+				09AD07E7DB9ED134B1C87882 /* laptop.rs */,
 				48378E901014D1DF345FDB87 /* lib.rs */,
+				65107B26A06CEA78BCB1A150 /* lock_test_tests.rs */,
+				2DD606E23FB215310A38ADBB /* lock_test.rs */,
+				7FF5C0679195B304915CD99D /* mail_html.rs */,
+				ED05E6FB875087CC97E306DD /* mail_probe_tests.rs */,
+				4FDA57A3020A9249B753A501 /* mail_question_tests.rs */,
+				90E7FA5F6FC7D574B3B5CFF1 /* mail_question.rs */,
+				6D23BBD88ED1FCC63D09EC9A /* mail_text_tests.rs */,
+				11D8BD13E9EC4C9B96DE540A /* mail_text.rs */,
 				7BCE02CBB79A34BDAB2C0539 /* main.rs */,
+				A4DA66EA25F1B4B97E404695 /* models_tests.rs */,
+				35BBCAD3973F4ACFCEFF045A /* models.rs */,
+				D2BE9A345FF0F399F06577AB /* native_tests.rs */,
+				E7FBCB4664A048F2EFCD2597 /* note_request.rs */,
+				E1FC582CB5070A0F82506119 /* phone_folders_tests.rs */,
+				86E865E98249ECFCAAF7B8CF /* phone_folders.rs */,
+				066CAF2810D1400019721599 /* phone_tools_tests.rs */,
+				07E97841CC129053466FC28A /* phone_tools.rs */,
+				418A6CF79E0D2F6BA4DD1509 /* phones.rs */,
+				80D5327631E09621040BECF0 /* probe_tests.rs */,
+				02EF36CBE8BCB88C27F9FFF3 /* remote_tests.rs */,
+				366E6262D3D89BC38317D3FA /* remote.rs */,
+				02FEDE2E4956E5741942EED7 /* review_tests.rs */,
+				D4E58BB4CD0561E85872FBDE /* review.rs */,
 				BCD4C250DFC53D3CED94BD02 /* runtime.rs */,
+				EF629916CF9E1E6C97D599BB /* shared_tests.rs */,
+				003CDF83CF32A22201465EA2 /* shared.rs */,
 				BBB1425CF4F5CD05FA3365C6 /* store.rs */,
+				CD74CDA8017E225DFD3B13EE /* tools_tests.rs */,
+				3FF0063CE981954ABDEF1CDA /* tools.rs */,
+				4AF6D42BEFBD85C0018EA2EB /* window_tests.rs */,
 			);
 			name = src;
 			path = ../../src;
@@ -156,13 +311,57 @@
 			isa = PBXGroup;
 			children = (
 				48FED2AEA51B6E0500457D7A /* flare-desk_iOS.app */,
+				1430984E745D6D80F8FCD2C5 /* ShareToFlare.appex */,
 			);
 			name = Products;
+			sourceTree = "<group>";
+		};
+		D4E7E7E8101E241CB0F3D6F7 /* ShareToFlare */ = {
+			isa = PBXGroup;
+			children = (
+				A7D98329C29C62771CB98EDC /* Inbox.swift */,
+				A7E3DCF62EFAF67F766A0E64 /* page.js */,
+				DAE49CC9C23F0621B6F64335 /* SharedText.swift */,
+				855F1B00651B6219477BE871 /* ShareViewController.swift */,
+			);
+			path = ShareToFlare;
+			sourceTree = "<group>";
+		};
+		"TEMP_7E18B4A0-7614-4F77-8AAD-EEF9101AEBD9" /* arm64 */ = {
+			isa = PBXGroup;
+			children = (
+			);
+			path = arm64;
+			sourceTree = "<group>";
+		};
+		"TEMP_A8FE00FC-D58D-4539-94CF-DBE798AEFB7D" /* x86_64 */ = {
+			isa = PBXGroup;
+			children = (
+			);
+			path = x86_64;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
+		5D049A1B822070B45D19BE00 /* ShareToFlare */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 9D7EBBA6B9B42BE225232B21 /* Build configuration list for PBXNativeTarget "ShareToFlare" */;
+			buildPhases = (
+				46A08150DAD798C657D7C48C /* Sources */,
+				7CF1EADF26125B53D750B215 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = ShareToFlare;
+			packageProductDependencies = (
+			);
+			productName = ShareToFlare;
+			productReference = 1430984E745D6D80F8FCD2C5 /* ShareToFlare.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
 		947119CC043821F8A7F2B662 /* flare-desk_iOS */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = 9294CA0FB3366D1C27B0D9DB /* Build configuration list for PBXNativeTarget "flare-desk_iOS" */;
@@ -171,10 +370,12 @@
 				8A7FF0B12300F68F29C090F4 /* Sources */,
 				B1C8E8E166776BFD381AF395 /* Resources */,
 				26B561AA5DB419987F8A8115 /* Frameworks */,
+				F853040005501F8317F2176A /* Embed Foundation Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				7517DAAD26EAAAE4F67C65B1 /* PBXTargetDependency */,
 			);
 			name = "flare-desk_iOS";
 			packageProductDependencies = (
@@ -208,12 +409,21 @@
 			projectDirPath = "";
 			projectRoot = "";
 			targets = (
+				5D049A1B822070B45D19BE00 /* ShareToFlare */,
 				947119CC043821F8A7F2B662 /* flare-desk_iOS */,
 			);
 		};
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
+		7CF1EADF26125B53D750B215 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				F79A06A77EAE3BFE79FB6965 /* page.js in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		B1C8E8E166776BFD381AF395 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -251,6 +461,16 @@
 /* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
+		46A08150DAD798C657D7C48C /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A85E5660D3B736273EAC3BFF /* Inbox.swift in Sources */,
+				88741594BE34260EB7032259 /* ShareViewController.swift in Sources */,
+				4AEFFF05C8A4A5D4085877DA /* SharedText.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		8A7FF0B12300F68F29C090F4 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -260,6 +480,14 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		7517DAAD26EAAAE4F67C65B1 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 5D049A1B822070B45D19BE00 /* ShareToFlare */;
+			targetProxy = BEDA0D9AEE7DA2DB4C2CE977 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
 		1FA1D21B38C16F3471C944B0 /* debug */ = {
@@ -299,6 +527,9 @@
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
+				FLARE_APP_GROUP = group.com.flarellm.desk;
+				FLARE_SHARE = NO;
+				"FLARE_SHARE[sdk=iphonesimulator*]" = YES;
 				GCC_C_LANGUAGE_STANDARD = gnu11;
 				GCC_DYNAMIC_NO_PIC = NO;
 				GCC_NO_COMMON_BLOCKS = YES;
@@ -325,6 +556,26 @@
 			};
 			name = debug;
 		};
+		301C4EE799F899CB6D9D4F97 /* debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGNING_ALLOWED = "$(FLARE_SHARE)";
+				CODE_SIGN_ENTITLEMENTS = ShareToFlare/ShareToFlare.entitlements;
+				INFOPLIST_FILE = ShareToFlare/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.flarellm.desk.share;
+				PRODUCT_NAME = ShareToFlare;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = debug;
+		};
 		4D919AEE9F1DFE14FE0A77DB /* debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -333,10 +584,14 @@
 					arm64,
 				);
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
-				CODE_SIGN_ENTITLEMENTS = "flare-desk_iOS/flare-desk_iOS.entitlements";
+				CODE_SIGN_ENTITLEMENTS = "$(FLARE_ENTITLEMENTS_$(FLARE_SHARE))";
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				ENABLE_BITCODE = NO;
 				"EXCLUDED_ARCHS[sdk=iphoneos*]" = x86_64;
+				EXCLUDED_SOURCE_FILE_NAMES = "$(FLARE_LEFT_OUT_$(FLARE_SHARE))";
+				FLARE_ENTITLEMENTS_NO = "flare-desk_iOS/flare-desk_iOS.entitlements";
+				FLARE_ENTITLEMENTS_YES = ShareToFlare/ShareToFlare.entitlements;
+				FLARE_LEFT_OUT_NO = ShareToFlare.appex;
 				FRAMEWORK_SEARCH_PATHS = (
 					"$(inherited)",
 					"\".\"",
@@ -393,6 +648,9 @@
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				FLARE_APP_GROUP = group.com.flarellm.desk;
+				FLARE_SHARE = NO;
+				"FLARE_SHARE[sdk=iphonesimulator*]" = YES;
 				GCC_C_LANGUAGE_STANDARD = gnu11;
 				GCC_NO_COMMON_BLOCKS = YES;
 				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
@@ -420,10 +678,14 @@
 					arm64,
 				);
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
-				CODE_SIGN_ENTITLEMENTS = "flare-desk_iOS/flare-desk_iOS.entitlements";
+				CODE_SIGN_ENTITLEMENTS = "$(FLARE_ENTITLEMENTS_$(FLARE_SHARE))";
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				ENABLE_BITCODE = NO;
 				"EXCLUDED_ARCHS[sdk=iphoneos*]" = x86_64;
+				EXCLUDED_SOURCE_FILE_NAMES = "$(FLARE_LEFT_OUT_$(FLARE_SHARE))";
+				FLARE_ENTITLEMENTS_NO = "flare-desk_iOS/flare-desk_iOS.entitlements";
+				FLARE_ENTITLEMENTS_YES = ShareToFlare/ShareToFlare.entitlements;
+				FLARE_LEFT_OUT_NO = ShareToFlare.appex;
 				FRAMEWORK_SEARCH_PATHS = (
 					"$(inherited)",
 					"\".\"",
@@ -440,6 +702,26 @@
 				SDKROOT = iphoneos;
 				TARGETED_DEVICE_FAMILY = "1,2";
 				VALID_ARCHS = arm64;
+			};
+			name = release;
+		};
+		D7D9EA4BC2B7141CAFC6712D /* release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGNING_ALLOWED = "$(FLARE_SHARE)";
+				CODE_SIGN_ENTITLEMENTS = ShareToFlare/ShareToFlare.entitlements;
+				INFOPLIST_FILE = ShareToFlare/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.flarellm.desk.share;
+				PRODUCT_NAME = ShareToFlare;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = release;
 		};
@@ -460,6 +742,15 @@
 			buildConfigurations = (
 				4D919AEE9F1DFE14FE0A77DB /* debug */,
 				7EFD8D7DB64104D5EBF06DA4 /* release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = debug;
+		};
+		9D7EBBA6B9B42BE225232B21 /* Build configuration list for PBXNativeTarget "ShareToFlare" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				301C4EE799F899CB6D9D4F97 /* debug */,
+				D7D9EA4BC2B7141CAFC6712D /* release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = debug;

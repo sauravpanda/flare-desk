@@ -3,6 +3,7 @@
 //! picture. The page can't call it: the host does, and tidies the result.
 #![cfg(target_os = "ios")]
 use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
 use tauri::{
     plugin::{mobile::PluginInvokeError, Builder, PluginHandle, TauriPlugin},
     Manager, Runtime,
@@ -72,6 +73,16 @@ impl<R: Runtime> Capture<R> {
             .0
             .run_mobile_plugin_async(command, Limit { characters });
         Ok(read.await?)
+    }
+    /// The folder in which the share extension leaves texts. Nothing if this
+    /// build has no share extension.
+    pub async fn inbox(&self) -> Option<PathBuf> {
+        #[derive(Deserialize)]
+        struct Inbox {
+            path: Option<PathBuf>,
+        }
+        let inbox = self.0.run_mobile_plugin_async::<Inbox>("inbox", ());
+        inbox.await.ok()?.path
     }
 }
 

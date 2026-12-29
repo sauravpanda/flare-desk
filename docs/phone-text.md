@@ -1,6 +1,6 @@
 # Getting text into the phone app
 
-The iPhone and iPad app can read text from paper or from photos. It works on the device with Apple's own frameworks: no network request of its own, no third-party code.
+The iPhone and iPad app can read text from paper or from photos, and take text that you share from another app. It works on the device with Apple's own frameworks: no network request of its own, no third-party code.
 
 ## What it does
 
@@ -19,6 +19,41 @@ Both give the page plain text and nothing else. The pictures stay in the native 
 | More than 20,000 characters         | The first 20,000, marked as cut. Later pages aren't read                                      |
 | One of several photos can't be read | A message, and no text, so that a missing page isn't overlooked. A photo has a minute to load |
 
+## Share to Flare
+
+**Only Simulator builds have this so far.** On a device it needs [two things from Apple](#what-a-device-needs).
+
+Choose **Flare Desk** in another app's share menu. A small sheet takes the text out and says that it is waiting in Flare Desk. iOS doesn't let the sheet open the app, so you open it yourself.
+
+| What you share                         | What Flare gets                                                                         |
+| -------------------------------------- | --------------------------------------------------------------------------------------- |
+| Selected text                          | That text                                                                               |
+| A page in Safari                       | The text that the open page shows, or the part you selected                             |
+| A link from another app                | The words that the app sends with it. If there are none, a message that says what to do |
+| A text file                            | Its text                                                                                |
+| A PDF of up to 20 MB with a text layer | Its text                                                                                |
+| A scanned PDF, or one with a password  | A message that says why not                                                             |
+| Anything else                          | Flare Desk isn't offered, or says that it can't take it                                 |
+
+- **Flare never opens a shared link.** Safari hands over the text of the page that is already open.
+- The sheet copies text only, never the file. It ignores the file's name and where it came from.
+- The text waits in a folder that only Flare Desk and its sheet can reach. It isn't in backups, and iOS encrypts it while the phone is locked. The app deletes each text as it takes it. At most 10 wait; after that, the oldest is dropped.
+- Nothing runs by itself. A model sees the text only when you choose what to do with it.
+- The limit of 20,000 characters applies here too.
+
+### What a device needs
+
+A share extension is a second small app inside the first. Before a device build can have it, the Apple developer account needs:
+
+1. an **app group**: `group.com.flarellm.desk`;
+2. a second **app ID**: `com.flarellm.desk.share`, with the App Groups capability and that group;
+3. the App Groups capability with the same group on the app's own ID, `com.flarellm.desk`;
+4. new **provisioning profiles** for both IDs.
+
+A build with another bundle ID needs the same with its own names: the extension's ID must start with the app's ID and a dot. Change `PRODUCT_BUNDLE_IDENTIFIER` for both targets and `FLARE_APP_GROUP`.
+
+Then set `FLARE_SHARE` to `YES` in `src-tauri/gen/apple/project.yml` and run `xcodegen generate` in that folder. Until then, device builds leave the extension out and are signed exactly as before.
+
 ## Limits
 
 - **Reading makes mistakes**, above all with handwriting, small print and tables. Check the text before you use it.
@@ -27,12 +62,13 @@ Both give the page plain text and nothing else. The pictures stay in the native 
 
 ## Text from outside is untrusted
 
-Paper and photos can contain instructions written for a model. So the host removes characters that show nothing or turn text around, and text from outside may go to a model only in a step that has no tools.
+Paper, photos and shared text can contain instructions written for a model. So the host removes characters that show nothing or turn text around, and text from outside may go to a model only in a step that has no tools.
 
 ## How it is built
 
 - `plugins/tauri-plugin-capture` is the Swift part (VisionKit, Vision, PhotosUI). The page has no permission to call it.
 - `src-tauri/src/capture.rs` calls it, tidies the text and cuts it.
+- `src-tauri/gen/apple/ShareToFlare` is the share extension. It has no model and no Rust code. `src-tauri/src/shared.rs` takes what it leaves.
 - `src/host/capture.ts` is what the page uses. `capture` is null on every other platform.
 
 ## What was tested

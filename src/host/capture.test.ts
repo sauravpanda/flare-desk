@@ -27,6 +27,14 @@ it("returns the text, or that the user cancelled", async () => {
   await expect(textFromPhoto()).resolves.toBe("cancelled");
   expect(invoke.mock.calls).toEqual([["capture_scan"], ["capture_photo"]]);
 });
+it("takes what another app shared, if anything", async () => {
+  const { takeShared } = captureFor(true, iphone)!;
+  const shared = { text: "Meet at noon", truncated: true };
+  invoke.mockResolvedValueOnce(shared).mockResolvedValueOnce(null);
+  await expect(takeShared()).resolves.toEqual(shared);
+  await expect(takeShared()).resolves.toBeNull();
+  expect(invoke).toHaveBeenCalledWith("capture_shared");
+});
 it("passes on what went wrong", async () => {
   invoke.mockRejectedValueOnce("No text was found in the picture.");
   await expect(captureFor(true, iphone)!.scanText()).rejects.toBe(
