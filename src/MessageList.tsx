@@ -18,9 +18,10 @@ import {
 } from "lucide-react";
 import Markdown, { type Components } from "react-markdown";
 import MailUsed from "./MailUsed";
+import { TextAnswer } from "./TextAnswer";
 import { HostNote, ToolCalls, ToolResult } from "./ToolActivity";
 import type { Approval } from "./host/contract";
-import type { Message, ToolCall } from "./types";
+import type { Message, TextAction, ToolCall } from "./types";
 
 // Within this distance of the end, the reader is "at the bottom" and a
 // growing reply keeps them there. Further up, they are reading: leave them.
@@ -52,11 +53,16 @@ export function sameMessage(a: Message, b: Message) {
     !!a.cutOff === !!b.cutOff &&
     a.mail?.length === b.mail?.length &&
     sameCalls(a, b) &&
-    a.context?.kind === b.context?.kind &&
-    a.context?.title === b.context?.title &&
-    a.context?.url === b.context?.url &&
-    a.context?.text === b.context?.text
+    a.parts?.part === b.parts?.part &&
+    sameContext(a.context, b.context)
   );
+}
+
+function sameContext(a: Message["context"], b: Message["context"]) {
+  if (a?.kind !== b?.kind || a?.text !== b?.text) return false;
+  // What was asked of a text is part of its message, which never changes.
+  if (!a || !b || a.kind === "text" || b.kind === "text") return true;
+  return a.title === b.title && a.url === b.url;
 }
 
 // Tool calls are appended to an assistant message as they stream in and never
@@ -108,13 +114,33 @@ export function endsWithoutWrite(messages: Message[]): Set<string> {
  * goes without it.
  */
 export function answersFromPages(messages: Message[]): Set<string> {
-  const first = messages.findIndex((m) => m.context);
+  const first = messages.findIndex(
+    (m) => m.context && m.context.kind !== "text",
+  );
   return new Set(
     messages
       .slice(first < 0 ? messages.length : first)
       .filter((m) => m.role === "assistant" && m.content && !m.withheld)
       .map((m) => m.id),
   );
+}
+
+/** The answers about a text that the user attached, and what was asked of it. */
+export function answersAboutText(
+  messages: Message[],
+): Map<string, { text: string; action?: TextAction }> {
+  const answers = new Map<string, { text: string; action?: TextAction }>();
+  let text = "";
+  let action: TextAction | undefined;
+  for (const { id, role, name, content, context } of messages) {
+    if (role === "user" && name !== "host") {
+      const own = context?.kind === "text" ? context : undefined;
+      text = own?.text ?? text;
+      action = own?.action;
+    } else if (role === "assistant" && text && content)
+      answers.set(id, { text, action });
+  }
+  return answers;
 }
 
 /**
@@ -214,7 +240,18 @@ const MessageItem = memo(
             </div>
           )}
           {calls.length > 0 && <ToolCalls calls={calls} />}
-          {m.context && (
+          {busy && m.interrupted && m.parts && (
+            <small role="status">
+              Reading part {m.parts.part} of {m.parts.of}…
+            </small>
+          )}
+          {m.context?.kind === "text" && (
+            <details className="sent-text">
+              <summary>Your text</summary>
+              <p>{m.context.text}</p>
+            </details>
+          )}
+          {m.context && m.context.kind !== "text" && (
             <details className="sent-context">
               <summary>
                 {m.context.kind === "selection" ? "Selected text" : "Page text"}
@@ -263,6 +300,8 @@ export function useFollowEnd(
   conversationId: string | null,
   count: number,
   lastText: string | undefined,
+  /** What belongs to an answer, such as its buttons, comes when it is done. */
+  busy = false,
 ) {
   // Geometry as of the last time this list laid out. Whether the reader was
   // at the bottom is judged against it, before new content or a resize (the
@@ -301,7 +340,7 @@ export function useFollowEnd(
       count > seen.current.count;
     seen.current = { conversationId, count };
     follow(force);
-  }, [follow, conversationId, count, lastText]);
+  }, [follow, conversationId, count, lastText, busy]);
 }
 
 /**
@@ -316,6 +355,8 @@ export const MessageList = memo(function MessageList({
   phones,
   approvals,
   onSaveNote,
+  onAskText,
+  onReuseText,
 }: {
   conversationId: string | null;
   messages: Message[];
@@ -326,15 +367,19 @@ export const MessageList = memo(function MessageList({
   /** What the user was asked in this conversation, oldest first. */
   approvals: Approval[];
   onSaveNote?: (message: Message) => void;
+  /** Goes on in the chat, or starts something else, with the attached text. */
+  onAskText: () => void;
+  onReuseText: () => void;
 }) {
   const last = messages.at(-1);
   const withoutWrite = useMemo(() => endsWithoutWrite(messages), [messages]);
   const fromPages = useMemo(() => answersFromPages(messages), [messages]);
+  const aboutText = useMemo(() => answersAboutText(messages), [messages]);
   const decided = useMemo(
     () => decidedOnPhones(messages, approvals, phones),
     [messages, approvals, phones],
   );
-  useFollowEnd(scroller, conversationId, messages.length, last?.content);
+  useFollowEnd(scroller, conversationId, messages.length, last?.content, busy);
   return (
     <section className="messages" aria-label="Chat messages" aria-busy={busy}>
       {messages.map((m) => (
@@ -371,7 +416,7 @@ export const MessageList = memo(function MessageList({
               <span>No file was written in this task.</span>
             </p>
           )}
-          {m.cutOff && (
+          {m.cutOff && !m.parts && (
             <p className="no-write">
               <Scissors size={12} aria-hidden="true" />
               <span>{cutOffNote}</span>
@@ -393,6 +438,15 @@ export const MessageList = memo(function MessageList({
                 No file was read for this answer, not even {m.unreadFile}.
               </span>
             </p>
+          )}
+          {aboutText.has(m.id) && !(busy && m === last) && (
+            <TextAnswer
+              message={m}
+              about={aboutText.get(m.id)!.text}
+              action={aboutText.get(m.id)!.action}
+              onAsk={onAskText}
+              onReuse={onReuseText}
+            />
           )}
           {m.partlyRead && (
             <p className="no-write">

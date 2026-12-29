@@ -34,6 +34,17 @@ Every catalog model uses 2,048. On a computer with 8 GB, the largest one then ne
 
 **Speed is not measured.** The machine was too busy for usable timings, and a comparison of the same short chat at 512 and 2,048 varied too much to show a difference either way. A longer context does let a chat grow longer before turns are dropped, and the engine reads all of it again for each reply. flarellm's own figures for Qwen3 0.6B Q8_0, from an earlier revision, are in [flarellm#579](https://github.com/sauravpanda/flarellm/pull/579).
 
+## Texts on the phone
+
+On the phone's empty chat, the user can paste or type a text and choose **Summarise**, **Explain simply** or **Draft a reply**. For a reply, they say in one line what it should say. The result is an ordinary answer in a new conversation, so it streams, can be stopped, and can be retried after a stop. It can be copied or passed to the system's share sheet. Flare never sends it.
+
+![Three phone screens: the empty chat with Summarise, Explain simply and Draft a reply; a pasted letter with Explain simply chosen; and the end of the explanation with Copy, Share, Ask about this and Do something else](screenshots/text-actions.jpg)
+
+- **The text stays with the message.** **Your text** above the answer opens the original. It is stored in the conversation like any message, with where it came from (`pasted`, `camera`, `photo` or `shared`; only `pasted` is in use).
+- **Nothing is left out silently.** A text may have 12,000 characters; the app refuses a longer one and keeps it in the field. The host asks the runtime for its context and splits a text that doesn't fit at paragraphs, else at sentences. Summaries and explanations work through all parts, and the answers follow each other. Where the answer to one part reaches its length limit or doesn't come, it says **[…]**, and a note below says that something is missing there. Explanations get smaller parts, because they are often as long as their text. A draft reply and a question in the chat use only the first part, and the answer says so.
+- **The text is untrusted.** Before it is stored, the host removes characters that show nothing, such as zero-width spaces; this also takes some emoji and scripts apart that use them. The model gets no tools. A conversation with such a text can't get a folder, and its answers can't be saved as notes. For the three actions it sees only the text and the task, not the user's instructions or another part.
+- **The answers can be wrong.** Each says so. [Quality gates](quality-gates.md#text-actions-on-the-phone) has the results, and why there is no button for to-dos.
+
 ## Choosing a model
 
 The first-run setup and Settings both list the catalog models with their size and tradeoff. The 1.1 GB model carries a stronger Wi-Fi note. In Settings you can switch between downloaded models, verify one, delete it, or download it again.

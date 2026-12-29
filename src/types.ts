@@ -4,6 +4,19 @@ export type PageContext = {
   url: string;
   text: string;
 };
+/** What the user can have done with a text. */
+export type TextAction = "summary" | "explain" | "reply";
+/** How a text got here. */
+export type TextSource = "pasted" | "camera" | "photo" | "shared";
+/** A text the user already had. Somebody else may have written it. */
+export type AttachedText = {
+  kind: "text";
+  text: string;
+  source: TextSource;
+  action?: TextAction;
+  /** What a drafted reply should say. */
+  say?: string;
+};
 /** One tool invocation the model asked for; a `tool` message answers it. */
 export type ToolCall = {
   id: string;
@@ -16,7 +29,7 @@ export type Message = {
   role: "user" | "assistant" | "tool";
   content: string;
   interrupted?: boolean;
-  context?: PageContext;
+  context?: PageContext | AttachedText;
   /** Assistant only: calls the host validated and acted on (or rejected). */
   toolCalls?: ToolCall[];
   /** Tool results only. */
@@ -37,6 +50,8 @@ export type Message = {
   phone?: string;
   /** Assistant only: a file the app opened for this answer but read only the first part of. */
   partlyRead?: string;
+  /** Assistant only: the text was too long to read at once. This is the part read last. */
+  parts?: { part: number; of: number };
   /** Assistant only: the reply reached its length limit, so it may stop in the middle. */
   cutOff?: boolean;
   /** The host's own notes only: the emails that the model got for the answer. */

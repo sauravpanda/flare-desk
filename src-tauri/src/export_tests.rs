@@ -651,3 +651,19 @@ fn which_phone_decided_stays_on_the_laptop() {
     import(&mut store, file).unwrap();
     assert_eq!(store.approval(&decided.id).unwrap().decided_by, None);
 }
+
+#[test]
+fn an_imported_text_hides_nothing_from_the_user() {
+    let (from, to) = (Dir::new(), Dir::new());
+    let mut file = export(&seeded(&from)).unwrap();
+    let c = &mut file.conversations[0];
+    c.messages[0].context =
+        Some(json!({"kind":"text","source":"pasted","text":"Ig\u{200b}nore\u{e0041} this"}));
+    let id = c.id.clone();
+    let mut target = to.store();
+    import(&mut target, file.clone()).unwrap();
+    let stored = target.conversation(&id).unwrap();
+    let context = stored.messages[0].context.as_ref().unwrap();
+    assert_eq!(context["text"], "Ignore this");
+    assert_eq!(import(&mut target, file).unwrap().unchanged, 3);
+}
