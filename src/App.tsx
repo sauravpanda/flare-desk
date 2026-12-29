@@ -61,6 +61,13 @@ import PhoneDev from "./PhoneDev";
 import { pairedLaptop, pairedPhones } from "./host/companion";
 import { phoneControl } from "./phone-control";
 import SharedFolders from "./SharedFolders";
+import { TextActionsDialog, TextStart } from "./TextActions";
+import {
+  attachedText,
+  emptyDraft,
+  textMessage,
+  type TextDraft,
+} from "./text-actions";
 import YourData from "./YourData";
 import { MessageList } from "./MessageList";
 import { catalogName, modelStore } from "./models";
@@ -132,6 +139,10 @@ export default function App() {
   );
   useTheme(previewAppearance ?? parseAppearance(settings.appearance));
   const [context, setContext] = useState<PageContext | null>(null);
+  // A text to do something with. It outlives its dialog until it is sent.
+  const [textDraft, setTextDraft] = useState<TextDraft>(emptyDraft);
+  const [textOpen, setTextOpen] = useState(false);
+  const [textError, setTextError] = useState("");
   // Whether the selected model's context has room for the folder tools; the
   // host decides and explains, the composer shows it.
   const [capabilities, setCapabilities] = useState<Capabilities | null>(null);
@@ -195,6 +206,18 @@ export default function App() {
   const scroller = useRef<HTMLDivElement>(null);
   const active = conversations.find((c) => c.id === activeId);
   const messages = active?.messages ?? noMessages;
+
+  // Needs the app's host, which works through long texts.
+  const textOnPhone = isPhone && !!nativeModels;
+  const ownText = useMemo(() => attachedText(messages), [messages]);
+  const askText = useCallback(() => textarea.current?.focus(), []);
+  const reuseText = useCallback(() => {
+    if (!ownText) return;
+    const { text, source, action = "summary", say = "" } = ownText;
+    setTextDraft({ text, source, action, say });
+    setTextError("");
+    setTextOpen(true);
+  }, [ownText]);
 
   const activeTask = host.snapshot?.tasks
     .filter((t) => t.conversationId === activeId)
@@ -448,7 +471,36 @@ export default function App() {
     setHistoryOpen(false);
     setDraft("");
     setError("");
-    textarea.current?.focus();
+    // The phone's keyboard would cover what can be done with a text.
+    if (!textOnPhone) textarea.current?.focus();
+  }
+  /** Opens the screen for a text, with what is already known about it. */
+  function openText(known: Partial<TextDraft>) {
+    setTextDraft((before) => ({ ...before, ...known }));
+    setTextError("");
+    setTextOpen(true);
+  }
+  /** Always a new conversation: the model then sees only this text. */
+  async function startText() {
+    if (busy) return;
+    const { title, message } = textMessage(textDraft);
+    const id = crypto.randomUUID();
+    setTextError("");
+    try {
+      await desk.submit({
+        idempotencyKey: crypto.randomUUID(),
+        conversation: { id, title, updatedAt: Date.now(), messages: [message] },
+        settings,
+        retryOf: null,
+        grantId: null,
+      });
+      setError("");
+      setActiveId(id);
+      setTextOpen(false);
+      setTextDraft(emptyDraft);
+    } catch (e) {
+      setTextError(e instanceof Error ? e.message : String(e));
+    }
   }
   async function send(retry = false, text = draft) {
     if (busy || (!retry && !text.trim())) return;
@@ -723,6 +775,11 @@ export default function App() {
                             ? "Your own AI, right here on your phone."
                             : "Your own AI, right here on your desktop."}
                       </p>
+                      {textOnPhone && (
+                        <TextStart
+                          onChoose={(action) => openText({ action })}
+                        />
+                      )}
                       <div className="suggestions">
                         {suggestions.map(
                           ({ icon: Icon, label, detail, prompt }) => (
@@ -760,6 +817,8 @@ export default function App() {
                       ? openSaveNote
                       : undefined
                   }
+                  onAskText={askText}
+                  onReuseText={reuseText}
                 />
               )}
             </div>
@@ -908,7 +967,9 @@ export default function App() {
                           ? "Ask about your mail: “What did Alex say about the invoice?”"
                           : grant
                             ? `Ask about the files in ${grant.label}…`
-                            : "Let’s start with a thought…"
+                            : ownText
+                              ? "Ask about your text…"
+                              : "Let’s start with a thought…"
                   }
                   disabled={waiting || !!reviewTask}
                   value={draft}
@@ -1069,6 +1130,19 @@ export default function App() {
             newChat();
             if (prompt) void send(false, prompt);
           }}
+        />
+      )}
+      {textOpen && (
+        <TextActionsDialog
+          draft={textDraft}
+          onDevice={onDevice}
+          busy={busy}
+          error={textError}
+          onChange={(change) =>
+            setTextDraft((before) => ({ ...before, ...change }))
+          }
+          onStart={() => void startText()}
+          onClose={() => setTextOpen(false)}
         />
       )}
       {noteDraft && (

@@ -3779,7 +3779,7 @@ async fn a_step_looks_once_more_before_it_starts() {
     c.messages.push(Message::new("assistant", String::new()));
     let (_stop, mut cancel) = watch::channel(false);
     let flow = host
-        .step(&mut task, &mut c, &mut cancel, None)
+        .step(&mut task, &mut c, &mut cancel, Given::Nothing)
         .await
         .unwrap();
     assert!(matches!(flow, Flow::Done));
@@ -4092,3 +4092,194 @@ async fn a_crashed_task_does_not_block_the_next_one() {
     let ended = host.store.lock().unwrap().task(&next.id).unwrap();
     assert_eq!(ended.state, Status::Completed);
 }
+
+/// A text that the user attached, with what to do with it, if anything.
+fn with_text(text: &str, action: Option<&str>) -> Submit {
+    let mut context = json!({"kind": "text", "text": text, "source": "pasted"});
+    if let Some(action) = action {
+        context["action"] = json!(action);
+        context["say"] = json!("I'll be there");
+    }
+    let mut submit = input();
+    submit.conversation.messages = vec![Message {
+        context: Some(context),
+        ..Message::new("user", "Do it".into())
+    }];
+    submit
+}
+/// Answers with one reply after the other, in a context of 512 tokens.
+fn replies(texts: &[&str]) -> Arc<Sized> {
+    let steps = texts.iter().map(|reply| vec![text(reply)]).collect();
+    Arc::new(Sized(ScriptedRuntime::new(steps), Some(512)))
+}
+/// Too long for 512 tokens, in paragraphs that say which they are.
+fn long_text(paragraphs: usize) -> String {
+    (1..=paragraphs)
+        .map(|n| format!("Paragraph {n}. {}", "This is a sentence. ".repeat(24)))
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+#[tokio::test]
+async fn a_long_text_is_read_in_parts_and_nothing_of_it_is_left_out() {
+    let database = Database::new();
+    let runtime = replies(&["- One\n", "- Two\n", "- Three\n", "- Four\n"]);
+    let host = Host::new(database.open(), runtime.clone()).unwrap();
+    let submit = with_text(&long_text(4), Some("summary"));
+    let task = host.submit(submit).unwrap();
+    assert_eq!(settled(&host, &task.id).await.state, Status::Completed);
+    let seen = runtime.0.seen.lock().unwrap();
+    let of = seen.len();
+    assert!(of > 1);
+    let read: String = seen.iter().map(|(m, _)| m[0].content.as_str()).collect();
+    for n in 1..=4 {
+        assert!(read.contains(&format!("Paragraph {n}.")));
+    }
+    for (messages, tools) in seen.iter() {
+        // Only its part: nothing of the conversation, and no tools.
+        assert_eq!((messages.len(), &messages[0].context), (1, &None));
+        assert!(tools.is_none());
+    }
+    let messages = messages(&host, &task.conversation_id);
+    let answer = messages.last().unwrap();
+    let all = ["- One", "- Two", "- Three", "- Four"];
+    assert_eq!(answer.content, all[..of].join("\n"));
+    let parts = answer.parts.as_ref().unwrap();
+    assert_eq!((parts.part as usize, parts.of as usize), (of, of));
+    assert_eq!(answer.partly_read, None);
+}
+#[tokio::test]
+async fn a_part_whose_answer_was_cut_is_marked_there() {
+    let database = Database::new();
+    let runtime = replies(&["- One\n", "- Two\n", "- Three\n", "- Four\n"]);
+    let mut steps = runtime.0.steps.lock().unwrap();
+    steps[0].push(GenerationEvent::CutOff);
+    drop(steps);
+    let host = Host::new(database.open(), runtime.clone()).unwrap();
+    let submit = with_text(&long_text(4), Some("summary"));
+    let task = host.submit(submit).unwrap();
+    assert_eq!(settled(&host, &task.id).await.state, Status::Completed);
+    let messages = messages(&host, &task.conversation_id);
+    let answer = messages.last().unwrap();
+    assert!(answer.content.starts_with("- One […]\n- Two"));
+    assert_eq!(answer.content.matches("[…]").count(), 1);
+    assert!(answer.cut_off);
+}
+#[tokio::test]
+async fn a_text_that_fits_is_read_once() {
+    let database = Database::new();
+    let runtime = replies(&["It is a letter."]);
+    let host = Host::new(database.open(), runtime.clone()).unwrap();
+    let task = host.submit(with_text("Hello.", Some("explain"))).unwrap();
+    assert_eq!(settled(&host, &task.id).await.state, Status::Completed);
+    assert_eq!(runtime.0.seen.lock().unwrap().len(), 1);
+    let messages = messages(&host, &task.conversation_id);
+    let answer = messages.last().unwrap();
+    assert!(answer.parts.is_none() && answer.partly_read.is_none());
+}
+#[tokio::test]
+async fn a_stop_between_parts_keeps_what_is_there_and_starts_no_other() {
+    let database = Database::new();
+    let (inner, gate) = gated(None, "- One", true);
+    struct Small512(Arc<dyn Runtime>);
+    impl Runtime for Small512 {
+        fn capabilities(&self) -> Capabilities {
+            Capabilities {
+                context_tokens: Some(512),
+                ..self.0.capabilities()
+            }
+        }
+        fn generate(
+            &self,
+            settings: Settings,
+            messages: Vec<Message>,
+            tools: Option<ToolContext>,
+            tx: mpsc::Sender<GenerationEvent>,
+        ) -> RuntimeFuture {
+            self.0.generate(settings, messages, tools, tx)
+        }
+    }
+    let host = Host::new(database.open(), Arc::new(Small512(inner))).unwrap();
+    let submit = with_text(&long_text(4), Some("summary"));
+    let task = host.submit(submit).unwrap();
+    let part = || {
+        let messages = messages(&host, &task.conversation_id);
+        messages.last().unwrap().parts.as_ref().map(|p| p.part)
+    };
+    eventually("the first part is read", || part() == Some(1)).await;
+    gate.notify_one();
+    eventually("the second part is read", || part() == Some(2)).await;
+    host.cancel(&task.id).unwrap();
+    assert_eq!(settled(&host, &task.id).await.state, Status::Cancelled);
+    let messages = messages(&host, &task.conversation_id);
+    let answer = messages.last().unwrap();
+    assert_eq!(answer.content.trim(), "- One");
+    assert!(answer.interrupted);
+    assert_eq!(answer.parts.as_ref().unwrap().part, 2);
+}
+#[tokio::test]
+async fn a_reply_and_a_question_say_that_only_the_first_part_was_read() {
+    let database = Database::new();
+    let runtime = replies(&["Hello, I'll be there.", "On Monday."]);
+    let host = Host::new(database.open(), runtime.clone()).unwrap();
+    let mut submit = with_text(&long_text(4), Some("reply"));
+    let task = host.submit(submit.clone()).unwrap();
+    assert_eq!(settled(&host, &task.id).await.state, Status::Completed);
+    let told = |at: usize| runtime.0.seen.lock().unwrap()[at].0.clone();
+    assert!(told(0)[0].content.contains("My answer: I'll be there"));
+    submit.idempotency_key = id();
+    submit.conversation.messages = messages(&host, &task.conversation_id);
+    let question = Message::new("user", "When is it?".into());
+    submit.conversation.messages.push(question);
+    let task = host.submit(submit).unwrap();
+    assert_eq!(settled(&host, &task.id).await.state, Status::Completed);
+    let asked = told(1);
+    let last = asked.last().unwrap();
+    assert!(last.content.contains("Paragraph 1.") && last.content.ends_with("When is it?"));
+    // The text is there once, and never as an attachment of an earlier message.
+    assert!(asked.iter().all(|m| m.context.is_none()));
+    let messages = messages(&host, &task.conversation_id);
+    for answer in [&messages[1], &messages[3]] {
+        assert_eq!(answer.partly_read.as_deref(), Some("your text"));
+        assert!(answer.parts.is_none());
+    }
+}
+#[tokio::test]
+async fn a_text_never_meets_a_folder_or_a_tool() {
+    let database = Database::new();
+    let shared = Shared::new();
+    let runtime = ScriptedRuntime::new(vec![vec![call("c1", "list_dir", json!({"path": ""}))]]);
+    let host = Host::new(database.open(), runtime.clone()).unwrap();
+    let grant = host.grant_folder(&shared.root()).unwrap();
+    let mut submit = with_text("Hello.", Some("summary"));
+    submit.grant_id = Some(grant.id.clone());
+    let refused = host.submit(submit.clone()).unwrap_err();
+    assert!(refused.contains("can’t use a folder"), "{refused}");
+    // Nor does a later question in the same conversation.
+    let later = Message::new("user", "And now?".into());
+    submit.conversation.messages.push(later);
+    assert!(host.submit(submit.clone()).is_err());
+    assert!(runtime.seen.lock().unwrap().is_empty());
+    submit.conversation.messages.pop();
+    submit.grant_id = None;
+    let task = host.submit(submit).unwrap();
+    let ended = settled(&host, &task.id).await;
+    assert_eq!(ended.state, Status::Failed);
+    assert!(ended.error.unwrap().contains("nothing was run"));
+}
+#[test]
+fn a_text_the_host_does_not_understand_is_refused() {
+    let database = Database::new();
+    let host = Host::new(database.open(), fake(vec![], 0, true)).unwrap();
+    for (text, action) in [
+        ("x".repeat(12_001), Some("summary")),
+        ("Hello.".into(), Some("send")),
+        (" ".into(), None),
+    ] {
+        assert!(host.submit(with_text(&text, action)).is_err());
+    }
+    let mut own = with_text("Hello.", None);
+    own.conversation.messages[0].role = "assistant".into();
+    assert!(host.submit(own).is_err());
+}
+#[path = "text_probe_tests.rs"]
+mod text_probe;

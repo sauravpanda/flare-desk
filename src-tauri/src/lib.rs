@@ -68,6 +68,7 @@ mod phones;
 mod review;
 mod runtime;
 mod store;
+mod text_actions;
 mod tools;
 #[cfg(all(test, desktop))]
 mod window_tests;

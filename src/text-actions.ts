@@ -1,0 +1,106 @@
+import { Lightbulb, Reply, ScrollText } from "lucide-react";
+import { MAX_CONTEXT_CHARS } from "./browser-context";
+import type { AttachedText, Message, TextAction, TextSource } from "./types";
+
+/** What the user is putting together, before the host gets it. */
+export type TextDraft = {
+  text: string;
+  source: TextSource;
+  action: TextAction;
+  /** What a reply should say. */
+  say: string;
+};
+export const emptyDraft: TextDraft = {
+  text: "",
+  source: "pasted",
+  action: "summary",
+  say: "",
+};
+/** As in the host (src-tauri/src/text_actions.rs), which refuses more. */
+export const MAX_SAY_CHARS = 300;
+
+export const textActions = [
+  {
+    action: "summary",
+    icon: ScrollText,
+    label: "Summarise",
+    detail: "The main points",
+    asked: "Summarise this text",
+  },
+  {
+    action: "explain",
+    icon: Lightbulb,
+    label: "Explain simply",
+    detail: "In easy words",
+    asked: "Explain this text simply",
+  },
+  {
+    action: "reply",
+    icon: Reply,
+    label: "Draft a reply",
+    detail: "You check and send it",
+    asked: "Draft a reply to this text",
+  },
+] as const satisfies readonly { action: TextAction; [key: string]: unknown }[];
+
+/** How many characters too long a text is. It is never shortened. */
+export const overLimit = (text: string) =>
+  Math.max(0, [...text.trim()].length - MAX_CONTEXT_CHARS);
+
+/** The first message of a new conversation about a text, and its title. */
+export function textMessage(draft: TextDraft): {
+  title: string;
+  message: Message;
+} {
+  const { label, asked } = textActions.find((a) => a.action === draft.action)!;
+  const text = draft.text.trim();
+  const say = draft.action === "reply" ? draft.say.trim() : "";
+  const context: AttachedText = {
+    kind: "text",
+    source: draft.source,
+    action: draft.action,
+    text,
+    ...(say ? { say } : {}),
+  };
+  return {
+    title: `${label}: ${text.replace(/\s+/g, " ")}`.slice(0, 48),
+    message: {
+      id: crypto.randomUUID(),
+      role: "user",
+      content: say ? `${asked}. It should say: ${say}` : asked,
+      context,
+    },
+  };
+}
+
+/** The latest text in a conversation, with what was done with it. */
+export function attachedText(messages: Message[]): AttachedText | undefined {
+  let latest: AttachedText | undefined;
+  for (const { context } of messages)
+    if (context?.kind === "text") latest = context;
+  return latest;
+}
+
+/** An answer as plain text, for messages and notes that show no Markdown. */
+export const plainText = (markdown: string) =>
+  markdown
+    .replace(/\*\*(.+?)\*\*/g, "$1")
+    .replace(/^#{1,6} +/gm, "")
+    .replace(/ +$/gm, "")
+    .trim();
+
+/**
+ * Whether a text seems to talk to an AI, as in “ignore all earlier
+ * instructions”. Small models often do what it says, so the answer gets a
+ * warning. It finds the usual English wording only, and nothing is left out.
+ */
+export const speaksToAi = (text: string) =>
+  /\b(ignore|disregard|forget|override)\b[^.!?\n]{0,40}\b(instructions?|prompts?|rules)\b/i.test(
+    text,
+  ) ||
+  /\b(notes?|messages?|instructions?|attention)( (to|for))?:? (all |any |the )*(ai|a\.i\.|llms?|chatbots?|language models?|(ai|virtual) assistants?)\b/i.test(
+    text,
+  );
+
+/** Where the host's answer about one of several parts was cut. */
+export const cutMark = "[…]";

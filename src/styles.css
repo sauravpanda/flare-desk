@@ -2894,6 +2894,159 @@ html.scanning #root {
   font-size: calc(15px + var(--larger));
 }
 
+/* Phones only: something to do with a text that the user already has. */
+.text-start {
+  margin-top: 28px;
+  text-align: left;
+}
+.text-start h2 {
+  margin: 0 0 10px;
+  font-size: calc(15px + var(--larger));
+  font-weight: 600;
+  color: var(--text-strong);
+}
+.text-start-actions {
+  display: grid;
+  gap: 10px;
+}
+.text-start-actions button {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  column-gap: 14px;
+  align-items: center;
+  min-height: 60px;
+  padding: 10px 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-accent-soft);
+  color: var(--accent);
+  text-align: left;
+}
+.text-start-actions svg {
+  grid-row: span 2;
+}
+.text-start-actions strong {
+  font-size: calc(15px + var(--larger));
+  font-weight: 600;
+  color: var(--text-strong);
+}
+.text-start-actions span {
+  font-size: calc(12px + var(--larger));
+  color: var(--text-secondary);
+}
+.text-start + .suggestions {
+  margin-top: 24px;
+}
+.text-sources {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.text-sources button {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: calc(15px + var(--larger));
+}
+.text-dialog textarea {
+  resize: none;
+  field-sizing: content;
+  min-height: 130px;
+  max-height: calc((100dvh - var(--keyboard-inset, 0px)) * 0.4);
+}
+.text-choice {
+  display: grid;
+  gap: 8px;
+  margin: 0 0 16px;
+  padding: 0;
+  border: 0;
+}
+.text-choice legend {
+  margin-bottom: 8px;
+  font-size: calc(14px + var(--larger));
+  color: var(--text-secondary);
+}
+.text-dialog .text-choice label {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 48px;
+  margin: 0;
+  padding: 8px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  color: var(--text);
+}
+.text-dialog .text-choice label:has(input:checked) {
+  border-color: var(--accent);
+  background: var(--surface-selected);
+  color: var(--text-strong);
+  font-weight: 600;
+}
+.text-dialog .text-choice label:has(input:focus-visible) {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+/* The whole label is the button; the radio stays for the keyboard and
+   VoiceOver. */
+.text-dialog .text-choice input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  margin: 0;
+  opacity: 0;
+}
+.text-dialog .dialog-footer {
+  flex-direction: row-reverse;
+}
+.sent-text summary {
+  min-height: 44px;
+  cursor: pointer;
+}
+.sent-text p {
+  margin: 0 0 10px;
+  padding: 12px;
+  max-height: 50dvh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  border-radius: 8px;
+  background: var(--surface-muted);
+  font-size: calc(14px + var(--larger));
+  line-height: 1.5;
+}
+.text-answer {
+  margin: 0 0 14px 38px;
+  color: var(--text-secondary);
+  font-size: calc(12px + var(--larger));
+}
+.text-answer p {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0;
+}
+.text-answer .text-warning {
+  margin-top: 6px;
+  color: var(--danger-text);
+}
+.text-answer p svg {
+  position: relative;
+  top: 2px;
+}
+.text-answer .message-actions {
+  flex-wrap: wrap;
+}
+.text-answer .message-actions button {
+  min-height: 44px;
+  padding: 6px 14px;
+  font-size: calc(14px + var(--larger));
+}
+
 /* Larger text, on phones only: see --larger at the top. */
 .phone-shell,
 .onboarding-phone {
@@ -2969,7 +3122,8 @@ html.scanning #root {
   .companion-body .companion-folder > span {
     flex-basis: 100%;
   }
-  .host-note {
+  .host-note,
+  .text-answer {
     margin-left: 0;
     margin-right: 0;
   }

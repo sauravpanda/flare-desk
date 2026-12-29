@@ -129,7 +129,7 @@ Click the toolbar icon again after you switch tabs or go to another site, so tha
 
 ## iOS (experimental)
 
-The same app on iPhone and iPad with iOS 15 or later. A short setup downloads one of the [models](#models). After that, chat needs no server or connection. Folders can't be shared on the phone itself. Leaving the app interrupts a running reply; the text so far is kept.
+The same app on iPhone and iPad with iOS 15 or later. A short setup downloads one of the [models](#models). After that, chat needs no server or connection. You can also paste an email, a letter or notes and have it [summarised, explained in easy words or answered with a draft](docs/on-device-models.md#texts-on-the-phone). Check the result: small models get details wrong, and one can repeat a scam that is planted in a text. Folders can't be shared on the phone itself. Leaving the app interrupts a running reply; the text so far is kept.
 
 Building needs a Mac with Xcode. The project is in `src-tauri/gen/apple`.
 

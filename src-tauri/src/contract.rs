@@ -118,6 +118,10 @@ pub struct Message {
     /// long and only its first part was read. Recorded by the host.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub partly_read: Option<String>,
+    /// Assistant only: the user's text was too long to read at once, so this
+    /// answer was made from it part by part. Recorded by the host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parts: Option<TextParts>,
     /// Assistant only: the reply reached its length limit, so it may stop in
     /// the middle. Reported by the runtime, never guessed from the text.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -126,6 +130,13 @@ pub struct Message {
     /// answer that follows. Recorded by the host. Their text isn't stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mail: Option<Vec<MailSource>>,
+}
+/// How far a text was read that is worked through in parts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TextParts {
+    /// The part being read, or the last one that was.
+    pub part: u32,
+    pub of: u32,
 }
 /// An email that the model read, as Gmail names it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -163,6 +174,7 @@ impl Message {
             withheld: false,
             phone: None,
             partly_read: None,
+            parts: None,
             cut_off: false,
             mail: None,
             tool_call_id: None,

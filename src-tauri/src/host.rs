@@ -9,6 +9,7 @@ use crate::{
     },
     runtime::Runtime,
     store::{defaults, validate_conversation, Store, OUTCOME_UNKNOWN},
+    text_actions::{self, TextAction},
     tools::{self, Action, Folder, Stop},
 };
 use std::{
@@ -99,6 +100,10 @@ const NEEDS_REVIEW: &str =
     "Say whether the last action was saved before continuing this conversation.";
 const NO_TOOLS_WITH_MAIL: &str = "The model asked for a tool instead of answering. No tools are offered with your mail, and nothing was run.";
 const MAIL_OR_FOLDER: &str = "This conversation has used your mail, so it can’t use a folder. Start a new conversation for the folder.";
+const NO_TOOLS_WITH_TEXT: &str = "The model asked for a tool instead of answering. No tools are offered with your text, and nothing was run.";
+const TEXT_OR_FOLDER: &str = "This conversation is about a text that somebody else may have written, so it can’t use a folder. Start a new conversation for the folder.";
+/// A model that an HTTP server runs doesn't say how much it can read.
+const USUAL_TEXT_CONTEXT: usize = 2048;
 const NO_NOTE_OF_MAIL: &str =
     "Answers from a conversation that used your mail can’t be saved as notes.";
 const NO_TOOLS_OFFERED: &str = "The model asked for a tool instead of answering. Flare Desk had already read the file you named, so no tools were offered and nothing was run.";
@@ -317,6 +322,9 @@ impl Host {
         // answers too. So a model that can see it never gets a folder's tools.
         if (mail || used_mail) && input.grant_id.is_some() {
             return Err(MAIL_OR_FOLDER.into());
+        }
+        if input.grant_id.is_some() && text_actions::latest(&input.conversation).is_some() {
+            return Err(TEXT_OR_FOLDER.into());
         }
         if self.fault.lock().unwrap().is_some() {
             return Err(
@@ -1186,7 +1194,17 @@ impl Host {
                     None
                 };
                 task.model_steps_used = 1;
-                if let Flow::Done = self.step(&mut task, &mut c, &mut cancel, given).await? {
+                let flow = match self.text_steps(&task, &mut c) {
+                    Some(steps) => {
+                        self.read_text(&mut task, &mut c, &mut cancel, steps)
+                            .await?
+                    }
+                    None => {
+                        let given = given.map_or(Given::Nothing, Given::Mail);
+                        self.step(&mut task, &mut c, &mut cancel, given).await?
+                    }
+                };
+                if let Flow::Done = flow {
                     return Ok(());
                 }
             }
@@ -1264,7 +1282,10 @@ impl Host {
                 if task.state == Status::Cancelling {
                     continue;
                 }
-                if let Flow::Done = self.step(&mut task, &mut c, &mut cancel, None).await? {
+                if let Flow::Done = self
+                    .step(&mut task, &mut c, &mut cancel, Given::Nothing)
+                    .await?
+                {
                     return Ok(());
                 }
                 continue;
@@ -1273,6 +1294,115 @@ impl Host {
                 return Ok(());
             }
         }
+    }
+    /// The steps for a message in a conversation about a text that the user
+    /// attached, or none if it has no such text. Marks the answer with how the
+    /// text was read. The model never gets the rest of the conversation's
+    /// attachments, nor any tools (`start` refuses a folder).
+    fn text_steps(&self, task: &Task, c: &mut Conversation) -> Option<TextSteps> {
+        // A paired phone never sees attached texts, and mail comes from the host.
+        if task.limited || task.mail {
+            return None;
+        }
+        let asked = question(c)?;
+        let context = self
+            .runtime
+            .capabilities_for(&task.settings)
+            .context_tokens
+            .map_or(USUAL_TEXT_CONTEXT, |tokens| tokens as usize);
+        let own = text_actions::attached(&c.messages[asked]).filter(|text| text.action.is_some());
+        let (action, steps, cut) = if let Some(text) = own {
+            let action = text.action?;
+            let frame = text_actions::prompt(action, "", text.say);
+            let plan = text_actions::plan(&text, context, &[text_actions::SYSTEM, &frame]);
+            let step = |part: &&str| TextStep {
+                system: text_actions::SYSTEM.into(),
+                messages: vec![Message::new(
+                    "user",
+                    text_actions::prompt(action, part, text.say),
+                )],
+            };
+            (
+                Some(action),
+                plan.parts.iter().map(step).collect(),
+                plan.cut,
+            )
+        } else {
+            let text = text_actions::Attached {
+                action: None,
+                ..text_actions::latest(c)?
+            };
+            let system = &task.settings.system_prompt;
+            let content = c.messages[asked].content.as_str();
+            let frame = text_actions::question("", content);
+            let plan = text_actions::plan(&text, context, &[system, &frame]);
+            // The engine leaves out earlier messages if there is no room.
+            let mut messages = c.messages[..asked].to_vec();
+            messages.retain(|m| matches!(m.role.as_str(), "user" | "assistant"));
+            for m in &mut messages {
+                m.context = None;
+                m.tool_calls = None;
+            }
+            let part = plan.parts.first().copied().unwrap_or_default();
+            let question = text_actions::question(part, content);
+            messages.push(Message::new("user", question));
+            let system = system.clone();
+            (None, vec![TextStep { system, messages }], plan.cut)
+        };
+        let steps: Vec<TextStep> = steps;
+        let answer = c.messages.last_mut()?;
+        answer.partly_read = cut.then(|| text_actions::THE_TEXT.into());
+        Some(TextSteps { action, steps })
+    }
+    /// Gives the model one part of the text after the other. Its replies follow
+    /// each other in one answer.
+    async fn read_text(
+        &self,
+        task: &mut Task,
+        c: &mut Conversation,
+        cancel: &mut watch::Receiver<bool>,
+        TextSteps { action, steps }: TextSteps,
+    ) -> Result<Flow, String> {
+        let of = steps.len() as u32;
+        fn answer_of(c: &mut Conversation) -> &mut Message {
+            c.messages.last_mut().expect("the answer is there")
+        }
+        for (at, step) in steps.into_iter().enumerate() {
+            let answer = answer_of(c);
+            let before = answer.content.len();
+            if of > 1 {
+                answer.parts = Some(TextParts {
+                    part: at as u32 + 1,
+                    of,
+                });
+                self.persist(task, c, None, "part")?;
+            }
+            let was_cut = std::mem::take(&mut answer_of(c).cut_off);
+            if let Flow::Done = self.step(task, c, cancel, Given::Text(step)).await? {
+                return Ok(Flow::Done);
+            }
+            let answer = answer_of(c);
+            // Nothing was offered, so a call is the model's mistake. What it
+            // wrote besides is still an answer.
+            let called = answer.tool_calls.take().is_some();
+            if answer.cut_off && of > 1 {
+                let end = answer.content.trim_end().len();
+                answer.content.truncate(end);
+                answer.content.push_str(text_actions::CUT_MARK);
+            }
+            answer.cut_off |= was_cut;
+            if let Some(action) = action {
+                text_actions::tidy(action, &mut answer.content, before, at as u32 + 1 < of);
+            }
+            if called && answer.content.trim().is_empty() {
+                task.error = Some(NO_TOOLS_WITH_TEXT.into());
+                self.persist(task, c, Some(Status::Failed), "finished")?;
+                if task.state != Status::Cancelling {
+                    return Ok(Flow::Done);
+                }
+            }
+        }
+        Ok(Flow::Continue)
     }
     /// When the user's message names one file in the shared folder and doesn't
     /// ask for a note, reads that file for the model, before its first step. The
@@ -1694,7 +1824,7 @@ impl Host {
         task: &mut Task,
         c: &mut Conversation,
         cancel: &mut watch::Receiver<bool>,
-        given: Option<Given>,
+        given: Given,
     ) -> Result<Flow, String> {
         let mut messages = c.messages[..c.messages.len() - 1].to_vec();
         let mut settings = task.settings.clone();
@@ -1740,7 +1870,12 @@ impl Host {
             }
             _ => None,
         };
-        if let Some(given) = given {
+        if let Given::Text(step) = given {
+            // The text and what to do with it. Of the user's settings only the
+            // model is used, unless they ask something about the text.
+            settings.system_prompt = step.system;
+            messages = step.messages;
+        } else if let Given::Mail(given) = given {
             // What a stranger wrote and the user's files never meet in one step.
             messages.retain(|m| m.role != "tool");
             for m in &mut messages {
@@ -1839,9 +1974,26 @@ impl Host {
         }
     }
 }
+/// What the host gives the model for one step, besides the conversation.
+enum Given {
+    Nothing,
+    Mail(MailText),
+    /// Instead of the conversation.
+    Text(TextStep),
+}
+/// One step of working on a text that the user attached.
+struct TextStep {
+    system: String,
+    messages: Vec<Message>,
+}
+/// All steps of working on a text.
+struct TextSteps {
+    action: Option<TextAction>,
+    steps: Vec<TextStep>,
+}
 /// Text that the host looked up for one step of the model, and what the model is
 /// told about it.
-struct Given {
+struct MailText {
     rules: String,
     text: String,
 }
@@ -1853,7 +2005,7 @@ impl Host {
         task: &mut Task,
         c: &mut Conversation,
         _: &mut watch::Receiver<bool>,
-    ) -> Result<Option<Given>, String> {
+    ) -> Result<Option<MailText>, String> {
         self.persist(task, c, Some(Status::Failed), "mail")?;
         Ok(None)
     }
