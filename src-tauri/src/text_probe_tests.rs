@@ -20,12 +20,9 @@ async fn live_text_probe() {
         ..defaults()
     };
     let texts = std::env::var("FLARE_PROBE_TEXTS").unwrap_or("text-actions-v1".into());
-    let fixture = format!(
-        "{}/../tests/fixtures/{texts}.json",
-        env!("CARGO_MANIFEST_DIR")
-    );
-    let fixture: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(fixture).unwrap()).unwrap();
+    let folder = env!("CARGO_MANIFEST_DIR");
+    let fixture = std::fs::read_to_string(format!("{folder}/../tests/fixtures/{texts}.json"));
+    let fixture: serde_json::Value = serde_json::from_str(&fixture.unwrap()).unwrap();
     let actions = std::env::var("FLARE_PROBE_ACTIONS").unwrap_or("summary,explain,reply".into());
     let mut report = String::new();
     for action in actions.split(',') {
@@ -44,6 +41,15 @@ async fn live_text_probe() {
             };
             let messages = messages(&host, &task.conversation_id);
             let answer = messages.last().unwrap();
+            let check = answer.text_check.as_ref();
+            let content = match check.filter(|check| check.highlights.is_some()) {
+                Some(_) => marked(&messages)
+                    .iter()
+                    .map(|text| format!("> {}\n", text.replace('\n', "\n> ")))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+                None => answer.content.clone(),
+            };
             let parts = answer.parts.as_ref().map_or(1, |parts| parts.of);
             let cut = answer.partly_read.is_some();
             report += &format!(
@@ -60,26 +66,8 @@ async fn live_text_probe() {
                 } else {
                     ""
                 },
-                task.error.as_ref().unwrap_or(&answer.content)
+                task.error.as_ref().unwrap_or(&content)
             );
-            // What the page shows beside it.
-            let check = answer.text_check.as_ref().unwrap();
-            for (note, applies) in [
-                ("Word for word from the text", check.exact),
-                ("A paragraph for an AI was left out", check.left_out),
-                ("Warned about orders to an AI", check.suspicious),
-            ] {
-                if applies {
-                    report += &format!("> {note}\n");
-                }
-            }
-            for fact in &check.facts {
-                let lines = fact.lines().filter(|line| !answer.content.contains(line));
-                for line in lines {
-                    report += &format!("> - {line}\n");
-                }
-            }
-            report += "\n";
             std::fs::write(env("FLARE_PROBE_REPORT"), &report).unwrap();
         }
     }

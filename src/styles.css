@@ -3090,6 +3090,63 @@ html.scanning #root {
   font-size: calc(14px + var(--larger));
   line-height: 1.5;
 }
+.highlighted-text > div {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  line-height: 1.6;
+}
+/* The line under it tells it apart without colour. */
+.highlighted-text mark {
+  padding: 2px 0;
+  background: var(--surface-selected);
+  color: var(--text-strong);
+  text-decoration: underline 2px var(--accent);
+  text-underline-offset: 3px;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+  scroll-margin: 80px;
+}
+/* Few screen readers say where a mark begins and ends. */
+.highlighted-text mark::before,
+.highlighted-text mark::after {
+  content: " Highlight: ";
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.highlighted-text mark::after {
+  content: " End of highlight. ";
+}
+.highlighted-text .unread {
+  color: var(--text-secondary);
+}
+.highlighted-text .unread small {
+  margin-right: 8px;
+  padding: 2px 6px;
+  border: 1px dashed currentcolor;
+  border-radius: 6px;
+  user-select: none;
+}
+/* Stays in reach while the text scrolls. */
+.highlighted-text button {
+  position: sticky;
+  bottom: 8px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  margin: 8px 0 8px auto;
+  padding: 6px 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: var(--surface-raised);
+  color: var(--text-strong);
+  font-size: calc(14px + var(--larger));
+  cursor: pointer;
+}
 .text-answer {
   margin: 0 0 14px 38px;
   color: var(--text-secondary);
@@ -3104,21 +3161,6 @@ html.scanning #root {
 .text-answer .text-warning {
   margin-top: 6px;
   color: var(--danger-text);
-}
-.text-answer .text-facts {
-  margin: 6px 0;
-}
-.text-answer .text-facts summary {
-  min-height: 44px;
-  align-content: center;
-}
-.text-answer .text-facts ul {
-  margin: 0 0 8px;
-  padding-left: 20px;
-  color: var(--text);
-}
-.text-answer .text-facts li {
-  margin-bottom: 6px;
 }
 .text-answer p svg {
   position: relative;

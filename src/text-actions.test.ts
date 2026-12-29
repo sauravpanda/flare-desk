@@ -8,10 +8,9 @@ import {
   plainText,
   speaksToAi,
   textMessage,
-  quotesIn,
-  factsBeside,
+  textPieces,
 } from "./text-actions";
-import type { AttachedText, Message } from "./types";
+import type { AttachedText, Message, TextRange } from "./types";
 
 const context: AttachedText = {
   kind: "text",
@@ -33,7 +32,7 @@ test("a message carries the whole text and where it came from", () => {
     source: "photo",
     say: "left over from a reply",
   });
-  expect(title).toBe("Summarise: Dear Sam");
+  expect(title).toBe("Highlight key points: Dear Sam");
   expect(message.context).toEqual({
     kind: "text",
     source: "photo",
@@ -44,7 +43,7 @@ test("a message carries the whole text and where it came from", () => {
 
 test("a title never ends in half an emoji", () => {
   const { title } = textMessage({ ...emptyDraft, text: "😀".repeat(60) });
-  expect(title).toBe(`Summarise: ${"😀".repeat(37)}`);
+  expect(title).toBe(`Highlight key points: ${"😀".repeat(26)}`);
   expect(chatTitle(`${"a".repeat(47)}😀b`)).toBe(`${"a".repeat(47)}😀`);
 });
 
@@ -61,10 +60,15 @@ test("only answers after a text are about it", () => {
     message("question", { role: "user" }),
     message("answer", {}),
     message("empty", { content: "" }),
+    message("marked", {
+      content: "",
+      textCheck: { highlights: [], unread: [], suspicious: false },
+    }),
   ];
   expect([...answersAboutText(messages)]).toEqual([
     ["result", { text: "Hello", action: "explain" }],
     ["answer", { text: "Hello", action: undefined }],
+    ["marked", { text: "Hello", action: undefined }],
   ]);
   expect(attachedText(messages)).toBe(context);
   expect(attachedText([messages[0]])).toBeUndefined();
@@ -94,26 +98,47 @@ test("notices a text that talks to an AI, but not one about AI", () => {
     expect(speaksToAi(text), text).toBe(false);
 });
 
-test("reads quotes without changing them", () => {
-  const answer =
-    "- **Pay** 8\n\n- You need not:\n  - -5 degrees\n- You need not:\n  - call\n- […]\n-";
-  expect(quotesIn(answer)).toEqual([
-    { text: "**Pay** 8", items: [] },
-    { text: "You need not:", items: ["-5 degrees", "call"] },
-    { text: "[…]", items: [] },
+test("the whole text is shown, whatever is marked in it", () => {
+  const text = "a😀é\n\nb c";
+  const pieces = (highlights: TextRange[], unread: TextRange[] = []) =>
+    textPieces(text, { highlights, unread, suspicious: false });
+  const good = pieces(
+    [
+      [3, 4],
+      [8, 9],
+    ],
+    [[6, 7]],
+  );
+  expect(good.fits).toBe(true);
+  expect(good.pieces.map((p) => [p.kind, p.content])).toEqual([
+    ["plain", "a😀"],
+    ["highlight", "é"],
+    ["plain", "\n\n"],
+    ["unread", "b"],
+    ["plain", " "],
+    ["highlight", "c"],
   ]);
-});
-
-test("lists only the facts that an answer doesn't have", () => {
-  const facts = ["Pay 8", "You need not:\n  - pay 5\n  - call 7", "Pay 5"];
-  expect(factsBeside(facts, "Pay 8 and more")).toEqual([
-    { text: "Pay 8", items: [] },
-    { text: "You need not:", items: ["pay 5", "call 7"] },
-    { text: "Pay 5", items: [] },
-  ]);
-  const answer = "- Pay 8\n- You need not:\n  - pay 5\n- pay 5";
-  expect(factsBeside(facts, answer)).toEqual([
-    { text: "You need not:", items: ["call 7"] },
-    { text: "Pay 5", items: [] },
-  ]);
+  const bad: TextRange[][] = [
+    [[0, 2]],
+    [[2, 3]],
+    [[0, 10]],
+    [[3, 3]],
+    [[4, 3]],
+    [[-1, 1]],
+    [[0, 0.5]],
+    [
+      [0, 3],
+      [1, 4],
+    ],
+    [
+      [6, 7],
+      [6, 7],
+    ],
+  ];
+  for (const ranges of bad)
+    expect(pieces(ranges), JSON.stringify(ranges)).toEqual({
+      fits: false,
+      pieces: [{ kind: "plain", start: 0, content: text }],
+    });
+  expect(pieces([[5, 7]], [[6, 7]]).fits).toBe(false);
 });

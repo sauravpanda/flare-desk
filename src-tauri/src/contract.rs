@@ -142,24 +142,22 @@ pub struct TextParts {
     pub part: u32,
     pub of: u32,
 }
-/// What the host found out about a text that the user attached, without a model.
+/// What the host found out about a text that the user attached.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct TextCheck {
-    /// The answer is a list of quotes, so it is never read as Markdown: a
-    /// stranger wrote it.
-    pub quotes: bool,
-    /// The host has put the text's own sentences in the place of all quotes.
-    /// False until the whole answer is there.
-    pub exact: bool,
-    /// A paragraph seemed to give orders to an AI, so the model didn't get it.
-    pub left_out: bool,
-    /// The text that the model did get still seems to give such orders.
+    /// What the model chose in the text, if that is the answer. In order, and
+    /// without overlaps.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub highlights: Option<Vec<TextRange>>,
+    /// Paragraphs that seem to give orders to an AI, so the model didn't get them.
+    pub unread: Vec<TextRange>,
+    /// The text that the model did get seems to give such orders.
     pub suspicious: bool,
-    /// The text's own sentences with a number or a weekday. Those of a list follow
-    /// the line that introduces them, each as "\n  - " and the sentence.
-    pub facts: Vec<String>,
 }
+/// Where something begins and ends in a text, in UTF-16 units as in JavaScript.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TextRange(pub u32, pub u32);
 /// An email that the model read, as Gmail names it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

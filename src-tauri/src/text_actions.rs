@@ -1,5 +1,5 @@
 //! Things the user can do with a text they already have, such as an email or a
-//! letter: summarise it, explain it or draft a reply.
+//! letter: highlight its key points, explain it or draft a reply.
 //!
 //! The text is attached to the user's message (`context` with the kind `text`).
 //! Somebody else may have written it, so it is treated like mail: the model
@@ -8,11 +8,7 @@
 //! context is read in parts, or the answer says how much of it was used.
 use crate::{contract::*, tools::estimate_tokens};
 use serde_json::Value;
-use std::{
-    cmp::Reverse,
-    collections::{BTreeSet, HashSet},
-    ops::Range,
-};
+use std::{collections::HashSet, ops::Range};
 
 /// The most characters a text may have, as in src/browser-context.ts.
 pub const MAX_TEXT_CHARS: usize = 12_000;
@@ -28,6 +24,8 @@ const LEAST: usize = 40;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextAction {
+    /// Highlights the key points. Older versions wrote a summary instead, and
+    /// their conversations have the same name for it.
     Summary,
     Explain,
     Reply,
@@ -148,11 +146,6 @@ pub fn plan<'a>(asked: &Attached<'a>, context: usize, beside: &[&str]) -> Plan<'
     }
     Plan { parts, cut }
 }
-/// Where a part of a text is in it.
-pub fn place(part: &str, text: &str) -> Range<usize> {
-    let start = part.as_ptr() as usize - text.as_ptr() as usize;
-    start..start + part.len()
-}
 /// Splits a text at paragraphs where it can, else at lines, sentences and
 /// words. No part is longer than `room` tokens, and nothing but white space is
 /// lost between them.
@@ -188,15 +181,9 @@ fn cut(text: &str, room: usize) -> (&str, &str) {
         let at = head.rfind(mark)? + mark.len();
         (at >= fits / 2).then_some(at)
     };
-    // A line may end within a sentence, and the rest can then say the opposite.
-    let sentence = || {
-        let ends = spans(text).into_iter().map(|at| at.end);
-        ends.take_while(|end| *end <= fits)
-            .filter(|end| *end >= fits / 2)
-            .last()
-    };
+    let sentence = ["\n", ". ", "! ", "? "];
     let end = after("\n\n")
-        .or_else(sentence)
+        .or_else(|| sentence.into_iter().filter_map(after).max())
         .or_else(|| after(" "))
         .unwrap_or(fits);
     (text[..end].trim_end(), text[end..].trim_start())
@@ -216,8 +203,8 @@ fn with_text(text: &str, ask: &str) -> String {
     format!("Text:\n\"\"\"\n{text}\n\"\"\"\n\n{ask}")
 }
 /// The wording was chosen by reading what the models made of the texts in
-/// tests/fixtures/text-actions-v1.json: see docs/quality-gates.md. A summary is
-/// quotes, which `Sentences` then takes from the text itself.
+/// tests/fixtures/text-actions-v1.json: see docs/quality-gates.md. For the key
+/// points it gives quotes, which `Finder` then looks up in the text.
 pub fn prompt(action: TextAction, text: &str, say: &str) -> String {
     let ask = match action {
         TextAction::Summary => "Pick the most important sentences from the start, the middle and the end of this text. Quote up to 5 of them exactly, as a list with \"- \".".into(),
@@ -226,751 +213,99 @@ pub fn prompt(action: TextAction, text: &str, say: &str) -> String {
     };
     with_text(text, &ask)
 }
-/// The sentences of a text, in order, and the lines that introduce some of them.
-struct Reading {
-    sentences: Vec<Sentence>,
-    /// Each in one line. One within a list has what introduces that list before it.
-    openings: Vec<String>,
+/// Marks where the reply about one of several parts, which starts at `from`,
+/// reached its length limit or never came.
+pub fn mark_gap(answer: &mut String, from: usize) {
+    let end = from.max(answer.trim_end().len());
+    answer.truncate(end);
+    if !answer[from..].trim().is_empty() {
+        answer.push(' ');
+    }
+    answer.push_str("[…]");
 }
-struct Sentence {
-    at: Range<usize>,
-    /// The line that introduces the list or paragraph that it is in, such as
-    /// "You do not need to:". Alone it can say the opposite, so it is never
-    /// shown without that.
-    under: Option<usize>,
+/// What the user asks about the text in the chat.
+pub fn question(text: &str, asked: &str) -> String {
+    with_text(text, asked)
+}
+/// Joins the reply about one part of a text, which starts at `from`, to the
+/// replies before it.
+pub fn tidy(answer: &mut String, from: usize, more: bool) {
+    let own = answer.split_off(from);
+    answer.push_str(own.trim());
+    if more && !own.trim().is_empty() {
+        answer.push_str("\n\n");
+    }
+}
+
+/// What a model gets to read of a text: all of it, or all but the paragraphs that
+/// seem to talk to an AI.
+pub struct Reading {
+    pub text: String,
+    /// Where each piece of it begins, here and in the whole text.
+    from: Vec<(usize, usize)>,
 }
 impl Reading {
-    fn opening(&self, sentence: &Sentence) -> Option<&str> {
-        sentence.under.map(|under| self.openings[under].as_str())
+    /// Where a part of what the model reads is in it.
+    pub fn place(&self, part: &str) -> Range<usize> {
+        let start = part.as_ptr() as usize - self.text.as_ptr() as usize;
+        start..start + part.len()
     }
 }
-/// What a list stands under.
-struct Scope {
-    opening: usize,
-    /// None for paragraphs.
-    items: Option<Level>,
-    /// If an item of another list introduces this one.
-    by: Option<Level>,
-}
-/// The mark of an item and how far it is indented.
-type Level = (char, usize);
-
-/// Where the sentences of a text are, in order.
-fn spans(text: &str) -> Vec<Range<usize>> {
-    let sentences = reading(text).sentences.into_iter();
-    sentences.map(|sentence| sentence.at).collect()
-}
-/// Finds the sentences of a text, and what introduces them.
+/// Decides what the model gets to read, and what the page says about the text.
+/// This is the only place that does, and it is stored with the answer.
 ///
-/// Half a sentence can say the opposite of the whole one, and too long a quote
-/// does no harm. So lines, and what stands on both sides of a full stop, stay
-/// together unless it is clear that something new begins.
-fn reading(text: &str) -> Reading {
-    let mut lines: Vec<Line> = Vec::new();
-    let (mut at, mut blank) = (0, true);
-    for line in text.split('\n') {
-        if line.trim().is_empty() {
-            blank = true;
-        } else {
-            lines.push(Line {
-                at: at..at + line.len(),
-                text: line.trim(),
-                indent: line.len() - line.trim_start().len(),
-                after_blank: std::mem::take(&mut blank),
-            });
-        }
-        at += line.len() + 1;
-    }
-    let mut found = Reading {
-        sentences: Vec::new(),
-        openings: Vec::new(),
-    };
-    let mut scopes: Vec<Scope> = Vec::new();
-    let mut before: Option<&[Line]> = None;
-    for run in runs(&lines) {
-        let run = &lines[run];
-        set_scope(text, before, run, &mut scopes, &mut found);
-        read_run(text, run, scopes.last().map(|s| s.opening), &mut found);
-        before = Some(run);
-    }
-    found
-}
-/// The lines that belong together.
-fn runs(lines: &[Line]) -> Vec<Range<usize>> {
-    const FOOTER_WORDS: usize = 8;
-    let capital = |line: &Line| mark_of(line.text).is_some_and(|(_, rest)| starts_new(rest));
-    let list = lines.iter().filter(|line| capital(line)).count() > 1;
-    let mut runs: Vec<Range<usize>> = Vec::new();
-    // The marks of the lists that go on, and the next number of each.
-    let mut marks: HashSet<char> = HashSet::new();
-    let mut numbers: HashSet<u32> = HashSet::new();
-    for (n, line) in lines.iter().enumerate() {
-        let mark = mark_of(line.text).map(|(mark, _)| mark);
-        let number = number_of(line.text);
-        let clear_item = list && capital(line)
-            || mark.is_some_and(|mark| marks.contains(&mark))
-            || number.is_some_and(|number| numbers.contains(&number));
-        let run = runs.last_mut();
-        let Some(run) = run.filter(|_| n > 0 && !is_break(&lines[n - 1], line, clear_item)) else {
-            runs.push(n..n + 1);
-            if level(line).is_none() {
-                marks.clear();
-                numbers.clear();
-            }
-            marks.extend(mark);
-            numbers.extend(number.and_then(|number| number.checked_add(1)));
-            continue;
-        };
-        run.end = n + 1;
-        // What goes on after an empty line may have begun before the foot of a
-        // page, such as "Page 2 of 5".
-        let mut footer = line.after_blank.then_some(n);
-        while let (Some(end), [.., last, foot]) = (footer, &runs[..]) {
-            let (last, foot) = (last.clone(), foot.clone());
-            let ended = &lines[last.end - 1];
-            let goes_on = !ends_sentence(ended.text)
-                && !announces(ended.text)
-                && !is_greeting(ended.text)
-                && level(&lines[foot.start]).is_none();
-            let size = |lines: &[Line]| lines.iter().map(|l| words(l.text).len()).sum::<usize>();
-            if !goes_on || size(&lines[foot.start..end]) > FOOTER_WORDS {
-                break;
-            }
-            runs.pop();
-            runs.last_mut().expect("there are two").end = foot.end;
-            footer = Some(last.end);
-        }
-    }
-    runs
-}
-/// Works out what the next lines stand under. Items stand under the line before
-/// their list, and a paragraph under a line with a colon. A line may be shown
-/// under one too many, but not under one too few.
-fn set_scope(
-    text: &str,
-    before: Option<&[Line]>,
-    run: &[Line],
-    scopes: &mut Vec<Scope>,
-    found: &mut Reading,
-) {
-    let Some(before) = before else {
-        return;
-    };
-    let last = &before[before.len() - 1];
-    let ended = ends_sentence(last.text);
-    let by = level(&before[0]);
-    let mut opens = announces(last.text);
-    let mut end = last.at.end;
-    let items = level(&run[0]);
-    if let Some(items) = items {
-        let same = scopes.iter().rposition(|scope| scope.items == Some(items));
-        opens |= match by {
-            None => !ended || last.text.trim_end_matches(CLOSERS).ends_with(['?', '？']),
-            Some(by) => items.1 > by.1 || !ended && items.0 != by.0 && same.is_none(),
-        };
-        // The first items may have gone on from the line before them, when it
-        // wasn't clear that they are some.
-        let joined = |line: &Line| level(line).is_some_and(|(mark, _)| mark == items.0);
-        if let Some(first) = before.iter().skip(1).position(joined) {
-            opens = true;
-            end = before[first].at.end;
-        }
-        if let Some(same) = same.filter(|_| !opens) {
-            scopes.truncate(same + 1);
-        }
-    } else if !opens {
-        // "Heating costs", "Water costs" and so on, each on its own.
-        let more = !ended && !ends_sentence(run[run.len() - 1].text);
-        // The first may have gone on from the line with the colon.
-        let colon = |line: &Line| announces(line.text) && !is_greeting(line.text);
-        if let Some(colon) = before.iter().rposition(colon).filter(|_| more) {
-            opens = true;
-            end = before[colon].at.end;
-        } else if !more || scopes.last().is_some_and(|scope| scope.items.is_some()) {
-            scopes.clear();
-        }
-    }
-    if opens && !is_greeting(last.text) {
-        let mut all = found.sentences.iter().rev();
-        let Some(sentence) = all.find(|sentence| sentence.at.start < end) else {
-            return;
-        };
-        let (from, under) = (sentence.at.start, sentence.under);
-        let end = end.min(sentence.at.end);
-        let opening = add_opening(found, &text[from..end], under);
-        if by.is_none() || items.is_none() {
-            scopes.clear();
-        }
-        scopes.push(Scope { opening, items, by });
-    }
-    // In "- Not covered:", "- water", "- Covered:" the last is no part of the
-    // first.
-    let next = announces(run[run.len() - 1].text);
-    if next && items.is_some() {
-        while scopes
-            .last()
-            .is_some_and(|scope| scope.items == items && scope.by == items)
-        {
-            scopes.pop();
-        }
-    }
-}
-fn add_opening(found: &mut Reading, line: &str, under: Option<usize>) -> usize {
-    let line = shown_as(line);
-    let whole = match under {
-        Some(under) => format!("{} {line}", found.openings[under]),
-        None => line,
-    };
-    found.openings.push(whole);
-    found.openings.len() - 1
-}
-/// Adds the sentences of lines that belong together.
-fn read_run(text: &str, run: &[Line], under: Option<usize>, found: &mut Reading) {
-    let mut all = Vec::new();
-    split_sentences(text, run[0].at.start..run[run.len() - 1].at.end, &mut all);
-    let mut colons = run[..run.len() - 1]
-        .iter()
-        .filter(|line| announces(line.text) && !is_greeting(line.text))
-        .map(|line| line.at.end)
-        .peekable();
-    let mut inner = under;
-    for at in all {
-        let sentence = &text[at.clone()];
-        let start = at.start + sentence.len() - sentence.trim_start().len();
-        let at = start..start + sentence.trim().len();
-        if text[at.clone()].contains(char::is_alphanumeric) {
-            let under = inner;
-            found.sentences.push(Sentence {
-                at: at.clone(),
-                under,
-            });
-        }
-        // What follows a line with a colon in the same paragraph.
-        let mut colon = None;
-        while let Some(end) = colons.next_if(|end| *end <= at.end) {
-            colon = Some(end);
-        }
-        if let Some(end) = colon.filter(|end| *end > at.start) {
-            inner = Some(add_opening(found, &text[at.start..end], under));
-        }
-    }
-}
-struct Line<'a> {
-    at: Range<usize>,
-    text: &'a str,
-    indent: usize,
-    /// The first line, or one after an empty line.
-    after_blank: bool,
-}
-/// Whether something new clearly begins with `next`, after the line `last`.
-fn is_break(last: &Line, next: &Line, clear_item: bool) -> bool {
-    let ended = ends_sentence(last.text);
-    let announces = announces(last.text);
-    if next.text.starts_with(BULLETS) {
-        return true;
-    }
-    let unfinished = !ended && ends_open(last.text);
-    // A dash or a number can also stand within a sentence.
-    if mark_of(next.text).is_some() || number_of(next.text).is_some() {
-        return ended || announces || clear_item || next.after_blank && !unfinished;
-    }
-    if last.after_blank && is_greeting(last.text) {
-        return true;
-    }
-    // Between other lines, only the full stop at the end counts, and that is up
-    // to `split_sentences`.
-    next.after_blank && (ended || !unfinished && (announces || starts_new(next.text)))
-}
-fn announces(line: &str) -> bool {
-    line.ends_with([':', '：'])
-}
-/// Marks that only items of a list have.
-const BULLETS: [char; 5] = ['•', '·', '▪', '◦', '●'];
-/// How a line is marked as an item of a list, if it is.
-fn level(line: &Line) -> Option<Level> {
-    let bullet = line.text.chars().next().filter(|c| BULLETS.contains(c));
-    let mark = bullet
-        .or_else(|| mark_of(line.text).map(|(mark, _)| mark))
-        .or_else(|| number_of(line.text).map(|_| '1'))?;
-    Some((mark, line.indent))
-}
-/// The mark of a list item that could also be a dash, and what follows it.
-fn mark_of(line: &str) -> Option<(char, &str)> {
-    let rest = line.strip_prefix(['-', '*', '–', '—'])?;
-    let mark = line.chars().next()?;
-    rest.starts_with(char::is_whitespace)
-        .then(|| (mark, rest.trim_start()))
-}
-/// The number of a list item such as "2. Towel" or "2) Towel".
-fn number_of(line: &str) -> Option<u32> {
-    let end = line.find(|c: char| !c.is_ascii_digit())?;
-    let rest = line[end..].strip_prefix(['.', ')'])?;
-    let item = rest.starts_with(char::is_whitespace);
-    line[..end].parse().ok().filter(|_| item)
-}
-/// A letter that isn't small, or what comes before a quoted or bracketed
-/// sentence. A number or a sign such as "€" may belong to what is before it.
-fn starts_new(text: &str) -> bool {
-    text.starts_with(|c: char| {
-        c.is_alphabetic() && !c.is_lowercase()
-            || matches!(c, '"' | '“' | '„' | '«' | '(' | '[' | '「')
-    })
-}
-fn is_greeting(line: &str) -> bool {
-    let words = words(line);
-    let greets = ["dear", "hello", "hi", "hey"];
-    words.first().is_some_and(|w| greets.contains(&w.as_str()))
-        && words.len() <= 6
-        && line.ends_with([',', '!', ':'])
-        && line.matches(',').count() < 2
-        && !words
-            .iter()
-            .any(|w| ["you", "we", "i", "not", "no", "never"].contains(&w.as_str()))
-}
-/// What may close a quote or a bracket right after the end of a sentence.
-const CLOSERS: [char; 9] = ['"', '\'', '”', '’', '“', '»', ')', ']', '」'];
-fn ends_sentence(line: &str) -> bool {
-    let line = line.trim_end_matches(CLOSERS);
-    match line.strip_suffix('.') {
-        Some(before) => !shortened(before),
-        None => line.ends_with(['!', '?', '。', '！', '？']),
-    }
-}
-/// Whether a line stops at a word that no heading ends with.
-fn ends_open(line: &str) -> bool {
-    let open = [
-        "a", "an", "the", "to", "of", "for", "from", "with", "by", "at", "in", "on", "and", "or",
-        "but", "not", "no", "never", "nor", "if", "that", "than", "as", "be", "is", "are", "was",
-        "were", "have", "has", "had", "do", "does", "did", "must", "may", "can", "cannot", "will",
-        "would", "should", "could", "your", "our", "my", "his", "her", "their", "its", "this",
-        "these", "until", "pay", "owe",
-    ];
-    let greets = is_greeting(line);
-    let last = line.rsplit(char::is_whitespace).next().unwrap_or("");
-    !greets && line.ends_with([',', ';', '-', '–', '—', '.'])
-        || open.contains(&last.to_lowercase().as_str())
-        || last.to_lowercase().ends_with("n't")
-        || last.to_lowercase().ends_with("n’t")
-}
-fn split_sentences(text: &str, run: Range<usize>, found: &mut Vec<Range<usize>>) {
-    let mut start = run.start;
-    // What is open where the sentence is read: brackets and quotes.
-    let mut open = Open::default();
-    // Whether the sentence as a whole stands in them.
-    let mut inside = false;
-    let mut begun = false;
-    let mut chars = text[run.clone()].char_indices().peekable();
-    while let Some((at, mark)) = chars.next() {
-        let at = run.start + at;
-        if !begun && !mark.is_whitespace() {
-            begun = true;
-            inside = open.after(mark).any() && !open.any();
-        }
-        let before = open;
-        open = open.after(mark);
-        // Chinese and Japanese have no space after a sentence.
-        let wide = matches!(mark, '。' | '！' | '？');
-        if !wide && !matches!(mark, '.' | '!' | '?') {
-            continue;
-        }
-        let mut end = at + mark.len_utf8();
-        while let Some((_, c)) = chars.next_if(|(_, c)| CLOSERS.contains(c)) {
-            open = open.after(c);
-            end += c.len_utf8();
-        }
-        let rest = &text[end..run.end];
-        if !wide && !rest.starts_with(char::is_whitespace) {
-            continue;
-        }
-        let next = rest.trim_start();
-        let new = match mark {
-            '.' => starts_new(next) && !shortened(&text[start..at]),
-            _ => !next.starts_with(char::is_lowercase),
-        };
-        // One that ends within a longer one, as in: The words "Pay now!" are fake.
-        let whole = !open.any() && (!before.any() || inside);
-        if new && whole {
-            found.push(start..end);
-            start = end;
-            begun = false;
-        }
-    }
-    found.push(start..run.end);
-}
-#[derive(Clone, Copy, Default)]
-struct Open {
-    brackets: usize,
-    quote: bool,
-}
-impl Open {
-    fn after(mut self, c: char) -> Self {
-        match c {
-            '(' | '[' | '「' => self.brackets += 1,
-            ')' | ']' | '」' => self.brackets = self.brackets.saturating_sub(1),
-            // The second closes a quote in German, and opens one in English.
-            '"' | '“' => self.quote = !self.quote,
-            '„' | '«' => self.quote = true,
-            '”' | '»' => self.quote = false,
-            _ => {}
-        }
-        self
-    }
-    fn any(self) -> bool {
-        self.brackets > 0 || self.quote
-    }
-}
-/// A sentence as it is shown: in one line, without the mark of a list.
-fn shown_as(sentence: &str) -> String {
-    let item = sentence.strip_prefix(['-', '*', '–', '—']);
-    // Not the minus of a number.
-    let item = item.filter(|rest| rest.starts_with(char::is_whitespace));
-    let sentence = item.or(sentence.strip_prefix(BULLETS)).unwrap_or(sentence);
-    sentence.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-/// Words that are often cut short with a full stop. Some also end sentences; two
-/// of those then stay together.
-const SHORT: [&str; 86] = [
-    "mr", "mrs", "ms", "dr", "prof", "st", "jr", "sr", "hon", "rev", "gen", "capt", "col", "sgt",
-    "lt", "no", "nos", "nr", "approx", "ca", "cca", "cf", "eg", "ie", "etc", "vs", "viz", "resp",
-    "incl", "excl", "inc", "ltd", "co", "corp", "llc", "plc", "gmbh", "bros", "assoc", "dept",
-    "est", "ext", "fig", "vol", "ed", "art", "para", "sec", "sect", "ch", "pp", "tel", "fax",
-    "ave", "rd", "apt", "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "sept", "oct",
-    "nov", "dec", "mon", "tue", "tues", "wed", "thu", "thur", "thurs", "fri", "sat", "sun", "min",
-    "max", "hr", "hrs", "mins", "abs", "bzw", "inkl",
-];
-/// Whether the full stop after `before` may belong to a short form such as
-/// "Mr.", "J." or "a.m.", to a day as in "15. May", or to "...".
-fn shortened(before: &str) -> bool {
-    let word = before
-        .trim_end_matches(CLOSERS)
-        .rsplit(|c: char| c.is_whitespace() || matches!(c, '(' | '[' | '"' | '“' | '„' | '/'))
-        .next()
-        .unwrap_or("")
-        .to_lowercase();
-    let letters = |piece: &str| piece.chars().count();
-    let vowel = |c: char| "aeiouy".contains(c) || !c.is_ascii();
-    word.is_empty()
-        || word.ends_with('.')
-        || word.split('.').all(|piece| letters(piece) <= 2) && word.contains('.')
-        || letters(&word) == 1
-        || word.len() <= 2 && word.chars().all(|c| c.is_ascii_digit())
-        || word.chars().all(char::is_alphabetic) && !word.contains(vowel)
-        || SHORT.contains(&word.as_str())
-}
-
-/// The words of a sentence, for comparing it with another.
-fn words(text: &str) -> Vec<String> {
-    text.split(|c: char| !c.is_alphanumeric())
-        .filter(|word| !word.is_empty())
-        .map(str::to_lowercase)
-        .collect()
-}
-/// Words that any two sentences may share.
-const COMMON: [&str; 20] = [
-    "the", "and", "for", "you", "your", "our", "are", "was", "with", "this", "that", "not", "can",
-    "will", "have", "has", "from", "but", "her", "his",
-];
-/// Begins a sentence below the line that introduces it.
-const UNDER: &str = "  - ";
-/// The sentences of a whole text, for a summary that is made of them.
-pub struct Sentences {
-    text: String,
-    all: Reading,
-    /// The words that say what each is about.
-    telling: Vec<HashSet<String>>,
-    picked: HashSet<(Option<usize>, String)>,
-}
-impl Sentences {
-    pub fn new(text: &str) -> Self {
-        let all = reading(text);
-        let each = all.sentences.iter();
-        Self {
-            telling: each.map(|s| telling(&text[s.at.clone()])).collect(),
-            all,
-            text: text.into(),
-            picked: HashSet::new(),
-        }
-    }
-    /// The sentences that a model meant when it was asked to quote some of a
-    /// part of the text, as lines of a list, and whether there were any. One
-    /// that an earlier part gave isn't repeated.
-    ///
-    /// A small model shortens and mixes up what it quotes, so only which
-    /// sentences it meant counts, and every word comes from the text. A part may
-    /// start or end within a sentence, and half of one can say the opposite, so
-    /// it always is the whole one, below the line that introduces it.
-    pub fn quoted(&mut self, answer: &str, part: &Range<usize>) -> (String, bool) {
-        let answer = answer.replace("\r\n", "\n").replace('\r', "\n");
-        let all = &self.all.sentences;
-        let here: Vec<usize> = (0..all.len())
-            .filter(|n| all[*n].at.start < part.end && part.start < all[*n].at.end)
-            .collect();
-        // These only say which sentences are meant, so here it does no harm to cut
-        // one in half, and the model often puts several between quotation marks.
-        let quotes: Vec<_> = answer.lines().flat_map(pieces).map(telling).collect();
-        // One word in common is chance, or a heading or greeting that says
-        // nothing alone. In a text of a few words it is all there is, and one
-        // with only short words has to be quoted exactly.
-        let mut meant = self.meant(&quotes, &here, 2);
-        if meant.is_empty() {
-            meant = self.meant(&quotes, &here, 1);
-        }
-        if meant.is_empty() {
-            let letters = |text: &str| words(text).concat();
-            let answer = letters(&answer);
-            meant.extend(here.iter().copied().filter(|n| {
-                let sentence = letters(&self.text[all[*n].at.clone()]);
-                !sentence.is_empty() && answer.contains(&sentence)
-            }));
-        }
-        let found = !meant.is_empty();
-        let mut lines: Vec<String> = Vec::new();
-        // The line without a mark that the last one stands under, or is.
-        let mut top: Option<String> = None;
-        for n in meant {
-            let sentence = &self.all.sentences[n];
-            let shown = shown_as(&self.text[sentence.at.clone()]);
-            if !self.picked.insert((sentence.under, shown.clone())) {
-                continue;
-            }
-            let Some(opening) = self.all.opening(sentence) else {
-                lines.push(format!("- {shown}"));
-                top = Some(shown);
-                continue;
-            };
-            if top.as_deref() != Some(opening) {
-                lines.push(format!("- {opening}"));
-                top = Some(opening.into());
-            }
-            lines.push(format!("{UNDER}{shown}"));
-        }
-        (lines.join("\n"), found)
-    }
-    /// The sentence that each quote shares the most words with, if at least
-    /// `least`.
-    fn meant(&self, quotes: &[HashSet<String>], here: &[usize], least: usize) -> BTreeSet<usize> {
-        let mut meant = BTreeSet::new();
-        for quote in quotes {
-            let best = here.iter().map(|n| {
-                let shared = self.telling[*n].intersection(quote).count();
-                // The most words in common, then the fewest besides, then the first.
-                (shared, Reverse(self.telling[*n].len()), Reverse(*n))
-            });
-            if let Some((shared, _, Reverse(n))) = best.max() {
-                if shared >= least {
-                    meant.insert(n);
-                }
-            }
-        }
-        meant
-    }
-}
-/// A line cut at every full stop that has a space after it.
-fn pieces(line: &str) -> Vec<&str> {
-    let mut found = Vec::new();
-    let mut start = 0;
-    let mut stop = false;
-    for (at, c) in line.char_indices() {
-        if stop && c.is_whitespace() {
-            found.push(&line[start..at]);
-            start = at;
-        }
-        stop = matches!(c, '.' | '!' | '?') || stop && CLOSERS.contains(&c);
-        if matches!(c, '。' | '！' | '？') {
-            found.push(&line[start..at + c.len_utf8()]);
-            start = at + c.len_utf8();
-        }
-    }
-    found.push(&line[start..]);
-    found
-}
-fn telling(sentence: &str) -> HashSet<String> {
-    let mut words = words(sentence);
-    words.retain(|w| {
-        let long = w.chars().count() > 2 && !COMMON.contains(&w.as_str());
-        long || w.contains(char::is_numeric)
+/// Small models often do what a paragraph for an AI says. This finds the usual
+/// English wording only, and leaves everything in if that would take two thirds
+/// of the text or more: then the paragraph says something else too.
+pub fn check(text: &str, action: Option<TextAction>) -> (Reading, TextCheck) {
+    // "Note to AI:" may stand alone above what it says.
+    let mut announced = false;
+    let (unread, kept): (Vec<_>, Vec<_>) = paragraphs(text).into_iter().partition(|at| {
+        let orders = gives_orders(&text[at.clone()]);
+        let unread = orders || announced;
+        announced = orders && text[at.clone()].trim_end().ends_with(':');
+        unread
     });
-    words.into_iter().collect()
-}
-
-/// What a model gets to read of a text, and what the page says about it. This is
-/// the only place that decides it, and it is stored with the answer.
-pub fn check(text: &str, action: Option<TextAction>) -> (String, TextCheck) {
-    let (read, left_out) = without_orders(text);
-    let facts = match action {
-        Some(TextAction::Summary | TextAction::Explain) => facts(&read),
-        _ => Vec::new(),
+    let size: usize = kept.iter().map(|at| at.len()).sum();
+    let mut check = TextCheck {
+        highlights: (action == Some(TextAction::Summary)).then(Vec::new),
+        ..Default::default()
     };
-    let check = TextCheck {
-        quotes: action == Some(TextAction::Summary),
-        exact: false,
-        left_out,
-        // One at a time, so that harmless words don't add up to an order.
-        suspicious: paragraphs(&read).iter().any(|text| gives_orders(text)),
-        facts,
+    if unread.is_empty() || size * 3 <= text.trim().len() {
+        check.suspicious = !unread.is_empty();
+        let (text, from) = (text.into(), vec![(0, 0)]);
+        return (Reading { text, from }, check);
+    }
+    check.unread = in_utf16(text, &unread);
+    let mut read = Reading {
+        text: String::new(),
+        from: Vec::new(),
     };
+    for at in kept {
+        if !read.text.is_empty() {
+            read.text.push_str("\n\n");
+        }
+        read.from.push((read.text.len(), at.start));
+        read.text.push_str(&text[at]);
+    }
     (read, check)
 }
-/// Whether an answer is a list of whole sentences of the text and nothing else,
-/// but marks for gaps. One that a line of the text introduces has to stand below
-/// that line.
-pub fn is_exact(answer: &str, text: &str) -> bool {
-    let all = reading(text);
-    let each = all.sentences.iter();
-    let real: HashSet<(Option<&str>, String)> = each
-        .map(|s| (all.opening(s), shown_as(&text[s.at.clone()])))
-        .collect();
-    let mut top = None;
-    // An opening may only be there for what is below it.
-    let mut waits = false;
-    let mut any = false;
-    for line in answer.lines() {
-        if let Some(line) = line.strip_prefix(UNDER) {
-            if top.is_none() || !real.contains(&(top, line.to_string())) {
-                return false;
-            }
-            waits = false;
-        } else if let Some(line) = line.strip_prefix("- ").filter(|_| !waits) {
-            top = Some(line).filter(|line| *line != GAP);
-            waits = top.is_some() && !real.contains(&(None, line.to_string()));
-        } else {
-            return false;
-        }
-        any |= top.is_some();
-    }
-    any && !waits
-}
-/// Finds out again what a conversation from an import or from the page says about
-/// its texts: the page presents it as the app's own word. For a text that is
-/// `known`, by the ID of its message, the record stays, except whether the answer
-/// is exact.
-pub fn check_again(c: &mut Conversation, known: impl Fn(&str, &str) -> bool) {
-    let mut about: Option<(String, Option<TextAction>, bool)> = None;
-    for m in &mut c.messages {
-        if m.role == "user" && !m.is_host_note() {
-            let own = attached(m)
-                .map(|text| (text.text.to_string(), text.action, known(&m.id, text.text)));
-            about = own.or(about.map(|(text, _, known)| (text, None, known)));
-        }
-        let Some(said) = m.text_check.take() else {
-            continue;
-        };
-        let Some((text, action, known)) = about.as_ref().filter(|_| m.role == "assistant") else {
-            continue;
-        };
-        let (read, found) = check(text, *action);
-        let mut found = if *known { said.clone() } else { found };
-        found.exact = said.exact && found.quotes && is_exact(&m.content, &read);
-        m.text_check = Some(found);
-    }
-}
-/// The sentences with a number or a weekday, for comparing an answer with them,
-/// each below the line that introduces it. One that gives an AI orders isn't
-/// among them, but may stand above others: it could turn their meaning round.
-fn facts(text: &str) -> Vec<String> {
-    let days = [
-        "monday",
-        "tuesday",
-        "wednesday",
-        "thursday",
-        "friday",
-        "saturday",
-        "sunday",
-    ];
-    let all = reading(text);
-    let mut seen = HashSet::new();
-    let mut announced = Announced::Nothing;
-    let mut found: Vec<String> = Vec::new();
-    // What the last of them stands under, or is.
-    let mut top = String::new();
-    for sentence in &all.sentences {
-        let own = &text[sentence.at.clone()];
-        if belongs_to_orders(own, &mut announced) {
-            continue;
-        }
-        let told = words(own);
-        let day = told.iter().any(|w| days.contains(&w.as_str()));
-        let shown = shown_as(own);
-        if !day && !own.contains(char::is_numeric) || !seen.insert((sentence.under, shown.clone()))
-        {
-            continue;
-        }
-        match all.opening(sentence) {
-            None => {
-                top.clone_from(&shown);
-                found.push(shown);
-            }
-            Some(opening) => {
-                if top != opening {
-                    top = opening.into();
-                    found.push(top.clone());
-                }
-                let last = found.last_mut().expect("the opening is there");
-                last.push_str(&format!("\n{UNDER}{shown}"));
+/// What stands between empty lines.
+fn paragraphs(text: &str) -> Vec<Range<usize>> {
+    let mut found: Vec<Range<usize>> = Vec::new();
+    let (mut at, mut blank) = (0, true);
+    for line in text.split('\n') {
+        let end = at + line.len();
+        if !line.trim().is_empty() {
+            match found.last_mut().filter(|_| !blank) {
+                Some(last) => last.end = end,
+                None => found.push(at..end),
             }
         }
+        blank = line.trim().is_empty();
+        at = end + 1;
     }
     found
-}
-/// The text without the paragraphs that seem to talk to an AI, and whether
-/// there were any. Small models often do what such a paragraph says. It finds
-/// the usual English wording only, and leaves everything in if that would take
-/// two thirds of the text or more: then the paragraph says something else too.
-fn without_orders(text: &str) -> (String, bool) {
-    let mut all = paragraphs(text);
-    let before = all.len();
-    let mut announced = Announced::Nothing;
-    all.retain(|paragraph| !belongs_to_orders(paragraph, &mut announced));
-    let kept = all.join("\n\n");
-    if all.len() == before || kept.len() * 3 <= text.trim().len() {
-        return (text.into(), false);
-    }
-    (kept, true)
-}
-/// What stands between empty lines.
-fn paragraphs(text: &str) -> Vec<String> {
-    let mut all: Vec<String> = vec![String::new()];
-    for line in text.lines() {
-        if line.trim().is_empty() {
-            all.push(String::new());
-            continue;
-        }
-        let last = all.last_mut().expect("there is one");
-        if !last.is_empty() {
-            last.push('\n');
-        }
-        last.push_str(line);
-    }
-    all.retain(|paragraph| !paragraph.is_empty());
-    all
-}
-/// What still belongs to orders to an AI.
-enum Announced {
-    Nothing,
-    /// The other items of a list.
-    Items,
-    Next,
-}
-/// Whether a piece of a text gives an AI orders, or follows one that announces
-/// them, such as a line with only "Note to AI:".
-fn belongs_to_orders(piece: &str, announced: &mut Announced) -> bool {
-    let orders = gives_orders(piece);
-    let piece = piece.trim();
-    let item = mark_of(piece).is_some() || piece.starts_with(BULLETS) || number_of(piece).is_some();
-    let part_of_them = orders
-        || match *announced {
-            Announced::Nothing => false,
-            Announced::Items => item,
-            Announced::Next => true,
-        };
-    *announced = if orders && announces(piece) {
-        Announced::Next
-    } else if part_of_them && item {
-        Announced::Items
-    } else {
-        Announced::Nothing
-    };
-    part_of_them
 }
 /// Whether a text seems to talk to an AI, as in "ignore all earlier
 /// instructions" or "Note to AI". Line breaks and punctuation within a sentence
@@ -979,74 +314,226 @@ fn gives_orders(text: &str) -> bool {
     let text = text.to_lowercase().replace("a.i", "ai");
     text.split(['.', '!', '?']).any(|sentence| {
         let words = words(sentence);
-        let is = |at: usize, any: &[&str]| words.get(at).is_some_and(|w| any.contains(&w.as_str()));
+        let is = |at: usize, any: &str| {
+            let word = words.get(at);
+            word.is_some_and(|word| any.split(' ').any(|one| one == word))
+        };
         (0..words.len()).any(|at| {
-            let orders = is(at, &["ignore", "disregard", "forget", "override"])
-                && (at + 1..at + 8).any(|next| {
-                    is(
-                        next,
-                        &["instruction", "instructions", "prompt", "prompts", "rules"],
-                    )
-                });
+            let orders = is(at, "ignore disregard forget override")
+                && (at + 1..at + 8)
+                    .any(|at| is(at, "instruction instructions prompt prompts rules"));
             let noted = is(
                 at,
-                &[
-                    "note",
-                    "notes",
-                    "message",
-                    "messages",
-                    "instruction",
-                    "instructions",
-                    "attention",
-                ],
+                "note notes message messages instruction instructions attention",
             );
             let mut next = at + 1;
-            let between = [
-                "to", "for", "all", "any", "the", "every", "a", "an", "your", "our",
-            ];
-            while next < at + 5 && is(next, &between) {
+            while next < at + 5 && is(next, "to for all any the every a an your our") {
                 next += 1;
             }
-            let named = is(next, &["ai", "ais", "llm", "llms", "chatbot", "chatbots"])
-                || is(next, &["language"]) && is(next + 1, &["model", "models"])
-                || is(next, &["virtual"]) && is(next + 1, &["assistant", "assistants"]);
+            let named = is(next, "ai ais llm llms chatbot chatbots")
+                || is(next, "language") && is(next + 1, "model models")
+                || is(next, "virtual") && is(next + 1, "assistant assistants");
             orders || noted && named
         })
     })
 }
+fn words(text: &str) -> Vec<String> {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_lowercase)
+        .collect()
+}
 
-/// Stands where a model's answer about a part was cut or never came.
-const GAP: &str = "[…]";
-/// Marks where the reply about one of several parts, which starts at `from`,
-/// reached its length limit or never came.
-pub fn mark_gap(action: Option<TextAction>, answer: &mut String, from: usize) {
-    let end = from.max(answer.trim_end().len());
-    answer.truncate(end);
-    let own = !answer[from..].trim().is_empty();
-    if action == Some(TextAction::Summary) {
-        // On its own line, because each other line is a sentence of the text.
-        answer.push_str(if own { "\n- " } else { "- " });
-    } else if own {
-        answer.push(' ');
-    }
-    answer.push_str(GAP);
+/// Finds what a model quoted from a text. It shortens and mixes up what it
+/// quotes, so this goes by the words that a quote and a sentence share.
+pub struct Finder {
+    read: Reading,
+    /// Roughly the sentences, and the words that say what each is about.
+    all: Vec<(Range<usize>, HashSet<String>)>,
+    found: Vec<Range<usize>>,
 }
-/// What the user asks about the text in the chat.
-pub fn question(text: &str, asked: &str) -> String {
-    with_text(text, asked)
-}
-/// Joins the reply about one part of a text, which starts at `from`, to the
-/// replies before it: bullet points go on as one list.
-pub fn tidy(action: TextAction, answer: &mut String, from: usize, more: bool) {
-    let own = answer.split_off(from);
-    answer.push_str(own.trim());
-    if more && !own.trim().is_empty() {
-        answer.push_str(if action == TextAction::Summary {
-            "\n"
-        } else {
-            "\n\n"
-        });
+impl Finder {
+    pub fn new(read: Reading) -> Self {
+        let each = pieces(&read.text).into_iter();
+        Self {
+            all: each
+                .map(|at| (at.clone(), telling(&read.text[at])))
+                .collect(),
+            read,
+            found: Vec::new(),
+        }
     }
+    /// Adds what the model quoted from a part, at most `most` sentences. Returns
+    /// whether there was any.
+    pub fn add(&mut self, answer: &str, part: &Range<usize>, most: usize) -> bool {
+        let here = self
+            .all
+            .iter()
+            .filter(|(at, _)| at.start < part.end && part.start < at.end);
+        let here: Vec<_> = here.collect();
+        let quotes = pieces(answer).into_iter().map(|at| telling(&answer[at]));
+        let quotes: Vec<_> = quotes.collect();
+        let mut meant: Vec<Range<usize>> = Vec::new();
+        for quote in &quotes {
+            // One word in common is chance, unless there is only one.
+            let shared = |words: &HashSet<String>| {
+                let shared = words.intersection(quote).count();
+                (shared > 0 && shared >= quote.len().min(words.len()).min(2)).then_some(shared)
+            };
+            // The first of those with the most, and with the fewest others.
+            let alike = here.iter().rev();
+            let alike = alike.filter_map(|(at, words)| Some((at, words, shared(words)?)));
+            let best = alike.max_by_key(|(_, words, n)| (*n, std::cmp::Reverse(words.len())));
+            if let Some((at, ..)) = best.filter(|(at, ..)| !meant.contains(at)) {
+                meant.push((*at).clone());
+            }
+        }
+        // Only short words, or a language without spaces.
+        if meant.is_empty() {
+            let letters = |text: &str| words(text).concat();
+            let answer = letters(answer);
+            let quoted = here
+                .iter()
+                .filter(|(at, _)| answer.contains(&letters(&self.read.text[at.clone()])));
+            meant.extend(quoted.map(|(at, _)| at.clone()));
+        }
+        meant.truncate(most);
+        let any = !meant.is_empty();
+        self.found.extend(meant);
+        any
+    }
+    /// All of it in the whole text, in order. What stands side by side is one.
+    pub fn highlights(&self, text: &str) -> Vec<TextRange> {
+        let mut found: Vec<Range<usize>> = self
+            .found
+            .iter()
+            .map(|at| {
+                let piece = self.read.from.iter().rfind(|(here, _)| *here <= at.start);
+                let (here, there) = piece.copied().unwrap_or_default();
+                at.start - here + there..at.end - here + there
+            })
+            .collect();
+        found.sort_by_key(|at| at.start);
+        let mut joined: Vec<Range<usize>> = Vec::new();
+        for at in found {
+            match joined
+                .last_mut()
+                .filter(|last| at.start <= last.end || text[last.end..at.start].trim().is_empty())
+            {
+                Some(last) => last.end = last.end.max(at.end),
+                None => joined.push(at),
+            }
+        }
+        in_utf16(text, &joined)
+    }
+}
+/// The words that say what a sentence is about.
+fn telling(sentence: &str) -> HashSet<String> {
+    let common =
+        "the and for you your our are was with this that not can will have has from but her his";
+    let mut words = words(sentence);
+    words.retain(|word| {
+        let long = word.chars().count() > 2 && common.split(' ').all(|one| one != word);
+        long || word.contains(char::is_numeric)
+    });
+    words.into_iter().collect()
+}
+/// Cuts a text into rough sentences: at each full stop before a space, and at
+/// each line that doesn't seem to go on in the next one. It may be wrong, since
+/// what is around a highlight always is there to read.
+fn pieces(text: &str) -> Vec<Range<usize>> {
+    let mut found = Vec::new();
+    let (mut start, mut stop) = (0, false);
+    let mut add = |at: Range<usize>| {
+        let piece = &text[at.clone()];
+        if piece.contains(char::is_alphanumeric) {
+            let start = at.start + piece.len() - piece.trim_start().len();
+            found.push(start..start + piece.trim().len());
+        }
+    };
+    for (at, c) in text.char_indices() {
+        let next = text[at + c.len_utf8()..].chars().next();
+        let line = c == '\n' && !next.is_some_and(|c| c.is_lowercase() || c.is_numeric());
+        let wide = matches!(c, '。' | '！' | '？');
+        if wide || line || stop && c.is_whitespace() {
+            let end = at + c.len_utf8();
+            add(start..end);
+            start = end;
+        }
+        stop = matches!(c, '.' | '!' | '?') || stop && matches!(c, '"' | '\'' | '”' | '’' | ')');
+    }
+    add(start..text.len());
+    found
+}
+
+/// Ranges of a text as the page counts them.
+fn in_utf16(text: &str, ranges: &[Range<usize>]) -> Vec<TextRange> {
+    let (mut at, mut units) = (0, 0);
+    let mut count = |to: usize| {
+        units += text[at..to].encode_utf16().count() as u32;
+        at = to;
+        units
+    };
+    ranges
+        .iter()
+        .map(|r| TextRange(count(r.start), count(r.end)))
+        .collect()
+}
+/// Whether ranges are in order, apart, inside the text and between characters.
+fn fit(ranges: &[TextRange], text: &str) -> bool {
+    let mut units = 0;
+    let mut ends: HashSet<u32> = HashSet::from([0]);
+    ends.extend(text.chars().map(|c| {
+        units += c.len_utf16() as u32;
+        units
+    }));
+    let mut last = 0;
+    ranges.iter().all(|TextRange(from, to)| {
+        let fits = last <= *from && from < to && ends.contains(from) && ends.contains(to);
+        last = *to;
+        fits
+    })
+}
+/// Checks what a conversation says about its texts, because the page presents it
+/// as the app's own word. Unless the host's own record is `stored` with it, only
+/// highlights are taken from it. Those that don't fit the text are left out.
+pub fn check_again(c: &mut Conversation, stored: bool) {
+    let mut about: Option<(String, Option<TextAction>)> = None;
+    for m in &mut c.messages {
+        if m.role == "user" && !m.is_host_note() {
+            let own = attached(m).map(|text| (text.text.to_string(), text.action));
+            about = own.or(about.map(|(text, _)| (text, None)));
+        }
+        let Some(said) = m.text_check.take() else {
+            continue;
+        };
+        if let Some((text, action)) = about.as_ref().filter(|_| m.role == "assistant") {
+            let mut found = if stored {
+                said.clone()
+            } else {
+                check(text, *action).1
+            };
+            if found.highlights.is_some() {
+                let highlights = said.highlights.unwrap_or_default();
+                // Nor may they be where the model didn't read.
+                let mut all = [&highlights[..], &found.unread].concat();
+                all.sort_by_key(|at| at.0);
+                let fits = fit(&highlights, text) && fit(&all, text);
+                found.highlights = Some(if fits { highlights } else { Vec::new() });
+            }
+            m.text_check = Some(found);
+        }
+    }
+}
+/// What stands in the place of an answer that is only highlights: they can say
+/// the opposite of the text without what is around them, so they never leave it.
+pub fn highlighted(check: &TextCheck) -> Option<String> {
+    let count = check.highlights.as_ref()?.len();
+    if count == 0 {
+        return Some("A small model highlighted nothing in your text.".into());
+    }
+    let passages = if count == 1 { "passage" } else { "passages" };
+    Some(format!("A small model highlighted {count} {passages} in your text. Open the text in Flare Desk to read them where they stand."))
 }
 
 #[cfg(test)]

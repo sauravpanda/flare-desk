@@ -306,9 +306,7 @@ impl Host {
             keep_authors(&mut input.conversation, snapshot);
         }
         text_actions::show_all(&mut input.conversation);
-        if remote.is_none() {
-            check_texts(&mut input.conversation, snapshot);
-        }
+        text_actions::check_again(&mut input.conversation, true);
         let asked = question(&input.conversation).map(|i| &input.conversation.messages[i]);
         let retried = snapshot
             .tasks
@@ -1334,7 +1332,7 @@ impl Host {
         let action = about.action;
         let (read, check) = text_actions::check(about.text, action);
         let text = text_actions::Attached {
-            text: &read,
+            text: &read.text,
             ..about
         };
         let (steps, cut) = if let Some(action) = action {
@@ -1346,7 +1344,7 @@ impl Host {
                     "user",
                     text_actions::prompt(action, part, text.say),
                 )],
-                part: text_actions::place(part, &read),
+                part: read.place(part),
             };
             (plan.parts.iter().map(step).collect(), plan.cut)
         } else {
@@ -1358,6 +1356,11 @@ impl Host {
             let mut messages = c.messages[..asked].to_vec();
             messages.retain(|m| matches!(m.role.as_str(), "user" | "assistant"));
             for m in &mut messages {
+                // Also of one that was stopped, which has the model's own words.
+                let note = m.text_check.take();
+                if let Some(note) = note.as_ref().and_then(text_actions::highlighted) {
+                    m.content = note;
+                }
                 m.context = None;
                 m.tool_calls = None;
             }
@@ -1394,8 +1397,9 @@ impl Host {
             read,
         }: TextSteps,
     ) -> Result<Flow, String> {
-        let summary = action == Some(TextAction::Summary);
-        let mut sentences = text_actions::Sentences::new(&read);
+        let whole = text_actions::latest(c).map_or(String::new(), |text| text.text.into());
+        let mut finder =
+            (action == Some(TextAction::Summary)).then(|| text_actions::Finder::new(read));
         let of = steps.len() as u32;
         fn answer_of(c: &mut Conversation) -> &mut Message {
             c.messages.last_mut().expect("the answer is there")
@@ -1421,20 +1425,27 @@ impl Host {
             // wrote besides is still an answer.
             let called = answer.tool_calls.take().is_some();
             let mut own = !answer.content[before..].trim().is_empty();
-            if summary {
-                let quoted;
-                (quoted, own) = sentences.quoted(&answer.content[before..], &part);
+            if let Some(finder) = &mut finder {
+                // More parts would mean too much of the text.
+                let most = if of == 1 { 5 } else { 4 };
+                own = finder.add(&answer.content[before..], &part, most);
                 answer.content.truncate(before);
-                answer.content.push_str(&quoted);
+                answer.cut_off |= was_cut || !own;
+                if let Some(check) = &mut answer.text_check {
+                    check.highlights = Some(finder.highlights(&whole));
+                }
+                wrote |= own;
+                asked_for_tool |= called;
+                continue;
             }
             wrote |= own;
             asked_for_tool |= called;
             if of > 1 && (answer.cut_off || called || !own) {
-                text_actions::mark_gap(action, &mut answer.content, before);
+                text_actions::mark_gap(&mut answer.content, before);
             }
             answer.cut_off |= was_cut;
-            if let Some(action) = action {
-                text_actions::tidy(action, &mut answer.content, before, at as u32 + 1 < of);
+            if action.is_some() {
+                text_actions::tidy(&mut answer.content, before, at as u32 + 1 < of);
             }
         }
         if !wrote {
@@ -1449,13 +1460,13 @@ impl Host {
             if task.state != Status::Cancelling {
                 return Ok(Flow::Done);
             }
-        } else if summary {
+        } else if finder.is_some() {
             let answer = answer_of(c);
-            answer.content.truncate(answer.content.trim_end().len());
-            let exact = text_actions::is_exact(&answer.content, &read);
-            if let Some(check) = &mut answer.text_check {
-                check.exact = exact;
-            }
+            let note = answer
+                .text_check
+                .as_ref()
+                .and_then(text_actions::highlighted);
+            answer.content = note.unwrap_or_default();
         }
         Ok(Flow::Continue)
     }
@@ -2048,7 +2059,7 @@ struct TextSteps {
     action: Option<TextAction>,
     steps: Vec<TextStep>,
     /// What the parts are parts of: the text without what was left out.
-    read: String,
+    read: text_actions::Reading,
 }
 /// Text that the host looked up for one step of the model, and what the model is
 /// told about it.
@@ -2218,18 +2229,11 @@ fn keep_authors(c: &mut Conversation, snapshot: &Snapshot) {
         m.phone = known.and_then(|k| k.phone.clone());
         m.mail = known.and_then(|k| k.mail.clone());
         m.text_check = known.and_then(|k| k.text_check.clone());
+        // What was found out is about the stored text.
+        if let Some(known) = known.filter(|k| text_actions::attached(k).is_some()) {
+            m.context.clone_from(&known.context);
+        }
     }
-}
-/// Checks the answers about texts again, because the page may have sent another
-/// text or answer than the stored one. For the stored text, what was found out
-/// about it then stays.
-fn check_texts(c: &mut Conversation, snapshot: &Snapshot) {
-    let stored = snapshot.conversations.iter().find(|s| s.id == c.id);
-    let stored = stored.map_or(&[][..], |s| &s.messages);
-    text_actions::check_again(c, |id, text| {
-        let same = |m: &Message| m.context.as_ref().is_some_and(|c| c["text"] == *text);
-        stored.iter().any(|m| m.id == id && same(m))
-    });
 }
 /// Where the user's latest typed message is; the host's notes are not theirs.
 fn question(c: &Conversation) -> Option<usize> {

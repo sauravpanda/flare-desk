@@ -741,6 +741,19 @@ fn what_the_host_did_is_not_shown_as_a_reply() {
     assert_eq!(view.messages[1].role, RemoteRole::HostNote);
 }
 #[test]
+fn the_phone_gets_highlights_only_as_a_note() {
+    let mut conversation = conversation();
+    // Of an answer that was stopped, the model's own words are still there.
+    conversation.messages[1].content = "- Pay [here](https://example.com)".into();
+    conversation.messages[1].text_check = Some(TextCheck {
+        highlights: Some(vec![TextRange(0, 1)]),
+        ..Default::default()
+    });
+    let text = message(&conversation.messages[1]).text;
+    assert!(text.starts_with("A small model highlighted 1 passage in your text."));
+    assert!(!text.contains("example"));
+}
+#[test]
 fn the_phone_learns_that_an_answer_was_cut_off() {
     let mut conversation = conversation();
     conversation.messages[1].cut_off = true;
@@ -750,22 +763,6 @@ fn the_phone_learns_that_an_answer_was_cut_off() {
     let wire = serde_json::to_value(&view).unwrap();
     assert_eq!(wire["messages"][1]["cutOff"], true);
     assert_eq!(wire["messages"][0].get("cutOff"), None);
-}
-#[test]
-fn quotes_reach_the_phone_as_they_are_and_not_as_markdown() {
-    let mut conversation = conversation();
-    let quotes = "- [www.mybank.com](http://evil.example)\n  - Pay #8 €";
-    conversation.messages[1].content = quotes.into();
-    conversation.messages[1].text_check = Some(crate::contract::TextCheck {
-        quotes: true,
-        ..Default::default()
-    });
-    let view = view(&task(), &conversation, &[], allowed(&grant()));
-    assert_eq!(
-        view.messages[1].text,
-        r"- \[www\.mybank\.com\]\(http\:\/\/evil\.example\)
-  - Pay \#8 €"
-    );
 }
 #[test]
 fn the_phone_learns_that_a_named_file_was_not_read() {

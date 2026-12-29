@@ -4,7 +4,7 @@ The iPhone and iPad app can read text from paper or from photos, and take text t
 
 ## What it does
 
-Both buttons are on the screen for a text: on the phone's empty chat, choose **Summarise**, **Explain simply** or **Draft a reply**. An iPad has that screen only in a narrow window, as wide as a phone.
+Both buttons are on the screen for a text: on the phone's empty chat, choose **Highlight key points**, **Explain simply** or **Draft a reply**. An iPad has that screen only in a narrow window, as wide as a phone.
 
 - **Scan** opens the system's document camera. You can scan several pages.
 - **From a photo** opens the system's photo picker, for up to 10 photos. The picker runs outside the app, which gets only the photos you choose, so it never asks for access to your photo library. If a photo is only in iCloud, iOS downloads it.

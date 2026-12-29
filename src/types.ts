@@ -54,26 +54,20 @@ export type Message = {
   parts?: { part: number; of: number };
   /** Assistant only: the reply reached its length limit, so it may stop in the middle. */
   cutOff?: boolean;
-  /** Assistant only: what the host found out about the text. Older answers have none. */
+  /** Assistant only: what the host found out about the user's text. Absent in answers from older versions. */
   textCheck?: TextCheck;
   /** The host's own notes only: the emails that the model got for the answer. */
   mail?: MailSource[];
 };
-/** What the host found out about the user's text, without a model. */
+/** Where something begins and ends in a text. */
+export type TextRange = [from: number, to: number];
 export type TextCheck = {
-  /** The answer is a list of quotes, so it is never read as Markdown. */
-  quotes: boolean;
-  /** Every line of the finished answer is a whole sentence of the text. */
-  exact: boolean;
-  /** The model didn't get a paragraph that seems to give orders to an AI. */
-  leftOut: boolean;
-  /** What the model did get still seems to give such orders. */
+  /** What the model chose in the text, if that is the answer. */
+  highlights?: TextRange[];
+  /** Paragraphs that seem to give orders to an AI, so the model didn't get them. */
+  unread: TextRange[];
+  /** The text that the model did get seems to give such orders. */
   suspicious: boolean;
-  /**
-   * The text's own sentences with a number or a weekday. Those of a list follow
-   * the line that introduces them, each as "\n  - " and the sentence.
-   */
-  facts: string[];
 };
 /** An email as the host recorded it. Its text is never stored. */
 export type MailSource = {

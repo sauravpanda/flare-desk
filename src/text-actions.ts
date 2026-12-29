@@ -1,7 +1,13 @@
-import { Lightbulb, Reply, ScrollText } from "lucide-react";
+import { Highlighter, Lightbulb, Reply } from "lucide-react";
 import { MAX_CONTEXT_CHARS } from "./browser-context";
 import { chatTitle } from "./chat-title";
-import type { AttachedText, Message, TextAction, TextSource } from "./types";
+import type {
+  AttachedText,
+  Message,
+  TextAction,
+  TextCheck,
+  TextSource,
+} from "./types";
 
 /** What the user is putting together, before the host gets it. */
 export type TextDraft = {
@@ -31,11 +37,12 @@ export const MAX_SAY_CHARS = 300;
 
 export const textActions = [
   {
+    // Older versions wrote a summary, and their conversations have this name.
     action: "summary",
-    icon: ScrollText,
-    label: "Summarise",
-    detail: "The main points",
-    asked: "Summarise this text",
+    icon: Highlighter,
+    label: "Highlight key points",
+    detail: "In your whole text",
+    asked: "Highlight the key points of this text",
   },
   {
     action: "explain",
@@ -100,8 +107,9 @@ export const plainText = (markdown: string) =>
     .trim();
 
 /**
- * Whether a text seems to talk to an AI, for answers from versions before the
- * host recorded that (`TextCheck`). Never used for an answer that has a record.
+ * Whether a text seems to talk to an AI, as in “ignore all earlier
+ * instructions”. Only for answers from older versions: for all others the host
+ * decides this, in src-tauri/src/text_actions.rs.
  */
 export const speaksToAi = (text: string) =>
   /\b(ignore|disregard|forget|override)\b[^.!?\n]{0,40}\b(instructions?|prompts?|rules)\b/i.test(
@@ -111,38 +119,47 @@ export const speaksToAi = (text: string) =>
     text,
   );
 
-/** A sentence of the text, with those of a list that it introduces. */
-export type Quote = { text: string; items: string[] };
-/** What an answer that quotes the text shows, as the host wrote it. */
-export function quotesIn(answer: string): Quote[] {
-  const quotes: Quote[] = [];
-  for (const line of answer.split("\n")) {
-    const text = line.replace(/^\s*- /, "").trim();
-    if (!text || text === "-") continue;
-    const last = quotes.at(-1);
-    if (last && line.startsWith("  - ")) last.items.push(text);
-    // Another part of the text may go on with the same list.
-    else if (last?.text !== text) quotes.push({ text, items: [] });
-  }
-  return quotes;
-}
-/** The facts that an answer doesn't have already, word for word. */
-export function factsBeside(facts: string[], answer: string): Quote[] {
-  const key = (text: string, item: string) => `${text}\n${item}`;
-  const shown = new Set(
-    quotesIn(answer).flatMap(({ text, items }) => [
-      text,
-      ...items.map((item) => key(text, item)),
-    ]),
-  );
-  return facts
-    .flatMap((fact) => quotesIn(`- ${fact}`))
-    .flatMap(({ text, items }) => {
-      if (!items.length) return shown.has(text) ? [] : [{ text, items }];
-      const left = items.filter((item) => !shown.has(key(text, item)));
-      return left.length ? [{ text, items: left }] : [];
-    });
-}
-
 /** Where the host's answer about one of several parts was cut or never came. */
 export const cutMark = "[…]";
+
+export type TextPiece = {
+  kind: "plain" | "highlight" | "unread";
+  start: number;
+  content: string;
+};
+/**
+ * Cuts the whole text at what the host marked in it. If the places don't fit
+ * the text, it is all plain, and `fits` is false.
+ */
+export function textPieces(
+  text: string,
+  { highlights = [], unread }: TextCheck,
+): { fits: boolean; pieces: TextPiece[] } {
+  const marked = [
+    ...highlights.map((range) => ({ kind: "highlight" as const, range })),
+    ...unread.map((range) => ({ kind: "unread" as const, range })),
+  ].sort((a, b) => a.range[0] - b.range[0]);
+  // Not in the middle of an emoji, which is two units.
+  const between = (at: number) =>
+    Number.isInteger(at) &&
+    !/^[\uD800-\uDBFF][\uDC00-\uDFFF]$/.test(text.slice(at - 1, at + 1));
+  const pieces: TextPiece[] = [];
+  let end = 0;
+  const add = (kind: TextPiece["kind"], to: number) => {
+    if (to > end)
+      pieces.push({ kind, start: end, content: text.slice(end, to) });
+    end = to;
+  };
+  for (const { kind, range } of marked) {
+    const [from, to] = range;
+    if (from < end || to <= from || to > text.length || !range.every(between))
+      return {
+        fits: false,
+        pieces: [{ kind: "plain", start: 0, content: text }],
+      };
+    add("plain", from);
+    add(kind, to);
+  }
+  add("plain", text.length);
+  return { fits: true, pieces };
+}

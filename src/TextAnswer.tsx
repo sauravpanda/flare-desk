@@ -8,14 +8,7 @@ import {
   Share,
   ShieldAlert,
 } from "lucide-react";
-import { Quotes } from "./Quotes";
-import {
-  cutMark,
-  factsBeside,
-  plainText,
-  quotesIn,
-  speaksToAi,
-} from "./text-actions";
+import { cutMark, plainText, speaksToAi, textPieces } from "./text-actions";
 import type { Message, TextAction } from "./types";
 
 /** What the user can do with an answer about their text, and how far to trust it. */
@@ -40,42 +33,51 @@ export function TextAnswer({
     const timer = setTimeout(() => setCopied(""), 3000);
     return () => clearTimeout(timer);
   }, [copied]);
-  const { content, parts, interrupted, textCheck: check } = message;
-  // Quotes are the text's own characters, not Markdown.
-  const text = check?.quotes ? content.trim() : plainText(content);
-  const exact = !!check?.exact && !interrupted;
-  const facts = factsBeside(check?.facts ?? [], content);
-  const count = facts.reduce((sum, f) => sum + (f.items.length || 1), 0);
-  // A quote may have the mark in it, but then not alone.
-  const gaps = check?.quotes
-    ? quotesIn(content).some((quote) => quote.text === cutMark)
-    : content.includes(cutMark);
-  const suspicious = check ? check.suspicious : speaksToAi(about);
+  const { parts, interrupted, textCheck: check } = message;
+  const { highlights } = check ?? {};
+  // Without what is around them, highlights could say something else.
+  const text = highlights ? about : plainText(message.content);
   return (
     <div className="text-answer">
       <p>
         <AlertTriangle size={12} aria-hidden="true" />
         <span>
-          {!parts
+          {highlights &&
+            "This is your whole text. A small model chose the highlights, so it may have missed something important. "}
+          {highlights &&
+            (interrupted
+              ? "It stopped early, so it didn’t look at the rest. "
+              : message.cutOff &&
+                "It didn’t finish everywhere, so some of your text wasn’t looked at. ")}
+          {highlights && !textPieces(about, check!).fits
+            ? "The highlights don’t fit this text, so none are shown. "
+            : highlights?.length === 0 && "There are no highlights. "}
+          {!parts || highlights
             ? ""
             : !interrupted
               ? `Your text was long, so Flare read it in ${parts.of} parts. `
               : parts.part < parts.of
                 ? `This stopped at part ${parts.part} of ${parts.of}, so the rest of your text is missing here. `
                 : `This stopped at the last of ${parts.of} parts, so the end of your text may be missing here. `}
-          {check?.quotes &&
-            message.cutOff &&
-            "The model’s choice of sentences was cut short, so more may be missing. "}
           {parts &&
-            gaps &&
+            !highlights &&
+            message.content.includes(cutMark) &&
             `At ${cutMark} the model’s answer was cut or didn’t come, so something is missing there. `}
-          {exact
-            ? "These sentences are word for word from your text. A small model chose them, so something important may be missing. Read around them in your text."
-            : "Small models make mistakes. Check this against your text."}
+          {!highlights &&
+            "Small models make mistakes. Check this against your text."}
           {action === "reply" && " It’s only a draft: Flare doesn’t send it."}
         </span>
       </p>
-      {suspicious && (
+      {!!check?.unread.length && (
+        <p className="text-warning">
+          <ShieldAlert size={12} aria-hidden="true" />
+          <span>
+            Part of your text seems to give instructions to an AI, so the model
+            didn’t get to read it. Be careful with what the text asks you to do.
+          </span>
+        </p>
+      )}
+      {(check ? check.suspicious : speaksToAi(about)) && (
         <p className="text-warning">
           <ShieldAlert size={12} aria-hidden="true" />
           <span>
@@ -83,26 +85,6 @@ export function TextAnswer({
             followed them, so don’t call, pay or click because of this answer.
           </span>
         </p>
-      )}
-      {check?.leftOut && (
-        <p className="text-warning">
-          <ShieldAlert size={12} aria-hidden="true" />
-          <span>
-            {suspicious
-              ? "Flare also kept a paragraph with such instructions from the model. Read it yourself under “Your text”."
-              : "Part of your text seems to give instructions to an AI, so Flare kept that paragraph from the model. Read it yourself under “Your text”, and don’t call, pay or click because of it."}
-          </span>
-        </p>
-      )}
-      {facts.length > 0 && (
-        <details className="text-facts">
-          <summary>
-            {count} {exact && "more "}
-            {count === 1 ? "sentence" : "sentences"} from your text with a
-            number or a weekday
-          </summary>
-          <Quotes quotes={facts} />
-        </details>
       )}
       {action && (
         <div className="message-actions">
@@ -120,7 +102,7 @@ export function TextAnswer({
             ) : (
               <Copy size={14} aria-hidden="true" />
             )}
-            {copied === "yes" ? "Copied" : "Copy"}
+            {copied === "yes" ? "Copied" : highlights ? "Copy text" : "Copy"}
           </button>
           {!!navigator.share && (
             <button
