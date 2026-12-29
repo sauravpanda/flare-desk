@@ -74,6 +74,7 @@ mod runtime;
 #[allow(dead_code)]
 mod shared;
 mod store;
+mod text_actions;
 mod tools;
 #[cfg(all(test, desktop))]
 mod window_tests;

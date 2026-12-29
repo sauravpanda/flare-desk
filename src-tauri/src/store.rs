@@ -755,8 +755,11 @@ pub fn validate_conversation(c: &Conversation) -> Result<(), String> {
                 || !ids.insert(&m.id)
                 || !role_ok
                 || m.context.as_ref().is_some_and(|v| {
-                    !matches!(v["kind"].as_str(), Some("page" | "selection"))
-                        || ["title", "url", "text"].iter().any(|k| !v[*k].is_string())
+                    let page = matches!(v["kind"].as_str(), Some("page" | "selection"))
+                        && ["title", "url", "text"].iter().all(|k| v[*k].is_string());
+                    let text =
+                        v["kind"] == "text" && m.role == "user" && crate::text_actions::valid(v);
+                    !page && !text
                 })
         })
     {

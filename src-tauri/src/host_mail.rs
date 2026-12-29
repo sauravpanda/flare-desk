@@ -136,7 +136,7 @@ impl Host {
         task: &mut Task,
         c: &mut Conversation,
         cancel: &mut watch::Receiver<bool>,
-    ) -> Result<Option<Given>, String> {
+    ) -> Result<Option<MailText>, String> {
         let prepared = tokio::select! {
             biased;
             _ = cancel.changed() => None,
@@ -212,7 +212,7 @@ impl Host {
         &self,
         task: &Task,
         c: &Conversation,
-    ) -> Result<Result<(Message, Given), String>, String> {
+    ) -> Result<Result<(Message, MailText), String>, String> {
         let mailbox = self.mail.get().ok_or("Gmail isn’t available.")?;
         let search = self.find_mail(&mailbox.gmail, c);
         let found = tokio::time::timeout(MAIL_TIME, search).await;
@@ -268,7 +268,7 @@ impl Host {
         };
         let rules = if list { LISTED } else { FOUND };
         let rules = format!("{rules} Today is {}.", self.day(now()));
-        Ok(Ok((note, Given { rules, text })))
+        Ok(Ok((note, MailText { rules, text })))
     }
     async fn find_mail(&self, gmail: &Arc<Gmail>, c: &Conversation) -> Result<Found, String> {
         let asked = question(c).ok_or("There is no question.")?;
