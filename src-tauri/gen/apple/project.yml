@@ -128,7 +128,8 @@ targets:
           NSExtensionPrincipalClass: ShareViewController
           NSExtensionAttributes:
             NSExtensionJavaScriptPreprocessingFile: page
-            # One text, text file, PDF, web page or link.
+            # A text, text file, PDF, web page or link. For several, the sheet
+            # says that it takes one at a time.
             NSExtensionActivationRule: >-
               SUBQUERY(extensionItems, $item, SUBQUERY($item.attachments, $one,
               ANY $one.registeredTypeIdentifiers UTI-CONFORMS-TO "public.plain-text"
@@ -136,7 +137,7 @@ targets:
               OR ANY $one.registeredTypeIdentifiers UTI-CONFORMS-TO "com.apple.property-list"
               OR (ANY $one.registeredTypeIdentifiers UTI-CONFORMS-TO "public.url"
               AND NOT ANY $one.registeredTypeIdentifiers UTI-CONFORMS-TO "public.file-url")
-              ).@count >= 1).@count == 1
+              ).@count >= 1).@count >= 1
     settings:
       base:
         PRODUCT_NAME: ShareToFlare

@@ -1,10 +1,12 @@
 import Foundation
 
-/// The one place that this extension and the app both reach. The app takes a
-/// text from it once, and deletes it (`src-tauri/src/shared.rs`).
+/// The one place that this extension and the app both reach. The app reads a
+/// text from it and deletes it once its page has it (`src-tauri/src/shared.rs`).
 enum Inbox {
-  /// More than anyone shares before opening the app. The oldest go first.
+  /// More than anyone shares before opening the app.
   private static let most = 10
+  /// None of them is dropped for a new one.
+  struct Full: Error {}
 
   static func leave(_ shared: SharedText) throws {
     guard let group = Bundle.main.object(forInfoDictionaryKey: "FlareAppGroup") as? String,
@@ -20,6 +22,9 @@ enum Inbox {
     values.isExcludedFromBackup = true
     try inbox.setResourceValues(values)
 
+    let waiting = try files.contentsOfDirectory(atPath: inbox.path).filter { $0.hasSuffix(".json") }
+    if waiting.count >= most { throw Full() }
+
     // Its time comes first in the name, so that the app takes them in order.
     let time = String(format: "%015lld", Int64(now.timeIntervalSince1970 * 1000))
     let file = inbox.appendingPathComponent("\(time)-\(UUID().uuidString).json")
@@ -28,9 +33,5 @@ enum Inbox {
       options.insert(.completeFileProtection)
     #endif
     try JSONEncoder().encode(shared).write(to: file, options: options)
-    let names = try files.contentsOfDirectory(atPath: inbox.path).sorted()
-    for old in names.dropLast(most) {
-      try? files.removeItem(at: inbox.appendingPathComponent(old))
-    }
   }
 }

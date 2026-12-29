@@ -21,19 +21,21 @@ it("exists only in the app on an iPhone or iPad", () => {
 });
 it("returns the text, or that the user cancelled", async () => {
   const { scanText, textFromPhoto } = captureFor(true, iphone)!;
-  const captured = { text: "Milk 1.20", truncated: false };
+  const captured = { text: "Milk 1.20", truncated: false, empty: 0 };
   invoke.mockResolvedValueOnce(captured).mockResolvedValueOnce(null);
   await expect(scanText()).resolves.toEqual(captured);
   await expect(textFromPhoto()).resolves.toBe("cancelled");
   expect(invoke.mock.calls).toEqual([["capture_scan"], ["capture_photo"]]);
 });
-it("takes what another app shared, if anything", async () => {
-  const { takeShared } = captureFor(true, iphone)!;
-  const shared = { text: "Meet at noon", truncated: true };
-  invoke.mockResolvedValueOnce(shared).mockResolvedValueOnce(null);
-  await expect(takeShared()).resolves.toEqual(shared);
-  await expect(takeShared()).resolves.toBeNull();
-  expect(invoke).toHaveBeenCalledWith("capture_shared");
+it("deletes shared text only when told to", async () => {
+  const { nextShared, sharedDone } = captureFor(true, iphone)!;
+  const shared = { id: "7", text: "Meet at noon", truncated: true, empty: 0 };
+  invoke.mockResolvedValueOnce(shared).mockResolvedValue(null);
+  await expect(nextShared()).resolves.toEqual(shared);
+  expect(invoke.mock.calls).toEqual([["capture_shared"]]);
+  await sharedDone(shared);
+  expect(invoke).toHaveBeenLastCalledWith("capture_shared_done", { id: "7" });
+  await expect(nextShared()).resolves.toBeNull();
 });
 it("passes on what went wrong", async () => {
   invoke.mockRejectedValueOnce("No text was found in the picture.");

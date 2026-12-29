@@ -108,6 +108,17 @@ refuses("a PDF with a password", file("d.pdf", pdf(["secret"], password: "x"), .
 refuses("a broken PDF", file("e.pdf", Data("%PDF-nonsense".utf8), .pdf), .failed)
 refuses("a large PDF", file("f.pdf", Data(count: 20 * 1024 * 1024 + 1), .pdf), .large)
 
+gives("a PDF with a scanned page", file("h.pdf", pdf(["Plant beans", nil]), .pdf)) {
+  $0.contains("Plant beans")
+}
+if case .success(let mixed) = share(file("i.pdf", pdf([nil, "Beans", nil]), .pdf)) {
+  check("the scanned pages are counted", mixed.empty == 2, mixed)
+  check("the sheet names them", mixed.said.contains("2 pages have no text"), mixed.said)
+  check("the sheet names nothing else", !mixed.said.contains("left out"), mixed.said)
+} else {
+  check("a PDF with scanned pages", false)
+}
+
 let link = NSItemProvider(object: NSURL(string: "https://flare.invalid/page")!)
 refuses("a link", [link], .link)
 gives("the words with a link", [link], words: "Harbour news") { $0 == "Harbour news" }
@@ -118,18 +129,57 @@ gives("a page in Safari, not its link", [link, page], more: true) { $0 == "On th
 refuses("a picture", file("a.png", Data([1]), .png), .kind)
 refuses("nothing", [], .kind)
 
+let (note, plan) = (
+  file("j.txt", Data("Note".utf8), .plainText), file("k.pdf", pdf(["Plan"]), .pdf)
+)
+let picture = file("b.png", Data([1]), .png)
+refuses("two texts", note + note, .several)
+refuses("a text and a PDF", note + plan, .several)
+gives("a text and its link", note + [link]) { $0 == "Note" }
+for (name, extra, said) in [("a picture", picture, true), ("a link", [link], false)] {
+  let found = try share(note + extra).get()
+  check("the sheet and \(name)", found.said.contains("left out") == said, found.said)
+}
+
+refuses("an older encoding", file("l.txt", Data([0x5A, 0x6F, 0xEB]), .plainText), .encoding)
+// Its bytes are cut in the middle of a character.
+for ahead in 0..<4 {
+  let text = String(repeating: "a", count: ahead) + String(repeating: "😀", count: 60_000)
+  gives("a cut file, \(ahead) ahead", file("m.txt", Data(text.utf8), .plainText), more: true) {
+    $0.unicodeScalars.count == 40_000 && !$0.contains("\u{FFFD}")
+  }
+}
+gives(
+  "a cut UTF-16 file",
+  file("n.txt", String(repeating: "😀", count: 60_000).data(using: .utf16)!, .plainText), more: true
+) { $0.unicodeScalars.count == 40_000 && !$0.contains("\u{FFFD}") }
+refuses("invisible characters", inMemory("\u{200B}\u{202E}" as NSString), .empty)
+// One character for a person, and 100,000 for the app.
+let tall = "a" + String(repeating: "\u{301}", count: 100_000)
+gives("a tall character", inMemory(tall as NSString), more: true) {
+  $0.unicodeScalars.count == 40_000
+}
+let widest = SharedText(
+  text: String(repeating: "\u{1}", count: 40_000), more: true, empty: 1_000_000)
+let size = try JSONEncoder().encode(widest).count
+check("the longest text fits the app's 512 KB", size <= 512 * 1024, size)
+
 let shared = SharedText(text: "one", more: false)
-for minute in 0..<12 {
+for minute in 0..<10 {
   let time = Date(timeIntervalSince1970: 1_800_000_000 + Double(minute) * 60)
   try Inbox.leave(shared, in: folder, at: time)
 }
+do {
+  try Inbox.leave(shared, in: folder, at: Date())
+  check("a full inbox takes no more", false)
+} catch { check("a full inbox takes no more", error is Inbox.Full, error) }
 let inbox = folder.appendingPathComponent("Shared")
 let names = try FileManager.default.contentsOfDirectory(atPath: inbox.path).sorted()
-check("the inbox keeps the newest 10", names.count == 10, names.count)
-check("in order", names[0].hasPrefix("001800000120000-"), names[0])
+check("the inbox keeps all 10", names.count == 10, names.count)
+check("in order", names[0].hasPrefix("001800000000000-"), names[0])
 let left = try JSONSerialization.jsonObject(
   with: Data(contentsOf: inbox.appendingPathComponent(names[0])))
 check(
-  "as the app reads it", left as? NSDictionary == ["text": "one", "more": false] as NSDictionary,
+  "as the app reads it", left as? NSDictionary == ["text": "one", "more": false, "empty": 0] as NSDictionary,
   left)
 exit(failed == 0 ? 0 : 1)

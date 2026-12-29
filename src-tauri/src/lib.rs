@@ -607,6 +607,8 @@ pub fn run() {
             capture::commands::capture_photo,
             #[cfg(target_os = "ios")]
             shared::commands::capture_shared,
+            #[cfg(target_os = "ios")]
+            shared::commands::capture_shared_done,
             #[cfg(all(desktop, debug_assertions))]
             phones::phones_status,
             #[cfg(all(desktop, debug_assertions))]

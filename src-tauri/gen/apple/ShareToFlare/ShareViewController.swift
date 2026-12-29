@@ -55,10 +55,9 @@ final class ShareViewController: UIViewController {
     case .success(let shared):
       do {
         try Inbox.leave(shared)
-        said =
-          shared.more
-          ? "The first part is waiting in Flare Desk. The rest was too long.\n\nOpen Flare Desk to use it."
-          : "The text is waiting in Flare Desk.\n\nOpen Flare Desk to use it."
+        said = shared.said
+      } catch is Inbox.Full {
+        said = "Flare Desk already has 10 texts waiting. Open it and use them first, then share this again."
       } catch {
         said = "The text couldn't be saved for Flare Desk. Try again."
       }

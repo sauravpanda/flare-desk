@@ -17,6 +17,7 @@ Both give the page plain text and nothing else. The pictures stay in the native 
 | You refused the camera              | A message that says where to allow it, and that you can choose a photo                        |
 | No camera, as in the Simulator      | A message that says to choose a photo                                                         |
 | More than 20,000 characters         | The first 20,000, marked as cut. Later pages aren't read                                      |
+| Some pages or photos have no text   | The text of the others, and how many had none                                                 |
 | One of several photos can't be read | A message, and no text, so that a missing page isn't overlooked. A photo has a minute to load |
 
 ## Share to Flare
@@ -25,19 +26,23 @@ Both give the page plain text and nothing else. The pictures stay in the native 
 
 Choose **Flare Desk** in another app's share menu. A small sheet takes the text out and says that it is waiting in Flare Desk. iOS doesn't let the sheet open the app, so you open it yourself.
 
-| What you share                         | What Flare gets                                                                         |
-| -------------------------------------- | --------------------------------------------------------------------------------------- |
-| Selected text                          | That text                                                                               |
-| A page in Safari                       | The text that the open page shows, or the part you selected                             |
-| A link from another app                | The words that the app sends with it. If there are none, a message that says what to do |
-| A text file                            | Its text                                                                                |
-| A PDF of up to 20 MB with a text layer | Its text                                                                                |
-| A scanned PDF, or one with a password  | A message that says why not                                                             |
-| Anything else                          | Flare Desk isn't offered, or says that it can't take it                                 |
+| What you share                                | What Flare gets                                                                         |
+| --------------------------------------------- | --------------------------------------------------------------------------------------- |
+| Selected text                                 | That text                                                                               |
+| A page in Safari                              | The text that the open page shows, or the part you selected                             |
+| A link from another app                       | The words that the app sends with it. If there are none, a message that says what to do |
+| A text file                                   | Its text                                                                                |
+| A PDF of up to 20 MB with a text layer        | Its text                                                                                |
+| A PDF with some scanned pages                 | The text of the other pages. The sheet says how many had none                           |
+| A text file in an older encoding              | A message to select and share the text instead. Flare reads UTF-8 and UTF-16            |
+| Several texts or files at once                | A message to share them one by one                                                      |
+| A text with something else, such as a picture | The text. The sheet says that the rest was left out                                     |
+| A scanned PDF, or one with a password         | A message that says why not                                                             |
+| Anything else                                 | Flare Desk isn't offered, or says that it can't take it                                 |
 
 - **Flare never opens a shared link.** Safari hands over the text of the page that is already open.
 - The sheet copies text only, never the file. It ignores the file's name and where it came from.
-- The text waits in a folder that only Flare Desk and its sheet can reach. It isn't in backups, and iOS encrypts it while the phone is locked. The app deletes each text as it takes it. At most 10 wait; after that, the oldest is dropped.
+- The text waits in a folder that only Flare Desk and its sheet can reach. It isn't in backups, and iOS encrypts it while the phone is locked. The app deletes a text only once its page has stored it. If the app stops before that, the text comes again. At most 10 wait; the sheet refuses more until you have used some.
 - Nothing runs by itself. A model sees the text only when you choose what to do with it.
 - The limit of 20,000 characters applies here too.
 
@@ -79,14 +84,18 @@ In the iOS 27.0 Simulator, with made-up pictures (28 December 2026):
 
 - A letter and a receipt together came back complete and in the order they were chosen, with each price beside its product.
 - Six pages of small print and a receipt were cut to 20,000 characters and marked as cut. The text had a few wrong words.
+- A letter together with a picture without text gave the letter, and said that one had none.
 - A picture without text, swiping the picker away and refusing the camera each gave the result in the table above.
 - No picture was in the app's folder afterwards.
 
 Sharing, in the same Simulator with made-up pages and files:
 
 - A page in Safari gave the text that it shows, without a hidden paragraph. A word selected on that page gave only that word. A two-page PDF and a text file gave all their text.
-- A PDF with only a drawing gave the message that says why not.
-- The app took the three waiting texts in the order they were shared, each one once. Afterwards the folder was empty.
+- A PDF with only a drawing gave the message that says why not. One with a drawing between two pages of text gave the text, and the sheet said that one page has none.
+- Two files at once were refused with the message above.
+- The app gave the waiting texts in the order they were shared. Each one came again until the page said that it had it, also after the app was stopped. Afterwards the folder was empty.
+
+A device build with a test signature, which needs no Apple account, has no extension and no entitlements, as before.
 
 `scripts/test-share.sh` runs the extension's own code on a Mac, without its sheet and without the system's share menu.
 
