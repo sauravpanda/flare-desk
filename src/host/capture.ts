@@ -41,10 +41,11 @@ export function captureFor(app: boolean, device: Navigator) {
      */
     nextShared: () => invoke<Shared | null>("capture_shared"),
     /**
-     * Deletes that text. Call it only once the text is stored, in a draft or a
-     * conversation that would still be there after a restart.
+     * Deletes that text. Call it only once the text is stored in a conversation
+     * that would still be there after a restart, or if the user doesn't want it.
      */
-    sharedDone: ({ id }: Shared) => invoke<void>("capture_shared_done", { id }),
+    sharedDone: ({ id }: Pick<Shared, "id">) =>
+      invoke<void>("capture_shared_done", { id }),
   };
 }
 export const capture = captureFor(isTauri(), navigator);

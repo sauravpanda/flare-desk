@@ -28,7 +28,7 @@ Both give the page plain text and nothing else. The pictures stay in the native 
 
 **Only Simulator builds have this so far.** On a device it needs [two things from Apple](#what-a-device-needs).
 
-Choose **Flare Desk** in another app's share menu. A small sheet takes the text out and says that it is waiting in Flare Desk. iOS doesn't let the sheet open the app, so you open it yourself.
+Choose **Flare Desk** in another app's share menu. A small sheet takes the text out and says that it is waiting in Flare Desk. iOS doesn't let the sheet open the app, so you open it yourself. Flare Desk then shows the text and asks what to do with it. This works on a full-screen iPad too.
 
 | What you share                                | What Flare gets                                                                         |
 | --------------------------------------------- | --------------------------------------------------------------------------------------- |
@@ -46,7 +46,9 @@ Choose **Flare Desk** in another app's share menu. A small sheet takes the text 
 
 - **Flare never opens a shared link.** Safari hands over the text of the page that is already open.
 - The sheet copies text only, never the file. It ignores the file's name and where it came from.
-- The text waits in a folder that only Flare Desk and its sheet can reach. It isn't in backups, and iOS encrypts it while the phone is locked. The app deletes a text only once its page has stored it. If the app stops before that, the text comes again. At most 10 wait; the sheet refuses more until you have used some.
+- The text waits in a folder that only Flare Desk and its sheet can reach. It isn't in backups, and iOS encrypts it while the phone is locked. The app deletes a text only once you have sent it to a model or chosen **Don't use it**, or replaced it with another text. If the app stops before that, the text comes again. At most 10 wait; the sheet refuses more until you have used some.
+- Texts come one at a time, the oldest first, when the app starts and when you come back to it. If you already have a text there, Flare asks whether to add the new one below, replace yours, or not use it.
+- You can close the screen, or empty the field, and lose nothing: the shared text comes back the next time you return to the app, and not before. After you send one, the next also waits until then or until you open the screen, so that it doesn't cover the answer.
 - Nothing runs by itself. A model sees the text only when you choose what to do with it.
 - The limit of 12,000 characters applies here too.
 
@@ -99,6 +101,9 @@ Sharing, in the same Simulator with made-up pages and files:
 - A PDF with only a drawing gave the message that says why not. One with a drawing between two pages of text gave the text, and the sheet said that one page has none.
 - Two files at once were refused with the message above.
 - The app gave the waiting texts in the order they were shared. Each one came again until the page said that it had it, also after the app was stopped. Afterwards the folder was empty.
+- A page shared from Safari opened the text screen when the app started, and again after the screen was closed and the app was stopped. Sending it stored it in a conversation and emptied the folder.
+- With another text on the screen, two more shared pages came one after the other on returning to the app. One was not used and one replaced the text. After another restart nothing came again.
+- No model was set up for this, so no model has answered a shared text yet.
 
 A device build with a test signature, which needs no Apple account, has no extension and no entitlements, as before.
 

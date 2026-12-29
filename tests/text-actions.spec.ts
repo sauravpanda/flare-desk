@@ -13,6 +13,10 @@ class Phone {
   refuse = "";
   /** What the camera or the photo picker gives. Null is a cancel. */
   capture: () => unknown = () => null;
+  /** What other apps shared, the oldest first. */
+  inbox: any[] = [];
+  /** Why a shared text can't be read or deleted just now. */
+  locked = "";
   snapshot: any = {
     version: 1,
     deviceId: "phone",
@@ -55,6 +59,10 @@ class Phone {
     }
     if (command === "capture_scan" || command === "capture_photo")
       return this.capture();
+    if (command.startsWith("capture_shared") && this.locked) throw this.locked;
+    if (command === "capture_shared") return this.inbox[0] ?? null;
+    if (command === "capture_shared_done")
+      this.inbox = this.inbox.filter((shared) => shared.id !== args.id);
     if (command !== "desk_submit") return;
     if (this.refuse) throw this.refuse;
     const { input } = args;
@@ -123,6 +131,15 @@ class Phone {
       });
     });
     await this.page.goto("/");
+  }
+  share(id: string, text: string, more = {}) {
+    this.inbox.push({ id, text, truncated: false, empty: 0, ...more });
+  }
+  /** The user comes back from another app. */
+  async back() {
+    await this.page.evaluate(() =>
+      document.dispatchEvent(new Event("visibilitychange")),
+    );
   }
   /** Goes from the empty chat to a running task. */
   async start(label: string, text = letter) {
@@ -466,6 +483,163 @@ test("keeps the text when the user cancels or nothing can be read", async ({
   await expect(page.getByRole("alert")).toHaveCount(0);
 });
 
+const fromApp = "Another app shared this text.";
+
+test("opens with a shared text, and keeps it until it is sent", async ({
+  page,
+}) => {
+  const phone = new Phone(page);
+  phone.share("1", letter, { truncated: true, empty: 1 });
+  phone.share("2", "Second");
+  await phone.open();
+  await expect(field(page)).toHaveValue(letter);
+  await expect(page.getByText(fromApp)).toBeVisible();
+  await expect(page.getByText("No text was found in 1 page.")).toBeVisible();
+  // The app stops, and starts again.
+  await page.reload();
+  await expect(field(page)).toHaveValue(letter);
+  phone.refuse = "The model isn’t ready.";
+  await start(page, "Summarise").click();
+  await expect(page.getByRole("dialog").getByRole("alert")).toHaveText(
+    phone.refuse,
+  );
+  expect(phone.submits).toEqual([]);
+  expect(phone.inbox).toHaveLength(2);
+  phone.refuse = "";
+  await start(page, "Summarise").click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect.poll(() => phone.inbox.map((s) => s.id)).toEqual(["2"]);
+  expect(phone.submits[0].conversation.messages[0].context).toEqual({
+    kind: "text",
+    source: "shared",
+    action: "summary",
+    text: letter,
+  });
+  // The next one doesn't cover the answer. It comes with the next visit.
+  phone.write("The heating is inspected.", "completed");
+  await expect(page.getByText("The heating is inspected.")).toBeVisible();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await phone.back();
+  await expect(field(page)).toHaveValue("Second");
+});
+
+test("closing the screen keeps a shared text, and it opens once per visit", async ({
+  page,
+}) => {
+  const phone = new Phone(page);
+  await phone.open();
+  await expect(button(page, /^Summarise/)).toBeVisible();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  phone.share("1", letter);
+  await phone.back();
+  await expect(field(page)).toHaveValue(letter);
+  await button(page, "Close").click();
+  // Another dialog comes and goes.
+  await button(page, "Settings").click();
+  await button(page, "Close settings").click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await page.waitForTimeout(300);
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  expect(phone.inbox).toHaveLength(1);
+  await phone.back();
+  await expect(field(page)).toHaveValue(letter);
+  // Emptying the field isn't a choice either.
+  await field(page).fill("");
+  await expect(page.getByText(fromApp)).toHaveCount(0);
+  await field(page).fill("Something else");
+  await start(page, "Summarise").click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  expect(phone.inbox).toHaveLength(1);
+  await phone.back();
+  await expect(field(page)).toHaveValue(letter);
+});
+
+test("asks about a shared text if there is one already, one at a time", async ({
+  page,
+}) => {
+  const phone = new Phone(page);
+  await phone.open();
+  await button(page, /^Summarise/).click();
+  await field(page).fill("Mine");
+  for (const id of ["1", "2", "3", "4"]) phone.share(id, `Text ${id}`);
+  await phone.back();
+  const asked = page.getByText("Another app shared a text. You already have");
+  await expect(asked).toBeVisible();
+  await expect(page.locator("blockquote")).toHaveText("Text 1");
+  await button(page, "Close").click();
+  expect(phone.inbox).toHaveLength(4);
+  await phone.back();
+  await expect(page.locator("blockquote")).toHaveText("Text 1");
+  await button(page, "Don’t use it").click();
+  await expect(page.locator("blockquote")).toHaveText("Text 2");
+  expect(phone.inbox).toHaveLength(3);
+  await button(page, "Add it below").click();
+  await expect(field(page)).toHaveValue("Mine\n\nText 2");
+  await expect(asked).toHaveCount(0);
+  await expect(page.getByText(fromApp)).toHaveCount(0);
+  // It is still in the host, so it can't be asked about again.
+  await phone.back();
+  await expect(asked).toHaveCount(0);
+  expect(phone.inbox).toHaveLength(3);
+  // Replacing it with a photo is a choice against it.
+  phone.capture = () => ({ text: "Photo", truncated: false, empty: 0 });
+  await button(page, "From a photo").click();
+  await button(page, "Replace my text").click();
+  await expect(page.locator("blockquote")).toHaveText("Text 3");
+  expect(phone.inbox).toHaveLength(2);
+  await button(page, "Replace my text").click();
+  await expect(field(page)).toHaveValue("Text 3");
+  await button(page, "Don’t use it").click();
+  await expect(field(page)).toHaveValue("Text 4");
+  await button(page, "Don’t use it").click();
+  await expect(field(page)).toHaveValue("");
+  await expect.poll(() => phone.inbox).toEqual([]);
+});
+
+test("says when a shared text can't be read, and never sends one twice", async ({
+  page,
+}) => {
+  const phone = new Phone(page);
+  phone.share("1", letter);
+  phone.locked = "Shared text can't be read just now. Try again.";
+  await phone.open();
+  await expect(page.getByRole("alert")).toHaveText(phone.locked);
+  phone.locked = "";
+  await phone.back();
+  await expect(field(page)).toHaveValue(letter);
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  phone.locked = "Shared text couldn't be deleted. Try again.";
+  await start(page, "Summarise").click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  phone.locked = "";
+  await phone.back();
+  await expect.poll(() => phone.inbox).toEqual([]);
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+});
+
+test("waits with a shared text until the setup is over", async ({ page }) => {
+  const phone = new Phone(page);
+  phone.snapshot.settings.modelPath = "";
+  phone.share("1", letter);
+  await phone.open();
+  await button(page, "Skip to Settings").click();
+  await expect(field(page)).toHaveCount(0);
+  await button(page, "Close settings").click();
+  await expect(field(page)).toHaveValue(letter);
+});
+
+test("opens a shared text on a full-screen iPad", async ({ page }) => {
+  await page.setViewportSize({ width: 1180, height: 820 });
+  const phone = new Phone(page);
+  phone.share("1", letter);
+  await phone.open();
+  await expect(field(page)).toHaveValue(letter);
+  await start(page, "Summarise").click();
+  await expect.poll(() => phone.inbox).toEqual([]);
+  phone.write("The heating is inspected.", "completed");
+  await expect(page.getByText("The heating is inspected.")).toBeVisible();
+});
+
 test.describe("on Android", () => {
   test.use({ userAgent: "Mozilla/5.0 (Linux; Android 16; Pixel 9) Mobile" });
   test("offers no camera or photos", async ({ page }) => {
@@ -526,6 +700,11 @@ for (const size of [17, 23, 28, 53])
     await expect(button(page, "Add it below")).toBeVisible();
     await fits();
     await button(page, "Don’t use it").click();
+    await field(page).fill("");
+    phone.share("1", letter);
+    await phone.back();
+    await expect(page.getByText(fromApp)).toBeVisible();
+    await fits();
     await page.getByLabel(/What do you want to say/).fill("I’ll be there");
     await fits();
     await start(page, "Draft a reply").click();

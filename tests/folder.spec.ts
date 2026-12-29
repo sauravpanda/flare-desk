@@ -140,6 +140,9 @@ class FakeHost {
         };
       case "desk_save_note":
         return this.saveNote(args.input);
+      // The app on an iPhone asks for text that other apps shared.
+      case "capture_shared":
+        return null;
       default:
         throw new Error(`Unexpected command: ${command}`);
     }

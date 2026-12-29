@@ -12,6 +12,11 @@ export type TextDraft = {
   say: string;
   /** What is missing from the text, in a sentence for the user. */
   missing: string;
+  /**
+   * The text that another app shared and that is part of this one. The host keeps
+   * it until this is sent. `alone` if the user has put no other text with it.
+   */
+  shared: { id: string; alone: boolean } | null;
 };
 export const emptyDraft: TextDraft = {
   text: "",
@@ -19,6 +24,7 @@ export const emptyDraft: TextDraft = {
   action: "summary",
   say: "",
   missing: "",
+  shared: null,
 };
 /** As in the host (src-tauri/src/text_actions.rs), which refuses more. */
 export const MAX_SAY_CHARS = 300;

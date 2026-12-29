@@ -2980,12 +2980,27 @@ html.scanning #root {
   border: 1px solid var(--accent);
   border-radius: 8px;
 }
+.text-shared {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0 0 12px;
+}
+.text-shared button {
+  font-size: calc(15px + var(--larger));
+}
+.text-shared p,
 .text-waiting p,
 .text-missing {
   margin: 0 0 10px;
   font-size: calc(14px + var(--larger));
   line-height: 1.5;
   color: var(--text);
+}
+.text-shared p {
+  margin: 0;
 }
 .text-dialog h2:focus,
 .text-waiting p:focus {
