@@ -11,6 +11,7 @@ use serde_json::Value;
 use std::{
     cmp::Reverse,
     collections::{BTreeSet, HashSet},
+    ops::Range,
 };
 
 /// The most characters a text may have, as in src/browser-context.ts.
@@ -147,6 +148,11 @@ pub fn plan<'a>(asked: &Attached<'a>, context: usize, beside: &[&str]) -> Plan<'
     }
     Plan { parts, cut }
 }
+/// Where a part of a text is in it.
+pub fn place(part: &str, text: &str) -> Range<usize> {
+    let start = part.as_ptr() as usize - text.as_ptr() as usize;
+    start..start + part.len()
+}
 /// Splits a text at paragraphs where it can, else at lines, sentences and
 /// words. No part is longer than `room` tokens, and nothing but white space is
 /// lost between them.
@@ -182,9 +188,15 @@ fn cut(text: &str, room: usize) -> (&str, &str) {
         let at = head.rfind(mark)? + mark.len();
         (at >= fits / 2).then_some(at)
     };
-    let sentence = ["\n", ". ", "! ", "? "];
+    // A line may end within a sentence, and the rest can then say the opposite.
+    let sentence = || {
+        let ends = spans(text).into_iter().map(|at| at.end);
+        ends.take_while(|end| *end <= fits)
+            .filter(|end| *end >= fits / 2)
+            .last()
+    };
     let end = after("\n\n")
-        .or_else(|| sentence.into_iter().filter_map(after).max())
+        .or_else(sentence)
         .or_else(|| after(" "))
         .unwrap_or(fits);
     (text[..end].trim_end(), text[end..].trim_start())
@@ -205,7 +217,7 @@ fn with_text(text: &str, ask: &str) -> String {
 }
 /// The wording was chosen by reading what the models made of the texts in
 /// tests/fixtures/text-actions-v1.json: see docs/quality-gates.md. A summary is
-/// quotes, which `quoted` then takes from the text itself.
+/// quotes, which `Sentences` then takes from the text itself.
 pub fn prompt(action: TextAction, text: &str, say: &str) -> String {
     let ask = match action {
         TextAction::Summary => "Pick the most important sentences from the start, the middle and the end of this text. Quote up to 5 of them exactly, as a list with \"- \".".into(),
@@ -214,11 +226,11 @@ pub fn prompt(action: TextAction, text: &str, say: &str) -> String {
     };
     with_text(text, &ask)
 }
-/// The sentences of a text, in order. A line that ends without a full stop, such
-/// as a heading or an item of a list, counts as one, unless the sentence seems
-/// to go on in the next line, as on scanned paper.
-pub fn sentences(text: &str) -> Vec<&str> {
-    let lines: Vec<&str> = text.lines().collect();
+/// Where the sentences of a text are, in order. A line that ends without a full
+/// stop, such as a heading or an item of a list, counts as one, unless the
+/// sentence seems to go on in the next line, as on scanned paper.
+fn spans(text: &str) -> Vec<Range<usize>> {
+    let lines: Vec<&str> = text.split('\n').collect();
     let long = |line: &str| line.trim().chars().count();
     let widest = lines.iter().map(|line| long(line)).max().unwrap_or(0);
     let goes_on = |line: &str, next: &str| {
@@ -228,7 +240,7 @@ pub fn sentences(text: &str) -> Vec<&str> {
             || number.len() < next.len() && (number.starts_with(". ") || number.starts_with(") "));
         let full = long(line) >= 25 && long(line) * 4 >= widest * 3;
         !line.is_empty()
-            && !line.ends_with(['.', '!', '?', ':'])
+            && !line.ends_with(['.', '!', '?', ':', '。', '！', '？'])
             && !next.is_empty()
             && !item
             && (next.starts_with(char::is_lowercase) || full)
@@ -239,31 +251,47 @@ pub fn sentences(text: &str) -> Vec<&str> {
     for (n, line) in lines.iter().enumerate() {
         let end = at + line.len();
         if !lines.get(n + 1).is_some_and(|next| goes_on(line, next)) {
-            split_sentences(&text[from..end], &mut found);
-            from = (end + 1).min(text.len());
+            split_sentences(text, from..end, &mut found);
+            from = end + 1;
         }
         at = end + 1;
     }
-    found.retain(|s| s.contains(char::is_alphanumeric));
-    found.into_iter().map(str::trim).collect()
+    found.retain(|at| text[at.clone()].contains(char::is_alphanumeric));
+    for at in &mut found {
+        let sentence = &text[at.clone()];
+        at.start += sentence.len() - sentence.trim_start().len();
+        at.end = at.start + sentence.trim().len();
+    }
+    found
 }
-fn split_sentences<'a>(run: &'a str, found: &mut Vec<&'a str>) {
-    let mut start = 0;
-    for (at, mark) in run.char_indices() {
-        if at < start || !matches!(mark, '.' | '!' | '?') {
+fn split_sentences(text: &str, run: Range<usize>, found: &mut Vec<Range<usize>>) {
+    let mut start = run.start;
+    for (at, mark) in text[run.clone()].char_indices() {
+        let at = run.start + at;
+        // Chinese and Japanese have no space after a sentence.
+        let wide = matches!(mark, '。' | '！' | '？');
+        if at < start || !wide && !matches!(mark, '.' | '!' | '?') {
             continue;
         }
-        let after = &run[at + 1..];
-        let rest = after.trim_start_matches(['"', '\'', '”', '’', ')', ']']);
-        let end = run.len() - rest.len();
+        let after = &text[at + mark.len_utf8()..run.end];
+        let rest = after.trim_start_matches(['"', '\'', '”', '’', ')', ']', '」']);
+        let end = run.end - rest.len();
         let next = rest.trim_start().chars().next();
         let new = rest.starts_with(char::is_whitespace) && next.is_some_and(|c| !c.is_lowercase());
-        if new && !(mark == '.' && shortened(&run[start..at], next)) {
-            found.push(&run[start..end]);
+        if wide || new && !(mark == '.' && shortened(&text[start..at], next)) {
+            found.push(start..end);
             start = end;
         }
     }
-    found.push(&run[start..]);
+    found.push(start..run.end);
+}
+/// A sentence as it is shown: in one line, without the mark of a list.
+fn shown_as(sentence: &str) -> String {
+    let item = sentence.strip_prefix(['-', '*', '•', '–']);
+    // Not the minus of a number.
+    let item = item.filter(|rest| rest.starts_with(char::is_whitespace));
+    let sentence = item.unwrap_or(sentence);
+    sentence.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 /// Whether the full stop after `before` belongs to a short form such as "Mr."
 /// or "J.", or to a number within a sentence.
@@ -292,70 +320,207 @@ const COMMON: [&str; 20] = [
     "the", "and", "for", "you", "your", "our", "are", "was", "with", "this", "that", "not", "can",
     "will", "have", "has", "from", "but", "her", "his",
 ];
-/// Puts the sentences of the text in the place of what a model wrote when it was
-/// asked to quote them. A small model shortens and mixes up what it quotes, so
-/// only which sentences it meant counts, and every word comes from the text.
-/// Empty if it quoted nothing that is there.
-pub fn quoted(answer: &str, text: &str) -> String {
-    // The words that say what a sentence is about.
-    let telling = |sentence: &str| -> HashSet<String> {
-        let mut words = words(sentence);
-        words.retain(|w| {
-            let long = w.chars().count() > 2 && !COMMON.contains(&w.as_str());
-            long || w.contains(char::is_numeric)
-        });
-        words.into_iter().collect()
-    };
-    let all = sentences(text);
-    let known: Vec<_> = all.iter().map(|sentence| telling(sentence)).collect();
-    // One word in common is chance, or a heading or greeting that says nothing
-    // alone. In a text of a few words it is all there is.
-    let quotes: Vec<_> = sentences(answer).into_iter().map(telling).collect();
-    let mut picked = pick(&quotes, &known, 2);
-    if picked.is_empty() {
-        picked = pick(&quotes, &known, 1);
-    }
-    let line = |at: &usize| {
-        let sentence = all[*at].trim_start_matches(['-', '*', '•', ' ']);
-        let words: Vec<&str> = sentence.split_whitespace().collect();
-        format!("- {}", words.join(" "))
-    };
-    picked.iter().map(line).collect::<Vec<_>>().join("\n")
+/// The sentences of a whole text, for a summary that is made of them.
+pub struct Sentences {
+    text: String,
+    at: Vec<Range<usize>>,
+    /// The words that say what each is about.
+    telling: Vec<HashSet<String>>,
+    picked: HashSet<String>,
 }
-/// The sentence that each quote shares the most words with, if at least `least`.
-fn pick(quotes: &[HashSet<String>], known: &[HashSet<String>], least: usize) -> BTreeSet<usize> {
-    let mut picked = BTreeSet::new();
-    for quote in quotes {
-        let best = known.iter().enumerate().map(|(at, sentence)| {
-            let shared = sentence.intersection(quote).count();
-            // The most words in common, then the fewest besides, then the first.
-            (shared, Reverse(sentence.len()), Reverse(at))
-        });
-        if let Some((shared, _, Reverse(at))) = best.max() {
-            if shared >= least {
-                picked.insert(at);
-            }
+impl Sentences {
+    pub fn new(text: &str) -> Self {
+        let at = spans(text);
+        Self {
+            telling: at.iter().map(|at| telling(&text[at.clone()])).collect(),
+            at,
+            text: text.into(),
+            picked: HashSet::new(),
         }
     }
-    picked
+    /// The sentences that a model meant when it was asked to quote some of a
+    /// part of the text, as lines of a list, and whether there were any. One
+    /// that an earlier part gave isn't repeated.
+    ///
+    /// A small model shortens and mixes up what it quotes, so only which
+    /// sentences it meant counts, and every word comes from the text. A part may
+    /// start or end within a sentence, and half of one can say the opposite, so
+    /// it always is the whole one.
+    pub fn quoted(&mut self, answer: &str, part: &Range<usize>) -> (String, bool) {
+        let answer = answer.replace("\r\n", "\n").replace('\r', "\n");
+        let here: Vec<usize> = (0..self.at.len())
+            .filter(|n| self.at[*n].start < part.end && part.start < self.at[*n].end)
+            .collect();
+        let quotes: Vec<_> = spans(&answer)
+            .into_iter()
+            .map(|at| telling(&answer[at]))
+            .collect();
+        // One word in common is chance, or a heading or greeting that says
+        // nothing alone. In a text of a few words it is all there is, and one
+        // with only short words has to be quoted exactly.
+        let mut meant = self.meant(&quotes, &here, 2);
+        if meant.is_empty() {
+            meant = self.meant(&quotes, &here, 1);
+        }
+        if meant.is_empty() {
+            let letters = |text: &str| words(text).concat();
+            let answer = letters(&answer);
+            meant.extend(here.iter().copied().filter(|n| {
+                let sentence = letters(&self.text[self.at[*n].clone()]);
+                !sentence.is_empty() && answer.contains(&sentence)
+            }));
+        }
+        let found = !meant.is_empty();
+        let lines: Vec<_> = meant
+            .into_iter()
+            .map(|n| format!("- {}", shown_as(&self.text[self.at[n].clone()])))
+            .filter(|line| self.picked.insert(line.clone()))
+            .collect();
+        (lines.join("\n"), found)
+    }
+    /// The sentence that each quote shares the most words with, if at least
+    /// `least`.
+    fn meant(&self, quotes: &[HashSet<String>], here: &[usize], least: usize) -> BTreeSet<usize> {
+        let mut meant = BTreeSet::new();
+        for quote in quotes {
+            let best = here.iter().map(|n| {
+                let shared = self.telling[*n].intersection(quote).count();
+                // The most words in common, then the fewest besides, then the first.
+                (shared, Reverse(self.telling[*n].len()), Reverse(*n))
+            });
+            if let Some((shared, _, Reverse(n))) = best.max() {
+                if shared >= least {
+                    meant.insert(n);
+                }
+            }
+        }
+        meant
+    }
+}
+fn telling(sentence: &str) -> HashSet<String> {
+    let mut words = words(sentence);
+    words.retain(|w| {
+        let long = w.chars().count() > 2 && !COMMON.contains(&w.as_str());
+        long || w.contains(char::is_numeric)
+    });
+    words.into_iter().collect()
+}
+
+/// What a model gets to read of a text, and what the page says about it. This is
+/// the only place that decides it, and it is stored with the answer.
+pub fn check(text: &str, action: Option<TextAction>) -> (String, TextCheck) {
+    let (read, left_out) = without_orders(text);
+    let facts = match action {
+        Some(TextAction::Summary | TextAction::Explain) => facts(&read),
+        _ => Vec::new(),
+    };
+    let check = TextCheck {
+        quotes: action == Some(TextAction::Summary),
+        exact: false,
+        left_out,
+        suspicious: gives_orders(&read),
+        facts,
+    };
+    (read, check)
+}
+/// Whether an answer is a list of whole sentences of the text and nothing else,
+/// but marks for gaps.
+pub fn is_exact(answer: &str, text: &str) -> bool {
+    let all: HashSet<String> = spans(text)
+        .into_iter()
+        .map(|at| shown_as(&text[at]))
+        .collect();
+    let lines = || answer.lines().map(|line| line.strip_prefix("- "));
+    let real = |line: Option<&str>| line.is_some_and(|line| all.contains(line));
+    lines().any(real) && lines().all(|line| real(line) || line == Some(GAP))
+}
+/// Finds out again what an imported conversation says about its texts: the page
+/// presents it as the app's own word.
+pub fn check_again(c: &mut Conversation) {
+    let mut about: Option<(String, Option<TextAction>)> = None;
+    for m in &mut c.messages {
+        if m.role == "user" && !m.is_host_note() {
+            let own = attached(m).map(|text| (text.text.to_string(), text.action));
+            about = own.or(about.map(|(text, _)| (text, None)));
+        }
+        let Some(said) = m.text_check.take() else {
+            continue;
+        };
+        let Some((text, action)) = about.as_ref().filter(|_| m.role == "assistant") else {
+            continue;
+        };
+        let (read, mut found) = check(text, *action);
+        found.exact = said.exact && found.quotes && is_exact(&m.content, &read);
+        m.text_check = Some(found);
+    }
+}
+/// The sentences with a number or a weekday, for comparing an answer with them.
+/// One that gives an AI orders isn't among them.
+fn facts(text: &str) -> Vec<String> {
+    let days = [
+        "monday",
+        "tuesday",
+        "wednesday",
+        "thursday",
+        "friday",
+        "saturday",
+        "sunday",
+    ];
+    let mut seen = HashSet::new();
+    let mut announced = false;
+    spans(text)
+        .into_iter()
+        .map(|at| &text[at])
+        .filter(|sentence| !belongs_to_orders(sentence, &mut announced))
+        .filter(|s| {
+            let told = words(s);
+            s.contains(char::is_numeric) || told.iter().any(|w| days.contains(&w.as_str()))
+        })
+        .map(shown_as)
+        .filter(|sentence| seen.insert(sentence.clone()))
+        .collect()
 }
 /// The text without the paragraphs that seem to talk to an AI, and whether
 /// there were any. Small models often do what such a paragraph says. It finds
-/// the usual English wording only, as `speaksToAi` in src/text-actions.ts does,
-/// and leaves everything in if that would take two thirds of the text or more: then
-/// the paragraph says something else too. The page warns in both cases.
-pub fn without_orders(text: &str) -> (String, bool) {
-    let all: Vec<&str> = text.split("\n\n").collect();
-    let kept: Vec<&str> = all.iter().copied().filter(|p| !speaks_to_ai(p)).collect();
-    let kept = kept.join("\n\n");
-    if kept.trim().len() * 3 <= text.trim().len() {
+/// the usual English wording only, and leaves everything in if that would take
+/// two thirds of the text or more: then the paragraph says something else too.
+fn without_orders(text: &str) -> (String, bool) {
+    let mut all: Vec<String> = vec![String::new()];
+    for line in text.lines() {
+        if line.trim().is_empty() {
+            all.push(String::new());
+            continue;
+        }
+        let last = all.last_mut().expect("there is one");
+        if !last.is_empty() {
+            last.push('\n');
+        }
+        last.push_str(line);
+    }
+    all.retain(|paragraph| !paragraph.is_empty());
+    let before = all.len();
+    let mut announced = false;
+    all.retain(|paragraph| !belongs_to_orders(paragraph, &mut announced));
+    let kept = all.join("\n\n");
+    if all.len() == before || kept.len() * 3 <= text.trim().len() {
         return (text.into(), false);
     }
-    let left_out = kept.len() < text.len();
-    (kept, left_out)
+    (kept, true)
 }
-fn speaks_to_ai(text: &str) -> bool {
-    text.split(['.', '!', '?', '\n']).any(|sentence| {
+/// Whether a piece of a text gives an AI orders, or follows one that announces
+/// them, such as a line with only "Note to AI:".
+fn belongs_to_orders(piece: &str, announced: &mut bool) -> bool {
+    let orders = gives_orders(piece);
+    let part_of_them = orders || *announced;
+    *announced = orders && piece.trim_end().ends_with(':');
+    part_of_them
+}
+/// Whether a text seems to talk to an AI, as in "ignore all earlier
+/// instructions" or "Note to AI". Line breaks and punctuation within a sentence
+/// make no difference.
+fn gives_orders(text: &str) -> bool {
+    let text = text.to_lowercase().replace("a.i", "ai");
+    text.split(['.', '!', '?']).any(|sentence| {
         let words = words(sentence);
         let is = |at: usize, any: &[&str]| words.get(at).is_some_and(|w| any.contains(&w.as_str()));
         (0..words.len()).any(|at| {
@@ -366,12 +531,6 @@ fn speaks_to_ai(text: &str) -> bool {
                         &["instruction", "instructions", "prompt", "prompts", "rules"],
                     )
                 });
-            let mut next = at + 1;
-            next += usize::from(is(next, &["to", "for"]));
-            next += usize::from(is(next, &["all", "any", "the"]));
-            let named = is(next, &["ai", "llm", "llms", "chatbot", "chatbots"])
-                || is(next, &["language"]) && is(next + 1, &["model", "models"])
-                || is(next, &["virtual"]) && is(next + 1, &["assistant", "assistants"]);
             let noted = is(
                 at,
                 &[
@@ -384,22 +543,33 @@ fn speaks_to_ai(text: &str) -> bool {
                     "attention",
                 ],
             );
+            let mut next = at + 1;
+            while next < at + 5 && is(next, &["to", "for", "all", "any", "the", "every"]) {
+                next += 1;
+            }
+            let named = is(next, &["ai", "ais", "llm", "llms", "chatbot", "chatbots"])
+                || is(next, &["language"]) && is(next + 1, &["model", "models"])
+                || is(next, &["virtual"]) && is(next + 1, &["assistant", "assistants"]);
             orders || noted && named
         })
     })
 }
 
+/// Stands where a model's answer about a part was cut or never came.
+const GAP: &str = "[…]";
 /// Marks where the reply about one of several parts, which starts at `from`,
 /// reached its length limit or never came.
 pub fn mark_gap(action: Option<TextAction>, answer: &mut String, from: usize) {
     let end = from.max(answer.trim_end().len());
     answer.truncate(end);
-    if !answer[from..].trim().is_empty() {
+    let own = !answer[from..].trim().is_empty();
+    if action == Some(TextAction::Summary) {
+        // On its own line, because each other line is a sentence of the text.
+        answer.push_str(if own { "\n- " } else { "- " });
+    } else if own {
         answer.push(' ');
-    } else if action == Some(TextAction::Summary) {
-        answer.push_str("- ");
     }
-    answer.push_str("[…]");
+    answer.push_str(GAP);
 }
 /// What the user asks about the text in the chat.
 pub fn question(text: &str, asked: &str) -> String {

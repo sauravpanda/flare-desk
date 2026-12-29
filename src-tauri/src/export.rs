@@ -238,6 +238,7 @@ pub fn import(store: &mut Store, file: Export) -> Result<ImportReport, String> {
         let mut c = c.clone();
         detach_messages(&mut c);
         crate::text_actions::show_all(&mut c);
+        crate::text_actions::check_again(&mut c);
         if forget_mail(&mut c, &file.tasks) {
             used_mail.insert(c.id.clone());
         }
@@ -250,6 +251,7 @@ pub fn import(store: &mut Store, file: Export) -> Result<ImportReport, String> {
         if let Some(existing) = existing {
             let mut existing: Conversation = serde_json::from_str(&existing).map_err(storage)?;
             detach_messages(&mut existing);
+            crate::text_actions::check_again(&mut existing);
             forget_mail(&mut existing, &file.tasks);
             let value = |c: &Conversation| serde_json::to_value(c).map_err(storage);
             if value(&existing)? == value(&c)? {

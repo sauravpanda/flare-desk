@@ -1321,13 +1321,20 @@ impl Host {
             .context_tokens
             .map_or(USUAL_TEXT_CONTEXT, |tokens| tokens as usize);
         let own = text_actions::attached(&c.messages[asked]).filter(|text| text.action.is_some());
-        let (action, steps, cut, left_out) = if let Some(text) = own {
-            let action = text.action?;
-            let (read, left_out) = text_actions::without_orders(text.text);
-            let text = text_actions::Attached {
-                text: &read,
-                ..text
-            };
+        let about = match own {
+            Some(text) => text,
+            None => text_actions::Attached {
+                action: None,
+                ..text_actions::latest(c)?
+            },
+        };
+        let action = about.action;
+        let (read, check) = text_actions::check(about.text, action);
+        let text = text_actions::Attached {
+            text: &read,
+            ..about
+        };
+        let (steps, cut) = if let Some(action) = action {
             let frame = text_actions::prompt(action, "", text.say);
             let plan = text_actions::plan(&text, context, &[text_actions::SYSTEM, &frame]);
             let step = |part: &&str| TextStep {
@@ -1336,23 +1343,14 @@ impl Host {
                     "user",
                     text_actions::prompt(action, part, text.say),
                 )],
-                part: part.to_string(),
+                part: text_actions::place(part, &read),
             };
-            (
-                Some(action),
-                plan.parts.iter().map(step).collect(),
-                plan.cut,
-                left_out,
-            )
+            (plan.parts.iter().map(step).collect(), plan.cut)
         } else {
-            let text = text_actions::Attached {
-                action: None,
-                ..text_actions::latest(c)?
-            };
-            let system = &task.settings.system_prompt;
+            let system = task.settings.system_prompt.clone();
             let content = c.messages[asked].content.as_str();
             let frame = text_actions::question("", content);
-            let plan = text_actions::plan(&text, context, &[system, &frame]);
+            let plan = text_actions::plan(&text, context, &[&system, &frame]);
             // The engine leaves out earlier messages if there is no room.
             let mut messages = c.messages[..asked].to_vec();
             messages.retain(|m| matches!(m.role.as_str(), "user" | "assistant"));
@@ -1363,24 +1361,22 @@ impl Host {
             let part = plan.parts.first().copied().unwrap_or_default();
             let question = text_actions::question(part, content);
             messages.push(Message::new("user", question));
-            let system = system.clone();
-            let part = part.to_string();
-            (
-                None,
-                vec![TextStep {
-                    system,
-                    messages,
-                    part,
-                }],
-                plan.cut,
-                false,
-            )
+            let step = TextStep {
+                system,
+                messages,
+                part: 0..part.len(),
+            };
+            (vec![step], plan.cut)
         };
         let steps: Vec<TextStep> = steps;
         let answer = c.messages.last_mut()?;
         answer.partly_read = cut.then(|| text_actions::THE_TEXT.into());
-        answer.left_out = left_out;
-        Some(TextSteps { action, steps })
+        answer.text_check = Some(check);
+        Some(TextSteps {
+            action,
+            steps,
+            read,
+        })
     }
     /// Gives the model one part of the text after the other. Its replies follow
     /// each other in one answer.
@@ -1389,8 +1385,14 @@ impl Host {
         task: &mut Task,
         c: &mut Conversation,
         cancel: &mut watch::Receiver<bool>,
-        TextSteps { action, steps }: TextSteps,
+        TextSteps {
+            action,
+            steps,
+            read,
+        }: TextSteps,
     ) -> Result<Flow, String> {
+        let summary = action == Some(TextAction::Summary);
+        let mut sentences = text_actions::Sentences::new(&read);
         let of = steps.len() as u32;
         fn answer_of(c: &mut Conversation) -> &mut Message {
             c.messages.last_mut().expect("the answer is there")
@@ -1415,14 +1417,13 @@ impl Host {
             // Nothing was offered, so a call is the model's mistake. What it
             // wrote besides is still an answer.
             let called = answer.tool_calls.take().is_some();
-            if action == Some(TextAction::Summary) {
-                let quoted = text_actions::quoted(&answer.content[before..], &part);
+            let mut own = !answer.content[before..].trim().is_empty();
+            if summary {
+                let quoted;
+                (quoted, own) = sentences.quoted(&answer.content[before..], &part);
                 answer.content.truncate(before);
                 answer.content.push_str(&quoted);
-                // A quote that was cut is whole again.
-                answer.cut_off &= quoted.is_empty();
             }
-            let own = !answer.content[before..].trim().is_empty();
             wrote |= own;
             asked_for_tool |= called;
             if of > 1 && (answer.cut_off || called || !own) {
@@ -1444,6 +1445,13 @@ impl Host {
             self.persist(task, c, Some(Status::Failed), "finished")?;
             if task.state != Status::Cancelling {
                 return Ok(Flow::Done);
+            }
+        } else if summary {
+            let answer = answer_of(c);
+            answer.content.truncate(answer.content.trim_end().len());
+            let exact = text_actions::is_exact(&answer.content, &read);
+            if let Some(check) = &mut answer.text_check {
+                check.exact = exact;
             }
         }
         Ok(Flow::Continue)
@@ -2029,13 +2037,15 @@ enum Given {
 struct TextStep {
     system: String,
     messages: Vec<Message>,
-    /// The part of the text that the model reads.
-    part: String,
+    /// Where the part that the model reads is in the text.
+    part: std::ops::Range<usize>,
 }
 /// All steps of working on a text.
 struct TextSteps {
     action: Option<TextAction>,
     steps: Vec<TextStep>,
+    /// What the parts are parts of: the text without what was left out.
+    read: String,
 }
 /// Text that the host looked up for one step of the model, and what the model is
 /// told about it.
@@ -2183,8 +2193,8 @@ fn files_read(c: &Conversation) -> Vec<String> {
     }
     files
 }
-/// Marks the messages that phones wrote, and the emails that were read, from
-/// the stored conversation. The page sends the whole conversation back, and
+/// Marks the messages that phones wrote, the emails that were read, and what
+/// was found out about texts, from the stored conversation. The page sends the whole conversation back, and
 /// isn't asked who wrote what.
 fn keep_authors(c: &mut Conversation, snapshot: &Snapshot) {
     let stored = snapshot.conversations.iter().find(|s| s.id == c.id);
@@ -2204,6 +2214,7 @@ fn keep_authors(c: &mut Conversation, snapshot: &Snapshot) {
         }
         m.phone = known.and_then(|k| k.phone.clone());
         m.mail = known.and_then(|k| k.mail.clone());
+        m.text_check = known.and_then(|k| k.text_check.clone());
     }
 }
 /// Where the user's latest typed message is; the host's notes are not theirs.

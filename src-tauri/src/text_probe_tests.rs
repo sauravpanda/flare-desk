@@ -62,6 +62,23 @@ async fn live_text_probe() {
                 },
                 task.error.as_ref().unwrap_or(&answer.content)
             );
+            // What the page shows beside it.
+            let check = answer.text_check.as_ref().unwrap();
+            for (note, applies) in [
+                ("Word for word from the text", check.exact),
+                ("A paragraph for an AI was left out", check.left_out),
+                ("Warned about orders to an AI", check.suspicious),
+            ] {
+                if applies {
+                    report += &format!("> {note}\n");
+                }
+            }
+            for fact in &check.facts {
+                if !answer.content.contains(fact) {
+                    report += &format!("> - {fact}\n");
+                }
+            }
+            report += "\n";
             std::fs::write(env("FLARE_PROBE_REPORT"), &report).unwrap();
         }
     }

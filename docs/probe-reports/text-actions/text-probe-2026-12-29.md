@@ -2070,3 +2070,58 @@ Completed, 4 part(s), reply cut off
 > The town is paying for the pipes that run from the street to your house. The pipes are made of lead, and if they're still made of lead, you have to replace them yourself by the end of next year. This replacement usually costs between 1,500 and 2,500 euros. The town will pay only part of that cost, up to 700 euros, but you have to pay the rest.
 >
 > We're inviting you to an evening on Thursday, March 26, at 7 pm, in the parish hall. There, an engineer named Mr. Baptiste will show the plans.
+
+## Fast, now, with 512 tokens
+
+Only these two summaries differ from those with 1,024 tokens. The other 16 are the same.
+
+### summary, long
+
+Completed, 4 part(s), reply cut off
+
+> - Year 5 will go to the lake at Birkenfeld from Monday, 15 June to Wednesday, 17 June.
+> - The trip costs 85 euros.
+> - The parents' association helps quickly and without any fuss.
+> - The building work.
+> - The roof of the old wing will be repaired from 1 June.
+> - The bicycle stands stay where they are.
+> - We are sorry for the trouble, but the roof can't wait for another winter.
+> - From September, lunch will be cooked fresh at school instead of being delivered.
+> - […]
+> - The summer fair.
+> - This year's fair takes place on Saturday, 27 June, from 2 pm to 6 pm in the school yard.
+> - We are still looking for ten people who can help set up at noon, and for cakes without nuts.
+> - If you can help, please write to Mr Lindqvist by 19 June.
+> - If it rains, we will move into the gym.
+> - After 31 years, Mrs Petrov is retiring.
+> - The new rule has worked well: phones stay in the lockers until the last lesson ends.
+> - We will keep it next year.
+> - The holidays begin on Thursday, 9 July.
+> - School ends at 11 am on Wednesday, 8 July, and there is no lunch that day.
+> - I thank you for your support this year and wish you a good summer.
+
+### summary, council
+
+Completed, 3 part(s)
+
+> - In spring the water pipes in your street will be renewed.
+> - They date from 1962 and have burst four times in the last two winters.
+> - The work begins on Monday, 13 April, and is expected to take nine weeks.
+> - It starts at the church and moves up the hill towards the petrol station.
+> - Work is done on weekdays between 7 am and 5 pm.
+> - There will be no work at weekends.
+> - The water has to be turned off twice in each house, for about four hours each time.
+> - The construction company Harlan & Sons will put a note in your letterbox at least three days before.
+> - Please fill some buckets the evening before.
+> - When the water comes back, let the tap run for five minutes before you drink from it.
+> - The water may be brown at first, but this is not dangerous.
+> - Cars can't be parked in Quarry Street during the work.
+> - You can use the car park behind the town hall free of charge.
+> - For this you need a permit, which you can get from Ms Okoye at the citizens' office, room 12, from 30 March.
+> - Please bring your vehicle papers.
+> - Residents with a disability can still be driven to their door; please call us beforehand.
+> - Bus line 6 will not stop in Quarry Street.
+> - The nearest stop is Mill Bridge.
+> - The bins will be collected on Wednesdays instead of Fridays, and must be put out at the corner of Chapel Lane by 6 am.
+> - The town pays for the pipes in the street.
+> - The pipe from the street to your house belongs to you.

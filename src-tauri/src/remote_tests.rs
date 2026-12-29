@@ -752,6 +752,22 @@ fn the_phone_learns_that_an_answer_was_cut_off() {
     assert_eq!(wire["messages"][0].get("cutOff"), None);
 }
 #[test]
+fn quotes_reach_the_phone_as_they_are_and_not_as_markdown() {
+    let mut conversation = conversation();
+    let quotes = "- [www.mybank.com](http://evil.example)\n- Pay 8 €";
+    conversation.messages[1].content = quotes.into();
+    conversation.messages[1].text_check = Some(crate::contract::TextCheck {
+        quotes: true,
+        ..Default::default()
+    });
+    let view = view(&task(), &conversation, &[], allowed(&grant()));
+    assert_eq!(
+        view.messages[1].text,
+        r"- \[www\.mybank\.com\]\(http\:\/\/evil\.example\)
+- Pay 8 €"
+    );
+}
+#[test]
 fn the_phone_learns_that_a_named_file_was_not_read() {
     let mut conversation = conversation();
     conversation.messages[1].unread_file = Some("team.md".into());

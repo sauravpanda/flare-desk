@@ -19,6 +19,7 @@ import {
 import Markdown, { type Components } from "react-markdown";
 import MailUsed from "./MailUsed";
 import { TextAnswer } from "./TextAnswer";
+import { quotesIn } from "./text-actions";
 import { HostNote, ToolCalls, ToolResult } from "./ToolActivity";
 import type { Approval } from "./host/contract";
 import type { Message, TextAction, ToolCall } from "./types";
@@ -51,7 +52,8 @@ export function sameMessage(a: Message, b: Message) {
     a.unreadFile === b.unreadFile &&
     a.partlyRead === b.partlyRead &&
     !!a.cutOff === !!b.cutOff &&
-    !!a.leftOut === !!b.leftOut &&
+    !a.textCheck === !b.textCheck &&
+    a.textCheck?.exact === b.textCheck?.exact &&
     a.mail?.length === b.mail?.length &&
     sameCalls(a, b) &&
     a.parts?.part === b.parts?.part &&
@@ -233,7 +235,14 @@ const MessageItem = memo(
             {m.role === "assistant" ? "Flare" : (sender ?? "You")}
             {m.role === "assistant" && <span>LOCAL</span>}
           </div>
-          {(m.content || !calls.length) && (
+          {m.textCheck?.quotes && m.content && (
+            <ul className="markdown quotes">
+              {quotesIn(m.content).map((quote, at) => (
+                <li key={at}>{quote}</li>
+              ))}
+            </ul>
+          )}
+          {(m.content ? !m.textCheck?.quotes : !calls.length) && (
             <div className="markdown">
               <Markdown components={markdownComponents}>
                 {m.content || (busy ? "Thinking…" : "Response stopped.")}
@@ -417,7 +426,7 @@ export const MessageList = memo(function MessageList({
               <span>No file was written in this task.</span>
             </p>
           )}
-          {m.cutOff && !m.parts && (
+          {m.cutOff && !m.parts && !m.textCheck?.quotes && (
             <p className="no-write">
               <Scissors size={12} aria-hidden="true" />
               <span>{cutOffNote}</span>

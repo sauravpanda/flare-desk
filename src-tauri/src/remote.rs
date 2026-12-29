@@ -413,7 +413,9 @@ fn message(m: &Message) -> RemoteMessage {
     RemoteMessage {
         id: m.id.clone(),
         role,
-        text: if shown {
+        text: if m.text_check.as_ref().is_some_and(|check| check.quotes) {
+            unmarked(&m.content)
+        } else if shown {
             m.content.clone()
         } else {
             String::new()
@@ -430,6 +432,25 @@ fn message(m: &Message) -> RemoteMessage {
         cut_off: m.cut_off && role == RemoteRole::Assistant,
         page: page(m),
     }
+}
+/// A list of quotes that shows as it is when it is read as Markdown, which could
+/// hide where a link goes.
+fn unmarked(quotes: &str) -> String {
+    let line = |line: &str| {
+        let (item, text) = match line.strip_prefix("- ") {
+            Some(text) => ("- ", text),
+            None => ("", line),
+        };
+        let mut shown = String::from(item);
+        for c in text.chars() {
+            if c.is_ascii_punctuation() {
+                shown.push('\\');
+            }
+            shown.push(c);
+        }
+        shown
+    };
+    quotes.lines().map(line).collect::<Vec<_>>().join("\n")
 }
 fn page(m: &Message) -> Option<RemotePage> {
     let field = |key: &str| Some(m.context.as_ref()?[key].as_str()?.to_string());
