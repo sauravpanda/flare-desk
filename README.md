@@ -129,7 +129,7 @@ Click the toolbar icon again after you switch tabs or go to another site, so tha
 
 ## iOS (experimental)
 
-The same app on iPhone and iPad with iOS 15 or later. A short setup downloads one of the [models](#models). After that, chat needs no server or connection. You can also paste an email, a letter or notes and have it [summarised, explained in easy words or answered with a draft](docs/on-device-models.md#texts-on-the-phone). Check the result: small models get details wrong, and one can repeat a scam that is planted in a text. Folders can't be shared on the phone itself. Leaving the app interrupts a running reply; the text so far is kept.
+The same app on iPhone and iPad with iOS 15 or later. A short setup downloads one of the [models](#models). After that, chat needs no server or connection. You can also paste an email, a letter or notes and have it [summarised, explained in easy words or answered with a draft](docs/on-device-models.md#texts-on-the-phone). Check the result: small models get details wrong, and one can repeat a scam that is planted in a text. Folders can't be shared on the phone itself. The app can [read text from paper or a photo](docs/phone-text.md) on the device, but no button for it exists yet. Leaving the app interrupts a running reply; the text so far is kept.
 
 Building needs a Mac with Xcode. The project is in `src-tauri/gen/apple`.
 
@@ -173,6 +173,7 @@ Further reading:
 - [Chrome extension](docs/chrome-extension.md): page capture, permissions and test results
 - [Device pairing](docs/device-pairing.md): how a phone and a laptop trust each other, and what a phone may do
 - [Testing on a real iPhone](docs/real-device-test.md): the steps nobody has run yet
+- [Getting text into the phone app](docs/phone-text.md): scanning and photos, their limits, and what was tested
 - [Reading Gmail](docs/gmail.md): how questions about mail work, and test results
 - [A Google client for everyone](docs/gmail-shared-client.md): how a build gets one, and what Google asks of its owner
 - [Gmail through Google's MCP server](docs/gmail-mcp.md): what Google's rules ask for, and why the app uses it

@@ -3,6 +3,9 @@
 #[cfg(any(test, all(mobile, debug_assertions)))]
 #[allow(dead_code)]
 mod companion;
+// Text from the camera or a photo, which only phones and tablets have so far.
+#[allow(dead_code)]
+mod capture;
 mod contract;
 // Records of paired phones and laptops. Release builds have no gateway and no
 // phone client yet.
@@ -496,6 +499,8 @@ pub fn run() {
     // The camera, for a laptop's pairing code.
     #[cfg(all(target_os = "ios", debug_assertions))]
     let builder = builder.plugin(tauri_plugin_barcode_scanner::init());
+    #[cfg(target_os = "ios")]
+    let builder = builder.plugin(tauri_plugin_capture::init());
     builder
         .setup(move |app| {
             let data = app.path().app_data_dir();
@@ -594,6 +599,10 @@ pub fn run() {
             desk_stop_verify,
             desk_repair_model,
             desk_appearance,
+            #[cfg(target_os = "ios")]
+            capture::commands::capture_scan,
+            #[cfg(target_os = "ios")]
+            capture::commands::capture_photo,
             #[cfg(all(desktop, debug_assertions))]
             phones::phones_status,
             #[cfg(all(desktop, debug_assertions))]
