@@ -1,16 +1,16 @@
 //! Text that the user brings into the app from the camera or a photo. It comes
 //! from outside, so it is data: it is tidied and cut here, goes to the page, and
 //! no model sees it until the user asks something about it.
+use crate::text_actions::MAX_TEXT_CHARS as MAX_CHARS;
 use serde::Serialize;
-
-/// Far more than a model on a phone can take at once.
-pub const MAX_CHARS: usize = 20_000;
 
 #[derive(Debug, PartialEq, Serialize)]
 pub struct Captured {
     pub text: String,
     /// There was more text than this.
     pub truncated: bool,
+    /// Pages or photos in which no text was found.
+    pub empty: usize,
 }
 
 /// A line of text on a page, as in `tauri_plugin_capture::Line`.
@@ -33,10 +33,16 @@ pub fn invisible(c: char) -> bool {
         || (c.is_control() && c != '\n')
 }
 
+fn visible(text: &str) -> bool {
+    text.chars().any(|c| !invisible(c) && !c.is_whitespace())
+}
+
 /// The text of pages that were read. `more` says that some were left out.
 pub fn captured(pages: &[Vec<Line>], more: bool) -> Result<Captured, String> {
     let pages: Vec<_> = pages.iter().map(|lines| page(lines)).collect();
-    tidy(&pages.join("\n\n"), more).ok_or_else(|| "No text was found in the picture.".into())
+    let empty = pages.iter().filter(|page| !visible(page)).count();
+    let captured = tidy(&pages.join("\n\n"), more).ok_or("No text was found in the picture.")?;
+    Ok(Captured { empty, ..captured })
 }
 
 /// Wider than a price or a date, narrower than a column of prose. As a part of
@@ -160,6 +166,7 @@ pub fn tidy(text: &str, more: bool) -> Option<Captured> {
     (!tidied.is_empty()).then_some(Captured {
         text: tidied,
         truncated,
+        empty: 0,
     })
 }
 

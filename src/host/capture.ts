@@ -9,6 +9,8 @@ export type Captured = {
   text: string;
   /** There was more text than this. Tell the user. */
   truncated: boolean;
+  /** Pages or photos in which no text was found. Tell the user if there are any. */
+  empty: number;
 };
 
 const read = async (command: string) =>

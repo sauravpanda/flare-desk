@@ -10,12 +10,15 @@ export type TextDraft = {
   action: TextAction;
   /** What a reply should say. */
   say: string;
+  /** What is missing from the text, in a sentence for the user. */
+  missing: string;
 };
 export const emptyDraft: TextDraft = {
   text: "",
   source: "pasted",
   action: "summary",
   say: "",
+  missing: "",
 };
 /** As in the host (src-tauri/src/text_actions.rs), which refuses more. */
 export const MAX_SAY_CHARS = 300;
