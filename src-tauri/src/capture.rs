@@ -1,10 +1,8 @@
 //! Text that the user brings into the app from the camera or a photo. It comes
 //! from outside, so it is data: it is tidied and cut here, goes to the page, and
 //! no model sees it until the user asks something about it.
+use crate::text_actions::MAX_TEXT_CHARS as MAX_CHARS;
 use serde::Serialize;
-
-/// Far more than a model on a phone can take at once.
-pub const MAX_CHARS: usize = 20_000;
 
 #[derive(Debug, PartialEq, Serialize)]
 pub struct Captured {
