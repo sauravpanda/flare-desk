@@ -4254,6 +4254,28 @@ async fn a_paragraph_for_an_ai_is_kept_from_the_model_and_that_is_recorded() {
     assert!(check.suspicious && !check.left_out);
 }
 #[tokio::test]
+async fn a_page_cant_change_an_answer_that_is_called_word_for_word() {
+    let database = Database::new();
+    let runtime = replies(&["- The parcel is at the kiosk."; 4]);
+    let host = Host::new(database.open(), runtime).unwrap();
+    let text = "The parcel is at the kiosk until Friday.";
+    let task = host.submit(with_text(text, Some("summary"))).unwrap();
+    settled(&host, &task.id).await;
+    let stored = host.snapshot().unwrap().conversations[0].clone();
+    assert!(stored.messages[1].text_check.as_ref().unwrap().exact);
+    for changed in [None, Some("answer"), Some("text")] {
+        let mut c = stored.clone();
+        match changed {
+            Some("answer") => c.messages[1].content = "- The parcel is lost.".into(),
+            Some(_) => c.messages[0].context.as_mut().unwrap()["text"] = "Hello.".into(),
+            None => {}
+        }
+        keep_authors(&mut c, &host.snapshot().unwrap());
+        let check = c.messages[1].text_check.as_ref().unwrap();
+        assert_eq!(check.exact, changed.is_none(), "{changed:?}");
+    }
+}
+#[tokio::test]
 async fn a_text_without_any_answer_fails() {
     let (answer, task) = answered(vec![vec![]; 4]).await;
     assert_eq!((task.state, answer.content.as_str()), (Status::Failed, ""));

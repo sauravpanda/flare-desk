@@ -2194,8 +2194,8 @@ fn files_read(c: &Conversation) -> Vec<String> {
     files
 }
 /// Marks the messages that phones wrote, the emails that were read, and what
-/// was found out about texts, from the stored conversation. The page sends the whole conversation back, and
-/// isn't asked who wrote what.
+/// was found out about texts, from the stored conversation. The page sends the
+/// whole conversation back, and isn't asked who wrote what.
 fn keep_authors(c: &mut Conversation, snapshot: &Snapshot) {
     let stored = snapshot.conversations.iter().find(|s| s.id == c.id);
     let stored = stored.map_or(&[][..], |s| &s.messages);
@@ -2216,6 +2216,8 @@ fn keep_authors(c: &mut Conversation, snapshot: &Snapshot) {
         m.mail = known.and_then(|k| k.mail.clone());
         m.text_check = known.and_then(|k| k.text_check.clone());
     }
+    // The page may have sent another text or answer than the stored one.
+    text_actions::check_again(c);
 }
 /// Where the user's latest typed message is; the host's notes are not theirs.
 fn question(c: &Conversation) -> Option<usize> {

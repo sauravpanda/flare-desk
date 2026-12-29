@@ -61,17 +61,26 @@ export function TextAnswer({
             gaps &&
             `At ${cutMark} the model’s answer was cut or didn’t come, so something is missing there. `}
           {exact
-            ? "These sentences are word for word from your text. A small model chose them, so something important may be missing."
+            ? "These sentences are word for word from your text. A small model chose them, so something important may be missing. Read around them in your text."
             : "Small models make mistakes. Check this against your text."}
           {action === "reply" && " It’s only a draft: Flare doesn’t send it."}
         </span>
       </p>
-      {(check?.leftOut || suspicious) && (
+      {suspicious && (
+        <p className="text-warning">
+          <ShieldAlert size={12} aria-hidden="true" />
+          <span>
+            Your text seems to give instructions to an AI. The model may have
+            followed them, so don’t call, pay or click because of this answer.
+          </span>
+        </p>
+      )}
+      {check?.leftOut && (
         <p className="text-warning">
           <ShieldAlert size={12} aria-hidden="true" />
           <span>
             {suspicious
-              ? "Your text seems to give instructions to an AI. The model may have followed them, so don’t call, pay or click because of this answer."
+              ? "Flare also kept a paragraph with such instructions from the model. Read it yourself under “Your text”."
               : "Part of your text seems to give instructions to an AI, so Flare kept that paragraph from the model. Read it yourself under “Your text”, and don’t call, pay or click because of it."}
           </span>
         </p>
@@ -81,7 +90,7 @@ export function TextAnswer({
           <summary>
             {facts.length} {exact && "more "}
             {facts.length === 1 ? "sentence" : "sentences"} from your text with
-            a date, time or number
+            a number or a weekday
           </summary>
           <ul>
             {facts.map((fact) => (

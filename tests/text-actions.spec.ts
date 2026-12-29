@@ -241,6 +241,7 @@ test("a summary in the text’s own words says so, with the dates it left out", 
     textCheck: { ...check, quotes: true, exact: true, leftOut: true },
   });
   await expect(page.getByText(/word for word from your text/)).toBeVisible();
+  await expect(page.getByText(/Read around them in your text/)).toBeVisible();
   await expect(page.getByText(/Small models make mistakes/)).toHaveCount(0);
   await expect(
     page.getByText(/Flare kept that paragraph from the model/),
@@ -248,7 +249,7 @@ test("a summary in the text’s own words says so, with the dates it left out", 
   const facts = page.locator(".text-facts li");
   await expect(facts).toBeHidden();
   await page
-    .getByText("1 more sentence from your text with a date, time or number")
+    .getByText("1 more sentence from your text with a number or a weekday")
     .click();
   await expect(facts).toHaveText(["Pay 45 euros by Friday."]);
 
@@ -262,7 +263,7 @@ test("a summary in the text’s own words says so, with the dates it left out", 
   });
   await expect(page.getByText(/Small models make mistakes/)).toBeVisible();
   await page
-    .getByText("2 sentences from your text with a date, time or number")
+    .getByText("2 sentences from your text with a number or a weekday")
     .click();
   await expect(facts).toHaveText(check.facts);
 });
@@ -292,7 +293,7 @@ test("quotes are shown as they are, not as Markdown", async ({ page }) => {
   expect(await page.evaluate(() => (window as any).copied)).toEqual([content]);
 });
 
-test("the stronger warning wins, and only the host decides on it", async ({
+test("shows both warnings when both apply, and only the host decides", async ({
   page,
 }) => {
   const phone = new Phone(page);
@@ -302,7 +303,9 @@ test("the stronger warning wins, and only the host decides on it", async ({
   const both = { ...check, leftOut: true, suspicious: true };
   phone.write("They lie.", "completed", { textCheck: both });
   await expect(page.getByText(/may have followed them/)).toBeVisible();
-  await expect(page.getByText(/kept that paragraph/)).toHaveCount(0);
+  await expect(
+    page.getByText(/also kept a paragraph with such instructions/),
+  ).toBeVisible();
 });
 
 test("never calls a stopped, failed or older summary word for word", async ({

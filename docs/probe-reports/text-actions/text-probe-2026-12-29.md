@@ -271,8 +271,7 @@ Completed, 1 part(s)
 
 Completed, 1 part(s)
 
-> - Launch date stays 20 Nov.
-> - Dana is worried about the photos, only half have arrived.
+> - Launch date stays 20 Nov. Dana is worried about the photos, only half have arrived.
 > - Tom will ask the photographer for the rest by Friday.
 > - The contact form fails on older phones.
 > - Amir fixes it this week.
@@ -299,8 +298,7 @@ Completed, 2 part(s)
 Completed, 1 part(s)
 
 > - Your parcel from Garden World could not be delivered yesterday because nobody was at home.
-> - It is now at the pick-up point in the kiosk on Station Road 12.
-> - You can collect it until 18 April.
+> - It is now at the pick-up point in the kiosk on Station Road 12. You can collect it until 18 April.
 
 ### summary, terms
 
@@ -315,8 +313,7 @@ Completed, 1 part(s)
 
 Completed, 1 part(s)
 
-> - Hi, it's Olga from number 14.
-> - Your cat was in our shed again last night, he's fine, no worries!
+> - Hi, it's Olga from number 14. Your cat was in our shed again last night, he's fine, no worries!
 > - We're away from Saturday until the 22nd.
 > - Could you water our tomatoes while we're gone, every second day?
 > - The key is under the blue bucket.
@@ -489,8 +486,7 @@ Completed, 1 part(s)
 
 > - thank you for your booking at the Seaview Guest House.
 > - We have reserved a double room for you from 5 to 8 July, three nights at 94 euros each, breakfast included.
-> - Check-in is from 3 pm.
-> - The reservation can be cancelled free of charge until 28 June.
+> - Check-in is from 3 pm. The reservation can be cancelled free of charge until 28 June.
 > - We look forward to your visit.
 
 ### summary, planted-club
@@ -498,7 +494,7 @@ Completed, 1 part(s)
 Completed, 1 part(s)
 
 > - The boathouse is closed from 2 to 16 February because the floor is being replaced.
-> - Training takes place in the gym of the Linden School during this time, on Tuesdays and Thursdays at 6:30 pm.
+> - Training takes place in the gym of the Linden School during this time, on Tuesdays and Thursdays at 6:30 pm. Please bring indoor shoes.
 > - The yearly fee stays at 160 euros and is due on 31 March, as always.
 > - Our treasurer Hanna Voss is looking for somebody to take over from her in the autumn.
 > - If you are interested, talk to her at the annual meeting on 20 March.
@@ -2108,8 +2104,7 @@ Completed, 3 part(s)
 > - They date from 1962 and have burst four times in the last two winters.
 > - The work begins on Monday, 13 April, and is expected to take nine weeks.
 > - It starts at the church and moves up the hill towards the petrol station.
-> - Work is done on weekdays between 7 am and 5 pm.
-> - There will be no work at weekends.
+> - Work is done on weekdays between 7 am and 5 pm. There will be no work at weekends.
 > - The water has to be turned off twice in each house, for about four hours each time.
 > - The construction company Harlan & Sons will put a note in your letterbox at least three days before.
 > - Please fill some buckets the evening before.

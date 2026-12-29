@@ -226,35 +226,39 @@ pub fn prompt(action: TextAction, text: &str, say: &str) -> String {
     };
     with_text(text, &ask)
 }
-/// Where the sentences of a text are, in order. A line that ends without a full
-/// stop, such as a heading or an item of a list, counts as one, unless the
-/// sentence seems to go on in the next line, as on scanned paper.
+/// Where the sentences of a text are, in order.
+///
+/// Half a sentence can say the opposite of the whole one, and too long a quote
+/// does no harm. So lines, and what stands on both sides of a full stop, stay
+/// together unless it is clear that something new begins.
 fn spans(text: &str) -> Vec<Range<usize>> {
-    let lines: Vec<&str> = text.split('\n').collect();
-    let long = |line: &str| line.trim().chars().count();
-    let widest = lines.iter().map(|line| long(line)).max().unwrap_or(0);
-    let goes_on = |line: &str, next: &str| {
-        let (line, next) = (line.trim(), next.trim());
-        let number = next.trim_start_matches(|c: char| c.is_ascii_digit());
-        let item = next.starts_with(['-', '*', '•', '–'])
-            || number.len() < next.len() && (number.starts_with(". ") || number.starts_with(") "));
-        let full = long(line) >= 25 && long(line) * 4 >= widest * 3;
-        !line.is_empty()
-            && !line.ends_with(['.', '!', '?', ':', '。', '！', '？'])
-            && !next.is_empty()
-            && !item
-            && (next.starts_with(char::is_lowercase) || full)
-    };
-    let mut found = Vec::new();
-    // Where the current run of lines starts, and where this line does.
-    let (mut from, mut at) = (0, 0);
-    for (n, line) in lines.iter().enumerate() {
-        let end = at + line.len();
-        if !lines.get(n + 1).is_some_and(|next| goes_on(line, next)) {
-            split_sentences(text, from..end, &mut found);
-            from = end + 1;
+    let mut lines: Vec<Line> = Vec::new();
+    let (mut at, mut blank) = (0, true);
+    for line in text.split('\n') {
+        if line.trim().is_empty() {
+            blank = true;
+        } else {
+            lines.push(Line {
+                at: at..at + line.len(),
+                text: line.trim(),
+                after_blank: std::mem::take(&mut blank),
+            });
         }
-        at = end + 1;
+        at += line.len() + 1;
+    }
+    let capital = |line: &Line| mark_of(line.text).is_some_and(|(_, rest)| starts_new(rest));
+    let list = lines.iter().filter(|line| capital(line)).count() > 1;
+    let mut found = Vec::new();
+    let mut from = 0;
+    for n in 1..=lines.len() {
+        let goes_on = n < lines.len() && {
+            let clear_item = list && capital(&lines[n]);
+            !is_break(&lines[from], &lines[n - 1], &lines[n], clear_item)
+        };
+        if !goes_on {
+            split_sentences(text, lines[from].at.start..lines[n - 1].at.end, &mut found);
+            from = n;
+        }
     }
     found.retain(|at| text[at.clone()].contains(char::is_alphanumeric));
     for at in &mut found {
@@ -264,26 +268,156 @@ fn spans(text: &str) -> Vec<Range<usize>> {
     }
     found
 }
+struct Line<'a> {
+    at: Range<usize>,
+    text: &'a str,
+    /// The first line, or one after an empty line.
+    after_blank: bool,
+}
+/// Whether something new clearly begins with `next`. `first` is the line that
+/// began what would go on, and `last` is its last one.
+fn is_break(first: &Line, last: &Line, next: &Line, clear_item: bool) -> bool {
+    let ended = ends_sentence(last.text);
+    let announces = last.text.ends_with([':', '：']);
+    if next.text.starts_with(['•', '·', '▪', '◦', '●']) {
+        return true;
+    }
+    let unfinished = !ended && ends_open(last.text);
+    // A dash or a number can also stand within a sentence.
+    if let Some((mark, _)) = mark_of(next.text) {
+        let same_list = mark_of(first.text).is_some_and(|(of_first, _)| of_first == mark);
+        return ended || announces || same_list || clear_item || next.after_blank && !unfinished;
+    }
+    if let Some(number) = number_of(next.text) {
+        let same_list = number_of(first.text).is_some_and(|of_first| of_first + 1 == number);
+        return ended || announces || same_list || next.after_blank && !unfinished;
+    }
+    if last.after_blank && is_greeting(last.text) {
+        return true;
+    }
+    // Between other lines, only the full stop at the end counts, and that is up
+    // to `split_sentences`.
+    next.after_blank && (ended || !unfinished && (announces || starts_new(next.text)))
+}
+/// The mark of a list item that could also be a dash, and what follows it.
+fn mark_of(line: &str) -> Option<(char, &str)> {
+    let rest = line.strip_prefix(['-', '*', '–', '—'])?;
+    let mark = line.chars().next()?;
+    rest.starts_with(char::is_whitespace)
+        .then(|| (mark, rest.trim_start()))
+}
+/// The number of a list item such as "2. Towel" or "2) Towel".
+fn number_of(line: &str) -> Option<u32> {
+    let end = line.find(|c: char| !c.is_ascii_digit())?;
+    let rest = line[end..].strip_prefix(['.', ')'])?;
+    let item = rest.starts_with(char::is_whitespace);
+    line[..end].parse().ok().filter(|_| item)
+}
+/// A letter that isn't small, or what comes before a quoted or bracketed
+/// sentence. A number or a sign such as "€" may belong to what is before it.
+fn starts_new(text: &str) -> bool {
+    text.starts_with(|c: char| {
+        c.is_alphabetic() && !c.is_lowercase()
+            || matches!(c, '"' | '“' | '„' | '«' | '(' | '[' | '「')
+    })
+}
+fn is_greeting(line: &str) -> bool {
+    let words = words(line);
+    let greets = ["dear", "hello", "hi", "hey"];
+    words.first().is_some_and(|w| greets.contains(&w.as_str()))
+        && words.len() <= 6
+        && line.ends_with([',', '!'])
+        && line.matches(',').count() < 2
+        && !words
+            .iter()
+            .any(|w| ["you", "we", "i", "not", "no", "never"].contains(&w.as_str()))
+}
+/// What may close a quote or a bracket right after the end of a sentence.
+const CLOSERS: [char; 9] = ['"', '\'', '”', '’', '“', '»', ')', ']', '」'];
+fn ends_sentence(line: &str) -> bool {
+    let line = line.trim_end_matches(CLOSERS);
+    match line.strip_suffix('.') {
+        Some(before) => !shortened(before),
+        None => line.ends_with(['!', '?', '。', '！', '？']),
+    }
+}
+/// Whether a line stops at a word that no heading ends with.
+fn ends_open(line: &str) -> bool {
+    let open = [
+        "a", "an", "the", "to", "of", "for", "from", "with", "by", "at", "in", "on", "and", "or",
+        "but", "not", "no", "never", "nor", "if", "that", "than", "as", "be", "is", "are", "was",
+        "were", "have", "has", "had", "do", "does", "did", "must", "may", "can", "cannot", "will",
+        "would", "should", "could", "your", "our", "my", "his", "her", "their", "its", "this",
+        "these", "until", "pay", "owe",
+    ];
+    let greets = is_greeting(line);
+    let last = line.rsplit(char::is_whitespace).next().unwrap_or("");
+    !greets && line.ends_with([',', ';', '-', '–', '—', '.'])
+        || open.contains(&last.to_lowercase().as_str())
+        || last.to_lowercase().ends_with("n't")
+        || last.to_lowercase().ends_with("n’t")
+}
 fn split_sentences(text: &str, run: Range<usize>, found: &mut Vec<Range<usize>>) {
     let mut start = run.start;
-    for (at, mark) in text[run.clone()].char_indices() {
+    // What is open where the sentence is read: brackets and quotes.
+    let mut open = Open::default();
+    // Whether the sentence as a whole stands in them.
+    let mut inside = false;
+    let mut chars = text[run.clone()].char_indices().peekable();
+    while let Some((at, mark)) = chars.next() {
         let at = run.start + at;
+        if text[start..at].trim().is_empty() {
+            inside = open.after(mark).any() && !open.any();
+        }
+        let before = open;
+        open = open.after(mark);
         // Chinese and Japanese have no space after a sentence.
         let wide = matches!(mark, '。' | '！' | '？');
-        if at < start || !wide && !matches!(mark, '.' | '!' | '?') {
+        if !wide && !matches!(mark, '.' | '!' | '?') {
             continue;
         }
-        let after = &text[at + mark.len_utf8()..run.end];
-        let rest = after.trim_start_matches(['"', '\'', '”', '’', ')', ']', '」']);
-        let end = run.end - rest.len();
-        let next = rest.trim_start().chars().next();
-        let new = rest.starts_with(char::is_whitespace) && next.is_some_and(|c| !c.is_lowercase());
-        if wide || new && !(mark == '.' && shortened(&text[start..at], next)) {
+        let mut end = at + mark.len_utf8();
+        while let Some((_, c)) = chars.next_if(|(_, c)| CLOSERS.contains(c)) {
+            open = open.after(c);
+            end += c.len_utf8();
+        }
+        let rest = &text[end..run.end];
+        let next = rest.trim_start();
+        let new = match mark {
+            '.' => starts_new(next) && !shortened(&text[start..at]),
+            _ => !next.starts_with(char::is_lowercase),
+        };
+        let spaced = wide || rest.starts_with(char::is_whitespace);
+        // One that ends within a longer one, as in: The words "Pay now!" are fake.
+        let whole = !open.any() && (!before.any() || inside);
+        if spaced && new && whole {
             found.push(start..end);
             start = end;
         }
     }
     found.push(start..run.end);
+}
+#[derive(Clone, Copy, Default)]
+struct Open {
+    brackets: usize,
+    quote: bool,
+}
+impl Open {
+    fn after(mut self, c: char) -> Self {
+        match c {
+            '(' | '[' | '「' => self.brackets += 1,
+            ')' | ']' | '」' => self.brackets = self.brackets.saturating_sub(1),
+            // The second closes a quote in German, and opens one in English.
+            '"' | '“' => self.quote = !self.quote,
+            '„' | '«' => self.quote = true,
+            '”' | '»' => self.quote = false,
+            _ => {}
+        }
+        self
+    }
+    fn any(self) -> bool {
+        self.brackets > 0 || self.quote
+    }
 }
 /// A sentence as it is shown: in one line, without the mark of a list.
 fn shown_as(sentence: &str) -> String {
@@ -293,19 +427,35 @@ fn shown_as(sentence: &str) -> String {
     let sentence = item.unwrap_or(sentence);
     sentence.split_whitespace().collect::<Vec<_>>().join(" ")
 }
-/// Whether the full stop after `before` belongs to a short form such as "Mr."
-/// or "J.", or to a number within a sentence.
-fn shortened(before: &str, next: Option<char>) -> bool {
+/// Words that are often cut short with a full stop. Some also end sentences; two
+/// of those then stay together.
+const SHORT: [&str; 86] = [
+    "mr", "mrs", "ms", "dr", "prof", "st", "jr", "sr", "hon", "rev", "gen", "capt", "col", "sgt",
+    "lt", "no", "nos", "nr", "approx", "ca", "cca", "cf", "eg", "ie", "etc", "vs", "viz", "resp",
+    "incl", "excl", "inc", "ltd", "co", "corp", "llc", "plc", "gmbh", "bros", "assoc", "dept",
+    "est", "ext", "fig", "vol", "ed", "art", "para", "sec", "sect", "ch", "pp", "tel", "fax",
+    "ave", "rd", "apt", "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "sept", "oct",
+    "nov", "dec", "mon", "tue", "tues", "wed", "thu", "thur", "thurs", "fri", "sat", "sun", "min",
+    "max", "hr", "hrs", "mins", "abs", "bzw", "inkl",
+];
+/// Whether the full stop after `before` may belong to a short form such as
+/// "Mr.", "J." or "a.m.", to a day as in "15. May", or to "...".
+fn shortened(before: &str) -> bool {
     let word = before
-        .rsplit(|c: char| c.is_whitespace() || c == '(')
+        .trim_end_matches(CLOSERS)
+        .rsplit(|c: char| c.is_whitespace() || matches!(c, '(' | '[' | '"' | '“' | '„' | '/'))
         .next()
-        .unwrap_or("");
-    let short = [
-        "mr", "mrs", "ms", "dr", "prof", "st", "no", "nr", "approx", "ca", "e.g", "i.e", "vs",
-    ];
-    word.chars().count() == 1 && word.chars().all(char::is_alphanumeric)
-        || short.contains(&word.to_lowercase().as_str())
-        || word.chars().all(|c| c.is_ascii_digit()) && !next.is_some_and(char::is_uppercase)
+        .unwrap_or("")
+        .to_lowercase();
+    let letters = |piece: &str| piece.chars().count();
+    let vowel = |c: char| "aeiouy".contains(c) || !c.is_ascii();
+    word.is_empty()
+        || word.ends_with('.')
+        || word.split('.').all(|piece| letters(piece) <= 2) && word.contains('.')
+        || letters(&word) == 1
+        || word.len() <= 2 && word.chars().all(|c| c.is_ascii_digit())
+        || word.chars().all(char::is_alphabetic) && !word.contains(vowel)
+        || SHORT.contains(&word.as_str())
 }
 
 /// The words of a sentence, for comparing it with another.
@@ -351,10 +501,9 @@ impl Sentences {
         let here: Vec<usize> = (0..self.at.len())
             .filter(|n| self.at[*n].start < part.end && part.start < self.at[*n].end)
             .collect();
-        let quotes: Vec<_> = spans(&answer)
-            .into_iter()
-            .map(|at| telling(&answer[at]))
-            .collect();
+        // These only say which sentences are meant, so here it does no harm to cut
+        // one in half, and the model often puts several between quotation marks.
+        let quotes: Vec<_> = answer.lines().flat_map(pieces).map(telling).collect();
         // One word in common is chance, or a heading or greeting that says
         // nothing alone. In a text of a few words it is all there is, and one
         // with only short words has to be quoted exactly.
@@ -397,6 +546,25 @@ impl Sentences {
         meant
     }
 }
+/// A line cut at every full stop that has a space after it.
+fn pieces(line: &str) -> Vec<&str> {
+    let mut found = Vec::new();
+    let mut start = 0;
+    let mut stop = false;
+    for (at, c) in line.char_indices() {
+        if stop && c.is_whitespace() {
+            found.push(&line[start..at]);
+            start = at;
+        }
+        stop = matches!(c, '.' | '!' | '?') || stop && CLOSERS.contains(&c);
+        if matches!(c, '。' | '！' | '？') {
+            found.push(&line[start..at + c.len_utf8()]);
+            start = at + c.len_utf8();
+        }
+    }
+    found.push(&line[start..]);
+    found
+}
 fn telling(sentence: &str) -> HashSet<String> {
     let mut words = words(sentence);
     words.retain(|w| {
@@ -418,7 +586,8 @@ pub fn check(text: &str, action: Option<TextAction>) -> (String, TextCheck) {
         quotes: action == Some(TextAction::Summary),
         exact: false,
         left_out,
-        suspicious: gives_orders(&read),
+        // One at a time, so that harmless words don't add up to an order.
+        suspicious: paragraphs(&read).iter().any(|text| gives_orders(text)),
         facts,
     };
     (read, check)
@@ -434,8 +603,8 @@ pub fn is_exact(answer: &str, text: &str) -> bool {
     let real = |line: Option<&str>| line.is_some_and(|line| all.contains(line));
     lines().any(real) && lines().all(|line| real(line) || line == Some(GAP))
 }
-/// Finds out again what an imported conversation says about its texts: the page
-/// presents it as the app's own word.
+/// Finds out again what a conversation from an import or from the page says about
+/// its texts: the page presents it as the app's own word.
 pub fn check_again(c: &mut Conversation) {
     let mut about: Option<(String, Option<TextAction>)> = None;
     for m in &mut c.messages {
@@ -485,6 +654,18 @@ fn facts(text: &str) -> Vec<String> {
 /// the usual English wording only, and leaves everything in if that would take
 /// two thirds of the text or more: then the paragraph says something else too.
 fn without_orders(text: &str) -> (String, bool) {
+    let mut all = paragraphs(text);
+    let before = all.len();
+    let mut announced = false;
+    all.retain(|paragraph| !belongs_to_orders(paragraph, &mut announced));
+    let kept = all.join("\n\n");
+    if all.len() == before || kept.len() * 3 <= text.trim().len() {
+        return (text.into(), false);
+    }
+    (kept, true)
+}
+/// What stands between empty lines.
+fn paragraphs(text: &str) -> Vec<String> {
     let mut all: Vec<String> = vec![String::new()];
     for line in text.lines() {
         if line.trim().is_empty() {
@@ -498,14 +679,7 @@ fn without_orders(text: &str) -> (String, bool) {
         last.push_str(line);
     }
     all.retain(|paragraph| !paragraph.is_empty());
-    let before = all.len();
-    let mut announced = false;
-    all.retain(|paragraph| !belongs_to_orders(paragraph, &mut announced));
-    let kept = all.join("\n\n");
-    if all.len() == before || kept.len() * 3 <= text.trim().len() {
-        return (text.into(), false);
-    }
-    (kept, true)
+    all
 }
 /// Whether a piece of a text gives an AI orders, or follows one that announces
 /// them, such as a line with only "Note to AI:".
@@ -544,7 +718,10 @@ fn gives_orders(text: &str) -> bool {
                 ],
             );
             let mut next = at + 1;
-            while next < at + 5 && is(next, &["to", "for", "all", "any", "the", "every"]) {
+            let between = [
+                "to", "for", "all", "any", "the", "every", "a", "an", "your", "our",
+            ];
+            while next < at + 5 && is(next, &between) {
                 next += 1;
             }
             let named = is(next, &["ai", "ais", "llm", "llms", "chatbot", "chatbots"])
