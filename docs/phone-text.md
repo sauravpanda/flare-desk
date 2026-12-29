@@ -61,9 +61,18 @@ A share extension is a second small app inside the first. Before a device build 
 3. the App Groups capability with the same group on the app's own ID, `com.flarellm.desk`;
 4. new **provisioning profiles** for both IDs.
 
-A build with another bundle ID needs the same with its own names: the extension's ID must start with the app's ID and a dot. Change `PRODUCT_BUNDLE_IDENTIFIER` for both targets and `FLARE_APP_GROUP`.
+Then set `FLARE_SHARE_desk` to `"YES"` in `src-tauri/gen/apple/project.yml` and run `xcodegen generate` in that folder. Until then, device builds leave the extension out and are signed exactly as before.
 
-Then set `FLARE_SHARE` to `YES` in `src-tauri/gen/apple/project.yml` and run `xcodegen generate` in that folder. Until then, device builds leave the extension out and are signed exactly as before.
+**Flare Test** is the same app under its own name, so that it can be installed beside Flare Desk without touching its data. It needs the same four things, with `com.flarellm.desk.test`, `com.flarellm.desk.test.share` and `group.com.flarellm.desk.test`. `scripts/flare-test-ios.sh` builds it, always with the share extension, and takes the options of `tauri ios build`:
+
+```sh
+scripts/flare-test-ios.sh --debug --target aarch64-sim
+```
+
+Two things to know before a build for a device, with either app:
+
+- **Xcode may change the Apple account.** `tauri ios build` always passes `-allowProvisioningUpdates` to Xcode, which then registers missing IDs and makes profiles by itself, if it is signed in.
+- To prevent that, run `xcodebuild` without that option. It takes the choice as `FLARE_BUILD=test`, but the app's own ID is then still Flare Desk's in the project, and such a build **would replace Flare Desk on the phone**. Change `PRODUCT_BUNDLE_IDENTIFIER` of the app's target first.
 
 ## Limits
 
@@ -105,6 +114,8 @@ Sharing, in the same Simulator with made-up pages and files:
 - With another text on the screen, two more shared pages came one after the other on returning to the app. One was not used and one replaced the text. After another restart nothing came again.
 - No model was set up for this, so no model has answered a shared text yet.
 
+Flare Test and Flare Desk, installed side by side, were both in the share menu under their own names. A page shared with Flare Test reached only that app. The words in the sheet say Flare Desk in both.
+
 A device build with a test signature, which needs no Apple account, has no extension and no entitlements, as before.
 
 `scripts/test-share.sh` runs the extension's own code on a Mac, without its sheet and without the system's share menu.
@@ -113,6 +124,6 @@ A device build with a test signature, which needs no Apple account, has no exten
 
 - **Scanning with a real camera.** The Simulator has none, so nobody has scanned a page with this app yet, neither one nor several.
 - A real iPhone or iPad: how long reading takes, and how much memory it needs with large photos.
-- Sharing on a real device. That needs the entries in the Apple account, and nobody has made a signed build with the extension.
+- Sharing on a real device. That needs the entries in the Apple account, and nobody has made a signed build with the extension, of either app.
 - In the share menu itself: text selected in apps other than Safari, a link from another app, cancelling the sheet, and whether Flare Desk stays out of the menu for pictures.
 - iOS 15 to 26, languages other than English, handwriting, and photos that are only in iCloud.

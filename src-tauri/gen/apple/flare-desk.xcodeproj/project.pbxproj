@@ -527,9 +527,18 @@
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
-				FLARE_APP_GROUP = group.com.flarellm.desk;
-				FLARE_SHARE = NO;
+				FLARE_APP_GROUP = "group.$(FLARE_ID)";
+				FLARE_BUILD = "$(TAURI_FLARE_BUILD:default=desk)";
+				FLARE_ID = "$(FLARE_ID_$(FLARE_BUILD))";
+				FLARE_ID_desk = com.flarellm.desk;
+				FLARE_ID_test = com.flarellm.desk.test;
+				FLARE_NAME = "$(FLARE_NAME_$(FLARE_BUILD))";
+				FLARE_NAME_desk = "Flare Desk";
+				FLARE_NAME_test = "Flare Test";
+				FLARE_SHARE = "$(FLARE_SHARE_$(FLARE_BUILD))";
 				"FLARE_SHARE[sdk=iphonesimulator*]" = YES;
+				FLARE_SHARE_desk = NO;
+				FLARE_SHARE_test = YES;
 				GCC_C_LANGUAGE_STANDARD = gnu11;
 				GCC_DYNAMIC_NO_PIC = NO;
 				GCC_NO_COMMON_BLOCKS = YES;
@@ -568,7 +577,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = com.flarellm.desk.share;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(FLARE_ID).share";
 				PRODUCT_NAME = ShareToFlare;
 				SDKROOT = iphoneos;
 				SKIP_INSTALL = YES;
@@ -648,9 +657,18 @@
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
-				FLARE_APP_GROUP = group.com.flarellm.desk;
-				FLARE_SHARE = NO;
+				FLARE_APP_GROUP = "group.$(FLARE_ID)";
+				FLARE_BUILD = "$(TAURI_FLARE_BUILD:default=desk)";
+				FLARE_ID = "$(FLARE_ID_$(FLARE_BUILD))";
+				FLARE_ID_desk = com.flarellm.desk;
+				FLARE_ID_test = com.flarellm.desk.test;
+				FLARE_NAME = "$(FLARE_NAME_$(FLARE_BUILD))";
+				FLARE_NAME_desk = "Flare Desk";
+				FLARE_NAME_test = "Flare Test";
+				FLARE_SHARE = "$(FLARE_SHARE_$(FLARE_BUILD))";
 				"FLARE_SHARE[sdk=iphonesimulator*]" = YES;
+				FLARE_SHARE_desk = NO;
+				FLARE_SHARE_test = YES;
 				GCC_C_LANGUAGE_STANDARD = gnu11;
 				GCC_NO_COMMON_BLOCKS = YES;
 				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
@@ -717,7 +735,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = com.flarellm.desk.share;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(FLARE_ID).share";
 				PRODUCT_NAME = ShareToFlare;
 				SDKROOT = iphoneos;
 				SKIP_INSTALL = YES;

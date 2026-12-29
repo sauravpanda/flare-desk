@@ -153,6 +153,7 @@ npm run test:e2e         # Browser flows with a simulated server and native brid
 npm run test:extension   # Builds and tests the Chrome extension
 cargo test --locked --manifest-path src-tauri/Cargo.toml
 scripts/test-share.sh    # The iPhone share extension's code (macOS)
+scripts/flare-test-ios.sh  # Flare Test, an iPhone app beside Flare Desk (macOS)
 scripts/test-alone.sh    # Rust tests that start another process, run one at a time
 cargo check --locked --manifest-path src-tauri/Cargo.toml
 npm run tauri build      # Native application and platform bundles
