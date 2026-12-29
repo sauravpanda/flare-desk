@@ -156,6 +156,10 @@ export type Capabilities = {
   incremental: boolean;
   cancellation: "confirmed" | "client-disconnect-only";
   contextTokens: number | null;
+  /** About how many tokens of the user's own text fit, beside the system prompt
+   * and a reply of useful length. Compare it with `textTokens` in client.ts.
+   * Missing when the context isn't known. */
+  inputTokens?: number;
   tools: boolean;
   /** Why `tools` is false because of the selected model (its context is too small). */
   toolsNote?: string | null;

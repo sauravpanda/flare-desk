@@ -3,27 +3,7 @@
 //! host with a real model. It writes the answers for a person to read. Ignored
 //! by default. See "Text actions" in docs/quality-gates.md for how to run it.
 use super::*;
-use crate::runtime::FlareNative;
-
-/// The app's own engine, planned for as if its context had this size.
-struct Planned(FlareNative, u32);
-impl Runtime for Planned {
-    fn capabilities(&self) -> Capabilities {
-        Capabilities {
-            context_tokens: Some(self.1),
-            ..self.0.capabilities()
-        }
-    }
-    fn generate(
-        &self,
-        settings: Settings,
-        messages: Vec<Message>,
-        tools: Option<ToolContext>,
-        tx: mpsc::Sender<GenerationEvent>,
-    ) -> RuntimeFuture {
-        self.0.generate(settings, messages, tools, tx)
-    }
-}
+use crate::runtime::{ContextRule, FlareNative};
 
 #[tokio::test]
 #[ignore = "needs a real model"]
@@ -31,7 +11,7 @@ async fn live_text_probe() {
     let env = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("{name} is needed"));
     let context = env("FLARE_PROBE_CONTEXT").parse().unwrap();
     let database = Database::new();
-    let runtime = Planned(FlareNative::new(None), context);
+    let runtime = FlareNative::new(ContextRule::Always(context), None);
     let host = Host::new(database.open(), Arc::new(runtime)).unwrap();
     let settings = Settings {
         runtime: RuntimeKind::Native,
@@ -79,4 +59,76 @@ async fn live_text_probe() {
             std::fs::write(env("FLARE_PROBE_REPORT"), &report).unwrap();
         }
     }
+}
+
+/// Passes everything on to the engine, and keeps what the model was given.
+struct Listening(FlareNative, Mutex<Vec<String>>);
+impl Runtime for Listening {
+    fn capabilities(&self) -> Capabilities {
+        self.0.capabilities()
+    }
+    fn capabilities_for(&self, settings: &Settings) -> Capabilities {
+        self.0.capabilities_for(settings)
+    }
+    fn generate(
+        &self,
+        settings: Settings,
+        messages: Vec<Message>,
+        tools: Option<ToolContext>,
+        tx: mpsc::Sender<GenerationEvent>,
+    ) -> RuntimeFuture {
+        let last = messages.last().unwrap().content.clone();
+        self.1.lock().unwrap().push(last);
+        self.0.generate(settings, messages, tools, tx)
+    }
+}
+
+/// The longest text there may be, in parts, with a real tokenizer: the engine
+/// refuses a part that doesn't fit, so if every part is answered and together
+/// they are the text, then nothing was left out.
+#[tokio::test]
+#[ignore = "needs a real model"]
+async fn live_longest_text_is_read_whole() {
+    let env = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("{name} is needed"));
+    let context = env("FLARE_PROBE_CONTEXT").parse().unwrap();
+    let database = Database::new();
+    let engine = FlareNative::new(ContextRule::Always(context), None);
+    let runtime = Arc::new(Listening(engine, Mutex::default()));
+    let host = Host::new(database.open(), runtime.clone()).unwrap();
+    let mut text = String::new();
+    for day in 1.. {
+        let next = format!(
+            "On day {day}, group {} meets at {}:{:02} in room {}. Please bring {} euros and the form for trip {}.\n\n",
+            day % 7 + 1, 8 + day % 9, day * 7 % 60, 100 + day * 3, day * 5 % 40, 2000 + day
+        );
+        if text.len() + next.len() > 12_000 {
+            break;
+        }
+        text += &next;
+    }
+    let mut submit = with_text(&text, Some("summary"));
+    submit.settings = Settings {
+        runtime: RuntimeKind::Native,
+        model_path: Some(env("FLARE_PROBE_MODEL")),
+        tokenizer_path: Some(env("FLARE_PROBE_TOKENIZER")),
+        ..defaults()
+    };
+    let task = host.submit(submit).unwrap();
+    let task = loop {
+        let task = host.store.lock().unwrap().task(&task.id).unwrap();
+        if !task.state.active() && !host.busy() {
+            break task;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert_eq!(task.error, None);
+    let given = runtime.1.lock().unwrap();
+    let answer = messages(&host, &task.conversation_id).pop().unwrap();
+    assert_eq!(answer.parts.unwrap().of as usize, given.len());
+    let read: Vec<&str> = given
+        .iter()
+        .flat_map(|part| part.split("\"\"\"").nth(1).unwrap().split_whitespace())
+        .collect();
+    assert_eq!(read, text.split_whitespace().collect::<Vec<_>>());
+    println!("{} characters in {} parts", text.len(), given.len());
 }

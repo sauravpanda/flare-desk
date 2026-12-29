@@ -235,6 +235,11 @@ export type ModelInfo = {
   contextTokens: number;
   threads: number | null;
 };
+/** About how many tokens a text takes, to compare with the `inputTokens` of the
+ * capabilities. Too high rather than too low. Only the app can tell. */
+export function textTokens(text: string) {
+  return invoke<number>("desk_text_tokens", { text });
+}
 /** On-device models; only the app (not the browser panel) can run them. */
 export const nativeModels = isTauri()
   ? {

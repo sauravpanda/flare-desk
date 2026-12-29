@@ -663,7 +663,7 @@ async fn native_runtime_runs_through_the_same_host() {
     let db = Database::new();
     let runtime = Arc::new(Runtimes {
         http: FlareHttp,
-        native: FlareNative::new(None),
+        native: FlareNative::new(crate::runtime::ContextRule::Always(2048), None),
     });
     let host = Host::new(db.open(), runtime).unwrap();
     let mut request = input();
@@ -2847,6 +2847,7 @@ impl Runtime for Sized {
     fn capabilities(&self) -> Capabilities {
         Capabilities {
             context_tokens: self.1,
+            input_tokens: None,
             ..self.0.capabilities()
         }
     }
@@ -3591,6 +3592,7 @@ impl Runtime for Small {
     fn capabilities(&self) -> Capabilities {
         Capabilities {
             context_tokens: Some(2048),
+            input_tokens: None,
             ..self.0.capabilities()
         }
     }

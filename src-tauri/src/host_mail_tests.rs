@@ -31,6 +31,7 @@ impl Runtime for Model {
         };
         Capabilities {
             context_tokens: Some(2048),
+            input_tokens: None,
             ..fake.capabilities()
         }
     }
