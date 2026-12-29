@@ -111,12 +111,38 @@ export const speaksToAi = (text: string) =>
     text,
   );
 
-/** The lines of an answer that quotes the text, without the marks of the list. */
-export const quotesIn = (answer: string) =>
-  answer
-    .split("\n")
-    .map((line) => line.replace(/^\s*- /, "").trim())
-    .filter((line) => line && line !== "-");
+/** A sentence of the text, with those of a list that it introduces. */
+export type Quote = { text: string; items: string[] };
+/** What an answer that quotes the text shows, as the host wrote it. */
+export function quotesIn(answer: string): Quote[] {
+  const quotes: Quote[] = [];
+  for (const line of answer.split("\n")) {
+    const text = line.replace(/^\s*- /, "").trim();
+    if (!text || text === "-") continue;
+    const last = quotes.at(-1);
+    if (last && line.startsWith("  - ")) last.items.push(text);
+    // Another part of the text may go on with the same list.
+    else if (last?.text !== text) quotes.push({ text, items: [] });
+  }
+  return quotes;
+}
+/** The facts that an answer doesn't have already, word for word. */
+export function factsBeside(facts: string[], answer: string): Quote[] {
+  const key = (text: string, item: string) => `${text}\n${item}`;
+  const shown = new Set(
+    quotesIn(answer).flatMap(({ text, items }) => [
+      text,
+      ...items.map((item) => key(text, item)),
+    ]),
+  );
+  return facts
+    .flatMap((fact) => quotesIn(`- ${fact}`))
+    .flatMap(({ text, items }) => {
+      if (!items.length) return shown.has(text) ? [] : [{ text, items }];
+      const left = items.filter((item) => !shown.has(key(text, item)));
+      return left.length ? [{ text, items: left }] : [];
+    });
+}
 
 /** Where the host's answer about one of several parts was cut or never came. */
 export const cutMark = "[…]";

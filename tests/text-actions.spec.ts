@@ -268,6 +268,32 @@ test("a summary in the text’s own words says so, with the dates it left out", 
   await expect(facts).toHaveText(check.facts);
 });
 
+test("items are shown below the line that introduces them", async ({
+  page,
+}) => {
+  const phone = new Phone(page);
+  await phone.open();
+  await phone.start("Summarise");
+  const content = "- You do not need to:\n  - pay 85 euros\n  - bring food";
+  const facts = ["You do not need to:\n  - pay 85 euros\n  - call by Friday"];
+  phone.write(content, "completed", {
+    textCheck: { ...check, quotes: true, exact: true, facts },
+  });
+  const quotes = page.locator(".message.assistant .quotes");
+  await expect(quotes.locator("> li")).toHaveCount(1);
+  await expect(quotes.locator("> li")).toContainText("You do not need to:");
+  await expect(quotes.locator("> li li")).toHaveText([
+    "pay 85 euros",
+    "bring food",
+  ]);
+  await page.getByText(/^1 more sentence from your text/).click();
+  const more = page.locator(".text-facts > ul > li");
+  await expect(more).toContainText("You do not need to:");
+  await expect(more.locator("li")).toHaveText(["call by Friday"]);
+  await button(page, "Copy").click();
+  expect(await page.evaluate(() => (window as any).copied)).toEqual([content]);
+});
+
 test("quotes are shown as they are, not as Markdown", async ({ page }) => {
   const phone = new Phone(page);
   await phone.open();

@@ -8,7 +8,14 @@ import {
   Share,
   ShieldAlert,
 } from "lucide-react";
-import { cutMark, plainText, quotesIn, speaksToAi } from "./text-actions";
+import { Quotes } from "./Quotes";
+import {
+  cutMark,
+  factsBeside,
+  plainText,
+  quotesIn,
+  speaksToAi,
+} from "./text-actions";
 import type { Message, TextAction } from "./types";
 
 /** What the user can do with an answer about their text, and how far to trust it. */
@@ -37,10 +44,12 @@ export function TextAnswer({
   // Quotes are the text's own characters, not Markdown.
   const text = check?.quotes ? content.trim() : plainText(content);
   const exact = !!check?.exact && !interrupted;
-  const shown = new Set(quotesIn(content));
-  const facts = (check?.facts ?? []).filter((fact) => !shown.has(fact));
+  const facts = factsBeside(check?.facts ?? [], content);
+  const count = facts.reduce((sum, f) => sum + (f.items.length || 1), 0);
   // A quote may have the mark in it, but then not alone.
-  const gaps = check?.quotes ? shown.has(cutMark) : content.includes(cutMark);
+  const gaps = check?.quotes
+    ? quotesIn(content).some((quote) => quote.text === cutMark)
+    : content.includes(cutMark);
   const suspicious = check ? check.suspicious : speaksToAi(about);
   return (
     <div className="text-answer">
@@ -88,15 +97,11 @@ export function TextAnswer({
       {facts.length > 0 && (
         <details className="text-facts">
           <summary>
-            {facts.length} {exact && "more "}
-            {facts.length === 1 ? "sentence" : "sentences"} from your text with
-            a number or a weekday
+            {count} {exact && "more "}
+            {count === 1 ? "sentence" : "sentences"} from your text with a
+            number or a weekday
           </summary>
-          <ul>
-            {facts.map((fact) => (
-              <li key={fact}>{fact}</li>
-            ))}
-          </ul>
+          <Quotes quotes={facts} />
         </details>
       )}
       {action && (

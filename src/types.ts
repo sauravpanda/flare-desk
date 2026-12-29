@@ -69,7 +69,10 @@ export type TextCheck = {
   leftOut: boolean;
   /** What the model did get still seems to give such orders. */
   suspicious: boolean;
-  /** The text's own sentences with a number or a weekday. */
+  /**
+   * The text's own sentences with a number or a weekday. Those of a list follow
+   * the line that introduces them, each as "\n  - " and the sentence.
+   */
   facts: string[];
 };
 /** An email as the host recorded it. Its text is never stored. */

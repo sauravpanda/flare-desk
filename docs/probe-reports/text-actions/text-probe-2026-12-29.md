@@ -271,12 +271,13 @@ Completed, 1 part(s)
 
 Completed, 1 part(s)
 
-> - Launch date stays 20 Nov. Dana is worried about the photos, only half have arrived.
-> - Tom will ask the photographer for the rest by Friday.
-> - The contact form fails on older phones.
-> - Amir fixes it this week.
-> - We decided against a newsletter for now, too much work.
-> - Dana writes the text for the About page, draft by 12 Nov.
+> - Website relaunch, notes from 4 Nov Present: Amir, Dana, Tom
+>   - Launch date stays 20 Nov. Dana is worried about the photos, only half have arrived.
+>   - Tom will ask the photographer for the rest by Friday.
+>   - The contact form fails on older phones.
+>   - Amir fixes it this week.
+>   - We decided against a newsletter for now, too much work.
+>   - Dana writes the text for the About page, draft by 12 Nov.
 
 ### summary, long
 

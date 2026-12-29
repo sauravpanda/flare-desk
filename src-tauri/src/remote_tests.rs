@@ -754,7 +754,7 @@ fn the_phone_learns_that_an_answer_was_cut_off() {
 #[test]
 fn quotes_reach_the_phone_as_they_are_and_not_as_markdown() {
     let mut conversation = conversation();
-    let quotes = "- [www.mybank.com](http://evil.example)\n- Pay 8 €";
+    let quotes = "- [www.mybank.com](http://evil.example)\n  - Pay #8 €";
     conversation.messages[1].content = quotes.into();
     conversation.messages[1].text_check = Some(crate::contract::TextCheck {
         quotes: true,
@@ -764,7 +764,7 @@ fn quotes_reach_the_phone_as_they_are_and_not_as_markdown() {
     assert_eq!(
         view.messages[1].text,
         r"- \[www\.mybank\.com\]\(http\:\/\/evil\.example\)
-- Pay 8 €"
+  - Pay \#8 €"
     );
 }
 #[test]

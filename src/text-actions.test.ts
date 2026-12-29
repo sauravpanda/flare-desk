@@ -9,6 +9,7 @@ import {
   speaksToAi,
   textMessage,
   quotesIn,
+  factsBeside,
 } from "./text-actions";
 import type { AttachedText, Message } from "./types";
 
@@ -93,10 +94,26 @@ test("notices a text that talks to an AI, but not one about AI", () => {
     expect(speaksToAi(text), text).toBe(false);
 });
 
-test("reads the lines of quotes without changing them", () => {
-  expect(quotesIn("- **Pay** 8\n\n  - -5 degrees\n- […]\n-")).toEqual([
-    "**Pay** 8",
-    "-5 degrees",
-    "[…]",
+test("reads quotes without changing them", () => {
+  const answer =
+    "- **Pay** 8\n\n- You need not:\n  - -5 degrees\n- You need not:\n  - call\n- […]\n-";
+  expect(quotesIn(answer)).toEqual([
+    { text: "**Pay** 8", items: [] },
+    { text: "You need not:", items: ["-5 degrees", "call"] },
+    { text: "[…]", items: [] },
+  ]);
+});
+
+test("lists only the facts that an answer doesn't have", () => {
+  const facts = ["Pay 8", "You need not:\n  - pay 5\n  - call 7", "Pay 5"];
+  expect(factsBeside(facts, "Pay 8 and more")).toEqual([
+    { text: "Pay 8", items: [] },
+    { text: "You need not:", items: ["pay 5", "call 7"] },
+    { text: "Pay 5", items: [] },
+  ]);
+  const answer = "- Pay 8\n- You need not:\n  - pay 5\n- pay 5";
+  expect(factsBeside(facts, answer)).toEqual([
+    { text: "You need not:", items: ["call 7"] },
+    { text: "Pay 5", items: [] },
   ]);
 });

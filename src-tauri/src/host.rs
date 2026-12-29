@@ -306,6 +306,9 @@ impl Host {
             keep_authors(&mut input.conversation, snapshot);
         }
         text_actions::show_all(&mut input.conversation);
+        if remote.is_none() {
+            check_texts(&mut input.conversation, snapshot);
+        }
         let asked = question(&input.conversation).map(|i| &input.conversation.messages[i]);
         let retried = snapshot
             .tasks
@@ -2216,8 +2219,17 @@ fn keep_authors(c: &mut Conversation, snapshot: &Snapshot) {
         m.mail = known.and_then(|k| k.mail.clone());
         m.text_check = known.and_then(|k| k.text_check.clone());
     }
-    // The page may have sent another text or answer than the stored one.
-    text_actions::check_again(c);
+}
+/// Checks the answers about texts again, because the page may have sent another
+/// text or answer than the stored one. For the stored text, what was found out
+/// about it then stays.
+fn check_texts(c: &mut Conversation, snapshot: &Snapshot) {
+    let stored = snapshot.conversations.iter().find(|s| s.id == c.id);
+    let stored = stored.map_or(&[][..], |s| &s.messages);
+    text_actions::check_again(c, |id, text| {
+        let same = |m: &Message| m.context.as_ref().is_some_and(|c| c["text"] == *text);
+        stored.iter().any(|m| m.id == id && same(m))
+    });
 }
 /// Where the user's latest typed message is; the host's notes are not theirs.
 fn question(c: &Conversation) -> Option<usize> {

@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import Markdown, { type Components } from "react-markdown";
 import MailUsed from "./MailUsed";
+import { Quotes } from "./Quotes";
 import { TextAnswer } from "./TextAnswer";
 import { quotesIn } from "./text-actions";
 import { HostNote, ToolCalls, ToolResult } from "./ToolActivity";
@@ -236,11 +237,7 @@ const MessageItem = memo(
             {m.role === "assistant" && <span>LOCAL</span>}
           </div>
           {m.textCheck?.quotes && m.content && (
-            <ul className="markdown quotes">
-              {quotesIn(m.content).map((quote, at) => (
-                <li key={at}>{quote}</li>
-              ))}
-            </ul>
+            <Quotes quotes={quotesIn(m.content)} className="markdown quotes" />
           )}
           {(m.content ? !m.textCheck?.quotes : !calls.length) && (
             <div className="markdown">

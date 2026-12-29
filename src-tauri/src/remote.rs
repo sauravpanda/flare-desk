@@ -437,10 +437,11 @@ fn message(m: &Message) -> RemoteMessage {
 /// hide where a link goes.
 fn unmarked(quotes: &str) -> String {
     let line = |line: &str| {
-        let (item, text) = match line.strip_prefix("- ") {
-            Some(text) => ("- ", text),
-            None => ("", line),
-        };
+        let marks = ["- ", "  - "].into_iter();
+        let (item, text) = marks
+            .filter_map(|mark| Some((mark, line.strip_prefix(mark)?)))
+            .next()
+            .unwrap_or(("", line));
         let mut shown = String::from(item);
         for c in text.chars() {
             if c.is_ascii_punctuation() {

@@ -4263,16 +4263,28 @@ async fn a_page_cant_change_an_answer_that_is_called_word_for_word() {
     settled(&host, &task.id).await;
     let stored = host.snapshot().unwrap().conversations[0].clone();
     assert!(stored.messages[1].text_check.as_ref().unwrap().exact);
-    for changed in [None, Some("answer"), Some("text")] {
+    for changed in [None, Some("answer"), Some("text"), Some("hidden")] {
         let mut c = stored.clone();
         match changed {
             Some("answer") => c.messages[1].content = "- The parcel is lost.".into(),
+            // Shown as "ki osk" or "kiosk", depending on the font.
+            Some("hidden") => {
+                c.messages[1].content = c.messages[1].content.replace("ki", "ki\u{200b}");
+            }
             Some(_) => c.messages[0].context.as_mut().unwrap()["text"] = "Hello.".into(),
             None => {}
         }
-        keep_authors(&mut c, &host.snapshot().unwrap());
+        let mut snapshot = host.snapshot().unwrap();
+        // As an older version may have found it.
+        let old = snapshot.conversations[0].messages[1].text_check.as_mut();
+        old.unwrap().facts = vec!["Old.".into()];
+        keep_authors(&mut c, &snapshot);
+        text_actions::show_all(&mut c);
+        check_texts(&mut c, &snapshot);
         let check = c.messages[1].text_check.as_ref().unwrap();
         assert_eq!(check.exact, changed.is_none(), "{changed:?}");
+        let kept = check.facts == ["Old."];
+        assert_eq!(kept, changed != Some("text"), "{changed:?}");
     }
 }
 #[tokio::test]

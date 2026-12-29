@@ -156,7 +156,8 @@ pub struct TextCheck {
     pub left_out: bool,
     /// The text that the model did get still seems to give such orders.
     pub suspicious: bool,
-    /// The text's own sentences with a number or a weekday.
+    /// The text's own sentences with a number or a weekday. Those of a list follow
+    /// the line that introduces them, each as "\n  - " and the sentence.
     pub facts: Vec<String>,
 }
 /// An email that the model read, as Gmail names it.

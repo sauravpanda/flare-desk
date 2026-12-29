@@ -74,8 +74,9 @@ async fn live_text_probe() {
                 }
             }
             for fact in &check.facts {
-                if !answer.content.contains(fact) {
-                    report += &format!("> - {fact}\n");
+                let lines = fact.lines().filter(|line| !answer.content.contains(line));
+                for line in lines {
+                    report += &format!("> - {line}\n");
                 }
             }
             report += "\n";
