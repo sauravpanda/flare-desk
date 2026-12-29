@@ -216,13 +216,27 @@ export default function App() {
       setTextDraft((before) => ({ ...before, ...change })),
     [],
   );
-  const textCapture = useTextCapture(textDraft, changeText);
+  const showShared = useCallback(() => {
+    setTextError("");
+    setTextOpen(true);
+  }, []);
+  const textCapture = useTextCapture(
+    textDraft,
+    changeText,
+    // Not over the setup or another dialog.
+    !!host.snapshot &&
+      !onboarding &&
+      !(needsModel && !setupDone) &&
+      !showSettings &&
+      !noteDraft,
+    showShared,
+  );
   const ownText = useMemo(() => attachedText(messages), [messages]);
   const askText = useCallback(() => textarea.current?.focus(), []);
   const reuseText = useCallback(() => {
     if (!ownText) return;
     const { text, source, action = "summary", say = "" } = ownText;
-    setTextDraft({ text, source, action, say, missing: "" });
+    setTextDraft({ text, source, action, say, missing: "", shared: null });
     setTextError("");
     setTextOpen(true);
   }, [ownText]);
@@ -487,6 +501,7 @@ export default function App() {
   function openText(known: Partial<TextDraft>) {
     setTextDraft((before) => ({ ...before, ...known }));
     setTextError("");
+    textCapture.check();
     setTextOpen(true);
   }
   /** Always a new conversation: the model then sees only this text. */
@@ -503,6 +518,7 @@ export default function App() {
         retryOf: null,
         grantId: null,
       });
+      textCapture.sent(textDraft.shared);
       setError("");
       setActiveId(id);
       setTextOpen(false);

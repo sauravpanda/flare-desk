@@ -77,6 +77,10 @@ export function TextActionsDialog({
     // The question goes away, and the screen would stay far below the text.
     title.current?.focus();
   }
+  function discardShared() {
+    capture.discardShared();
+    title.current?.focus();
+  }
   function close() {
     capture.clearError();
     onClose();
@@ -84,7 +88,8 @@ export function TextActionsDialog({
   async function paste() {
     // iOS asks first. Without a text, the field is there for the usual way.
     const text = await navigator.clipboard.readText().catch(() => "");
-    if (text.trim()) onChange({ text, source: "pasted", missing: "" });
+    if (text.trim())
+      onChange({ text, source: "pasted", missing: "", shared: null });
     else field.current?.focus();
   }
   return (
@@ -165,6 +170,7 @@ export function TextActionsDialog({
         {waiting && (
           <div className="text-waiting">
             <p ref={question} tabIndex={-1}>
+              {waiting.shared && "Another app shared a text. "}
               You already have a text here. What should happen with the new one?
             </p>
             <blockquote>{waiting.text}</blockquote>
@@ -208,14 +214,25 @@ export function TextActionsDialog({
             onChange={(e) =>
               onChange({
                 text: e.target.value,
-                // A new text has nothing missing.
-                ...(e.target.value.trim() ? {} : { missing: "" }),
+                // A new text has nothing missing. The host still has a shared
+                // one, which comes again next time.
+                ...(e.target.value.trim()
+                  ? {}
+                  : { source: "pasted", missing: "", shared: null }),
               })
             }
             aria-invalid={over > 0}
             aria-describedby={over > 0 ? limitId : undefined}
           />
         </label>
+        {draft.shared?.alone && !waiting && (
+          <div className="text-shared">
+            <p>Another app shared this text.</p>
+            <button type="button" className="secondary" onClick={discardShared}>
+              Don’t use it
+            </button>
+          </div>
+        )}
         {draft.missing && (
           <p className="text-missing" role="status">
             {draft.missing}

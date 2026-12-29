@@ -21,6 +21,10 @@ private enum Source {
   case photos
 }
 
+private struct Inbox: Encodable {
+  let path: String?
+}
+
 private enum Stopped: String {
   case cancelled
   case noCamera = "no-camera"
@@ -176,6 +180,15 @@ class CapturePlugin: Plugin {
 
   @objc public func scan(_ invoke: Invoke) { start(invoke, .camera) }
   @objc public func photos(_ invoke: Invoke) { start(invoke, .photos) }
+
+  /// Where the share extension leaves texts, if this build has one.
+  @objc public func inbox(_ invoke: Invoke) {
+    let group = Bundle.main.object(forInfoDictionaryKey: "FlareAppGroup") as? String
+    let container = group.flatMap {
+      FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: $0)
+    }
+    invoke.resolve(Inbox(path: container?.appendingPathComponent("Shared").path))
+  }
 
   private func start(_ invoke: Invoke, _ source: Source) {
     DispatchQueue.main.async {
