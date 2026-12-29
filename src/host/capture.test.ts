@@ -21,7 +21,7 @@ it("exists only in the app on an iPhone or iPad", () => {
 });
 it("returns the text, or that the user cancelled", async () => {
   const { scanText, textFromPhoto } = captureFor(true, iphone)!;
-  const captured = { text: "Milk 1.20", truncated: false };
+  const captured = { text: "Milk 1.20", truncated: false, empty: 0 };
   invoke.mockResolvedValueOnce(captured).mockResolvedValueOnce(null);
   await expect(scanText()).resolves.toEqual(captured);
   await expect(textFromPhoto()).resolves.toBe("cancelled");

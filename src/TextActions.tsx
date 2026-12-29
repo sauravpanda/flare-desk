@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef } from "react";
-import { ArrowRight, ClipboardPaste, X } from "lucide-react";
+import { ArrowRight, ClipboardPaste, Images, ScanText, X } from "lucide-react";
 import { MAX_CONTEXT_CHARS } from "./browser-context";
 import {
   MAX_SAY_CHARS,
@@ -7,6 +7,7 @@ import {
   textActions,
   type TextDraft,
 } from "./text-actions";
+import type { TextCapture } from "./text-capture";
 import type { TextAction } from "./types";
 
 /** The ways to start with a text, on the phone's empty chat. */
@@ -40,6 +41,7 @@ export function TextActionsDialog({
   onDevice,
   busy,
   error,
+  capture,
   onChange,
   onStart,
   onClose,
@@ -51,6 +53,7 @@ export function TextActionsDialog({
   busy: boolean;
   /** Why the host refused it. */
   error: string;
+  capture: TextCapture;
   onChange: (change: Partial<TextDraft>) => void;
   onStart: () => void;
   onClose: () => void;
@@ -62,10 +65,26 @@ export function TextActionsDialog({
     dialog.current?.showModal();
   }, []);
   const over = overLimit(draft.text);
+  const { reading, waiting } = capture;
+  const question = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    if (waiting) question.current?.focus();
+  }, [waiting]);
+  const canPaste = !draft.text && !!navigator.clipboard?.readText;
+  const title = useRef<HTMLHeadingElement>(null);
+  function decide(choice: "add" | "replace" | "discard") {
+    capture.decide(choice);
+    // The question goes away, and the screen would stay far below the text.
+    title.current?.focus();
+  }
+  function close() {
+    capture.clearError();
+    onClose();
+  }
   async function paste() {
     // iOS asks first. Without a text, the field is there for the usual way.
     const text = await navigator.clipboard.readText().catch(() => "");
-    if (text.trim()) onChange({ text, source: "pasted" });
+    if (text.trim()) onChange({ text, source: "pasted", missing: "" });
     else field.current?.focus();
   }
   return (
@@ -75,7 +94,7 @@ export function TextActionsDialog({
       aria-labelledby="text-dialog-title"
       onCancel={(e) => {
         e.preventDefault();
-        onClose();
+        close();
       }}
     >
       <form
@@ -85,25 +104,99 @@ export function TextActionsDialog({
         }}
       >
         <div className="dialog-heading">
-          <h2 id="text-dialog-title">Your text</h2>
+          <h2 ref={title} id="text-dialog-title" tabIndex={-1}>
+            Your text
+          </h2>
           <button
             type="button"
             className="icon-button"
             aria-label="Close"
-            onClick={onClose}
+            onClick={close}
           >
             <X size={20} />
           </button>
         </div>
-        {!draft.text && !!navigator.clipboard?.readText && (
+        {(canPaste || capture.available) && !waiting && (
           <div className="text-sources">
-            <button
-              type="button"
-              className="secondary"
-              onClick={() => void paste()}
-            >
-              <ClipboardPaste size={16} aria-hidden="true" /> Paste
-            </button>
+            {canPaste && (
+              <button
+                type="button"
+                className="secondary"
+                onClick={() => void paste()}
+              >
+                <ClipboardPaste size={16} aria-hidden="true" /> Paste
+              </button>
+            )}
+            {capture.available && (
+              <>
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={!!reading}
+                  onClick={() => void capture.read("camera")}
+                >
+                  <ScanText size={16} aria-hidden="true" /> Scan
+                </button>
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={!!reading}
+                  onClick={() => void capture.read("photo")}
+                >
+                  <Images size={16} aria-hidden="true" /> From a photo
+                </button>
+              </>
+            )}
+          </div>
+        )}
+        {reading && (
+          <p className="dialog-intro text-reading" role="status">
+            <span className="text-spinner" aria-hidden="true" />
+            {reading === "camera"
+              ? "Reading the text of your scan…"
+              : "Reading the text of your photos…"}
+          </p>
+        )}
+        {capture.error && (
+          <p className="dialog-error" role="alert">
+            {capture.error}
+          </p>
+        )}
+        {waiting && (
+          <div className="text-waiting">
+            <p ref={question} tabIndex={-1}>
+              You already have a text here. What should happen with the new one?
+            </p>
+            <blockquote>{waiting.text}</blockquote>
+            {waiting.missing && <p>{waiting.missing}</p>}
+            {capture.tooLongToAdd && (
+              <p>
+                Together they are too long, so you would have to remove some.
+              </p>
+            )}
+            <div className="text-sources">
+              <button
+                type="button"
+                className="secondary"
+                onClick={() => decide("add")}
+              >
+                Add it below
+              </button>
+              <button
+                type="button"
+                className="secondary"
+                onClick={() => decide("replace")}
+              >
+                Replace my text
+              </button>
+              <button
+                type="button"
+                className="secondary"
+                onClick={() => decide("discard")}
+              >
+                Don’t use it
+              </button>
+            </div>
           </div>
         )}
         <label>
@@ -112,11 +205,22 @@ export function TextActionsDialog({
             ref={field}
             rows={7}
             value={draft.text}
-            onChange={(e) => onChange({ text: e.target.value })}
+            onChange={(e) =>
+              onChange({
+                text: e.target.value,
+                // A new text has nothing missing.
+                ...(e.target.value.trim() ? {} : { missing: "" }),
+              })
+            }
             aria-invalid={over > 0}
             aria-describedby={over > 0 ? limitId : undefined}
           />
         </label>
+        {draft.missing && (
+          <p className="text-missing" role="status">
+            {draft.missing}
+          </p>
+        )}
         {over > 0 && (
           <p id={limitId} className="dialog-error" role="alert">
             This text is {over.toLocaleString()}{" "}
@@ -169,6 +273,8 @@ export function TextActionsDialog({
             className="primary"
             disabled={
               busy ||
+              !!reading ||
+              !!waiting ||
               !draft.text.trim() ||
               over > 0 ||
               (draft.action === "reply" && !draft.say.trim())

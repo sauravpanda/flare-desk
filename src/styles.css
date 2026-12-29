@@ -2949,6 +2949,62 @@ html.scanning #root {
   gap: 8px;
   font-size: calc(15px + var(--larger));
 }
+.text-reading {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 12px;
+}
+.text-spinner {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  border: 2px solid var(--border-strong);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: text-spin 1s linear infinite;
+}
+@keyframes text-spin {
+  to {
+    rotate: 1turn;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .text-spinner {
+    animation-duration: 4s;
+  }
+}
+.text-waiting {
+  margin-bottom: 12px;
+  padding: 12px;
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+}
+.text-waiting p,
+.text-missing {
+  margin: 0 0 10px;
+  font-size: calc(14px + var(--larger));
+  line-height: 1.5;
+  color: var(--text);
+}
+.text-dialog h2:focus,
+.text-waiting p:focus {
+  outline: none;
+}
+.text-waiting blockquote {
+  margin: 0 0 10px;
+  padding-left: 10px;
+  border-left: 3px solid var(--border-strong);
+  max-height: 20dvh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  font-size: calc(14px + var(--larger));
+  color: var(--text-secondary);
+}
+.text-waiting .text-sources {
+  margin: 0;
+}
 .text-dialog textarea {
   resize: none;
   field-sizing: content;
