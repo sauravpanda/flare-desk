@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
   name: "tauri-plugin-capture",
-  platforms: [.macOS(.v10_13), .iOS(.v15)],
+  platforms: [.macOS(.v10_13), .iOS(.v13)],
   products: [
     .library(name: "tauri-plugin-capture", type: .static, targets: ["tauri-plugin-capture"])
   ],

@@ -12,6 +12,7 @@ struct Line: Encodable {
 }
 
 /// Finds text in pictures, on the device.
+@available(iOS 15.0, *)
 enum Reader {
   /// The longer side of a picture, in pixels. Enough for a full page of small
   /// print, and little enough for the memory of an older phone.

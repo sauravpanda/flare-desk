@@ -16,6 +16,11 @@ private struct Read: Encodable {
   var more = false
 }
 
+private enum Source {
+  case camera
+  case photos
+}
+
 private enum Stopped: String {
   case cancelled
   case noCamera = "no-camera"
@@ -26,6 +31,7 @@ private enum Stopped: String {
 
 /// One use of the camera or the photo picker. Answers once, whatever happens.
 /// Everything here but the reading itself is on the main thread.
+@available(iOS 15.0, *)
 private final class Session: NSObject, VNDocumentCameraViewControllerDelegate,
   PHPickerViewControllerDelegate, UIAdaptivePresentationControllerDelegate
 {
@@ -165,22 +171,26 @@ private final class Session: NSObject, VNDocumentCameraViewControllerDelegate,
 }
 
 class CapturePlugin: Plugin {
-  private var session: Session?
+  // A `Session`, which this can't say: Cargo alone builds this for iOS 13 too.
+  private var session: AnyObject?
 
-  @objc public func scan(_ invoke: Invoke) { start(invoke) { $0.scan() } }
-  @objc public func photos(_ invoke: Invoke) { start(invoke) { $0.pickPhotos() } }
+  @objc public func scan(_ invoke: Invoke) { start(invoke, .camera) }
+  @objc public func photos(_ invoke: Invoke) { start(invoke, .photos) }
 
-  private func start(_ invoke: Invoke, _ show: @escaping (Session) -> Void) {
+  private func start(_ invoke: Invoke, _ source: Source) {
     DispatchQueue.main.async {
       guard self.session == nil else {
         return invoke.reject(Stopped.busy.rawValue, code: Stopped.busy.rawValue)
       }
-      guard let limit = try? invoke.parseArgs(Limit.self) else {
+      guard #available(iOS 15.0, *), let limit = try? invoke.parseArgs(Limit.self) else {
         return invoke.reject(Stopped.failed.rawValue, code: Stopped.failed.rawValue)
       }
       let session = Session(invoke, characters: limit.characters) { self.session = nil }
       self.session = session
-      show(session)
+      switch source {
+      case .camera: session.scan()
+      case .photos: session.pickPhotos()
+      }
     }
   }
 }
