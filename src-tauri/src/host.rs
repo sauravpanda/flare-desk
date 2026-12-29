@@ -101,6 +101,9 @@ const NEEDS_REVIEW: &str =
 const NO_TOOLS_WITH_MAIL: &str = "The model asked for a tool instead of answering. No tools are offered with your mail, and nothing was run.";
 const MAIL_OR_FOLDER: &str = "This conversation has used your mail, so it can’t use a folder. Start a new conversation for the folder.";
 const NO_TOOLS_WITH_TEXT: &str = "The model asked for a tool instead of answering. No tools are offered with your text, and nothing was run.";
+const NO_ANSWER_ABOUT_TEXT: &str =
+    "The model gave no answer about your text. Try again, or use another model.";
+const NO_NOTE_OF_TEXT: &str = "Answers from a conversation about a text that somebody else may have written can’t be saved as notes.";
 const TEXT_OR_FOLDER: &str = "This conversation is about a text that somebody else may have written, so it can’t use a folder. Start a new conversation for the folder.";
 /// A model that an HTTP server runs doesn't say how much it can read.
 const USUAL_TEXT_CONTEXT: usize = 2048;
@@ -302,6 +305,7 @@ impl Host {
         if remote.is_none() {
             keep_authors(&mut input.conversation, snapshot);
         }
+        text_actions::show_all(&mut input.conversation);
         let asked = question(&input.conversation).map(|i| &input.conversation.messages[i]);
         let retried = snapshot
             .tasks
@@ -593,6 +597,9 @@ impl Host {
         if uses_mail(&store.snapshot_of(conversation_id)?.tasks, conversation_id) {
             return Err(NO_NOTE_OF_MAIL.into());
         }
+        if text_actions::latest(&c).is_some() {
+            return Err(NO_NOTE_OF_TEXT.into());
+        }
         let (answer, question, sources) = answer_in(&c, message_id)?;
         let answered = c.messages.iter().find(|m| m.id == message_id);
         let partly = answered.and_then(|m| m.partly_read.as_deref());
@@ -654,6 +661,9 @@ impl Host {
             );
         }
         let mut c = store.conversation(&input.conversation_id)?;
+        if text_actions::latest(&c).is_some() {
+            return Err(NO_NOTE_OF_TEXT.into());
+        }
         let (_, _, sources) = answer_in(&c, &input.message_id)?;
         let grant = source_grant(&store, &c, &input.message_id, &input.grant_id, &sources)?;
         if grant.id != input.grant_id {
@@ -1367,6 +1377,7 @@ impl Host {
         fn answer_of(c: &mut Conversation) -> &mut Message {
             c.messages.last_mut().expect("the answer is there")
         }
+        let (mut wrote, mut asked_for_tool) = (false, false);
         for (at, step) in steps.into_iter().enumerate() {
             let answer = answer_of(c);
             let before = answer.content.len();
@@ -1385,21 +1396,28 @@ impl Host {
             // Nothing was offered, so a call is the model's mistake. What it
             // wrote besides is still an answer.
             let called = answer.tool_calls.take().is_some();
-            if answer.cut_off && of > 1 {
-                let end = answer.content.trim_end().len();
-                answer.content.truncate(end);
-                answer.content.push_str(text_actions::CUT_MARK);
+            let own = !answer.content[before..].trim().is_empty();
+            wrote |= own;
+            asked_for_tool |= called;
+            if of > 1 && (answer.cut_off || called || !own) {
+                text_actions::mark_gap(action, &mut answer.content, before);
             }
             answer.cut_off |= was_cut;
             if let Some(action) = action {
                 text_actions::tidy(action, &mut answer.content, before, at as u32 + 1 < of);
             }
-            if called && answer.content.trim().is_empty() {
-                task.error = Some(NO_TOOLS_WITH_TEXT.into());
-                self.persist(task, c, Some(Status::Failed), "finished")?;
-                if task.state != Status::Cancelling {
-                    return Ok(Flow::Done);
-                }
+        }
+        if !wrote {
+            answer_of(c).content.clear();
+            let error = if asked_for_tool {
+                NO_TOOLS_WITH_TEXT
+            } else {
+                NO_ANSWER_ABOUT_TEXT
+            };
+            task.error = Some(error.into());
+            self.persist(task, c, Some(Status::Failed), "finished")?;
+            if task.state != Status::Cancelling {
+                return Ok(Flow::Done);
             }
         }
         Ok(Flow::Continue)

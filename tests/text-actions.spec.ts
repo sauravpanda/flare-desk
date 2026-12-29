@@ -402,3 +402,78 @@ test("the desktop's empty chat stays as it was", async ({ page }) => {
   await expect(button(page, /Bring a little clarity/)).toBeVisible();
   await expect(button(page, /^Summarise/)).toHaveCount(0);
 });
+
+test("an answer that was stopped in its last part says so", async ({
+  page,
+}) => {
+  const phone = new Phone(page);
+  await phone.open();
+  await phone.start("Summarise");
+  phone.write("- One", "cancelled", { parts: { part: 5, of: 5 } });
+  await expect(page.getByText(/stopped at the last of 5 parts/)).toBeVisible();
+  await expect(page.getByText(/Flare read it in/)).toHaveCount(0);
+});
+
+test("on the desktop, a conversation about a text gets no folder", async ({
+  browser,
+}) => {
+  const page = await browser.newPage({
+    userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)",
+    viewport: { width: 1280, height: 800 },
+  });
+  const phone = new Phone(page);
+  const message = (id: string, role: string, more = {}) => ({
+    id,
+    role,
+    content: `From ${id}`,
+    ...more,
+  });
+  const context = { kind: "text", source: "pasted", text: letter };
+  phone.snapshot.grants = [
+    { id: "g1", label: "Papers", root: "/papers", device: "phone" },
+  ];
+  phone.snapshot.conversations = [
+    ["plain", {}],
+    ["text", { context }],
+  ].map(([id, more]) => ({
+    id,
+    title: `About ${id}`,
+    updatedAt: 1,
+    messages: [
+      message(`${id}-question`, "user", more as object),
+      message(`${id}-answer`, "assistant"),
+    ],
+  }));
+  // Both used the folder's grant before, as after an import.
+  phone.snapshot.tasks = ["plain", "text"].map((id) => ({
+    id: `task-${id}`,
+    ownerDevice: "phone",
+    conversationId: id,
+    assistantId: `${id}-answer`,
+    grantId: "g1",
+    settings: phone.snapshot.settings,
+    retryOf: null,
+    attempt: 1,
+    state: "completed",
+    budget: { toolCalls: 0 },
+    cancellation: "none",
+    needsReview: false,
+    error: null,
+  }));
+  await phone.open();
+  const note = button(page, "Save as note");
+  const chip = button(page, "Stop sharing Papers");
+  await page.getByText("About plain").first().click();
+  await expect(note).toBeVisible();
+  await expect(chip).toBeVisible();
+  await page.getByText("About text").first().click();
+  await expect(page.getByText("From text-answer")).toBeVisible();
+  await expect(note).toHaveCount(0);
+  await expect(chip).toHaveCount(0);
+  await expect(button(page, "Share folder")).toHaveCount(0);
+  await page.getByLabel("Message Flare").fill("And now?");
+  await button(page, "Send message").click();
+  await expect.poll(() => phone.submits.length).toBe(1);
+  expect(phone.submits[0].grantId).toBeNull();
+  await page.close();
+});

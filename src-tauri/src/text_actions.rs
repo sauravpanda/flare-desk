@@ -76,6 +76,37 @@ pub fn valid(context: &Value) -> bool {
                 .is_some_and(|say| !say.trim().is_empty() && short(say, MAX_SAY_CHARS)),
         }
 }
+/// Removes what the user can't see from attached texts, before they are stored,
+/// shown or read by a model.
+pub fn show_all(c: &mut Conversation) {
+    if latest(c).is_none() {
+        return;
+    }
+    c.title = shown(&c.title);
+    for m in &mut c.messages {
+        let Some(context) = m.context.as_mut().filter(|c| c["kind"] == "text") else {
+            continue;
+        };
+        for key in ["text", "say"] {
+            if let Some(Value::String(text)) = context.get_mut(key) {
+                *text = shown(text);
+            }
+        }
+        // It repeats what the reply should say.
+        m.content = shown(&m.content);
+    }
+}
+fn shown(text: &str) -> String {
+    let plain = |c| match c {
+        '\t' => Some(' '),
+        '\r' | '\u{85}' | '\u{2028}' | '\u{2029}' => Some('\n'),
+        c => (!crate::capture::invisible(c)).then_some(c),
+    };
+    text.replace("\r\n", "\n")
+        .chars()
+        .filter_map(plain)
+        .collect()
+}
 /// The latest text in the conversation.
 pub fn latest(c: &Conversation) -> Option<Attached<'_>> {
     c.messages.iter().rev().find_map(attached)
@@ -178,8 +209,18 @@ pub fn prompt(action: TextAction, text: &str, say: &str) -> String {
     };
     with_text(text, &ask)
 }
-/// Where the reply about one of several parts reached its length limit.
-pub const CUT_MARK: &str = " […]";
+/// Marks where the reply about one of several parts, which starts at `from`,
+/// reached its length limit or never came.
+pub fn mark_gap(action: Option<TextAction>, answer: &mut String, from: usize) {
+    let end = from.max(answer.trim_end().len());
+    answer.truncate(end);
+    if !answer[from..].trim().is_empty() {
+        answer.push(' ');
+    } else if action == Some(TextAction::Summary) {
+        answer.push_str("- ");
+    }
+    answer.push_str("[…]");
+}
 /// What the user asks about the text in the chat.
 pub fn question(text: &str, asked: &str) -> String {
     with_text(text, asked)

@@ -40,14 +40,16 @@ export function TextAnswer({
       <p>
         <AlertTriangle size={12} aria-hidden="true" />
         <span>
-          {interrupted && parts && parts.part < parts.of
-            ? `This stopped at part ${parts.part} of ${parts.of}, so the rest of your text is missing here. `
-            : parts
+          {!parts
+            ? ""
+            : !interrupted
               ? `Your text was long, so Flare read it in ${parts.of} parts. `
-              : ""}
+              : parts.part < parts.of
+                ? `This stopped at part ${parts.part} of ${parts.of}, so the rest of your text is missing here. `
+                : `This stopped at the last of ${parts.of} parts, so the end of your text may be missing here. `}
           {parts &&
             message.content.includes(cutMark) &&
-            `At ${cutMark} an answer got too long and was cut, so something is missing there. `}
+            `At ${cutMark} the model’s answer was cut or didn’t come, so something is missing there. `}
           Small models make mistakes. Check this against your text.
           {action === "reply" && " It’s only a draft: Flare doesn’t send it."}
         </span>

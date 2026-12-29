@@ -237,6 +237,7 @@ pub fn import(store: &mut Store, file: Export) -> Result<ImportReport, String> {
     for c in file.conversations.iter().rev() {
         let mut c = c.clone();
         detach_messages(&mut c);
+        crate::text_actions::show_all(&mut c);
         if forget_mail(&mut c, &file.tasks) {
             used_mail.insert(c.id.clone());
         }

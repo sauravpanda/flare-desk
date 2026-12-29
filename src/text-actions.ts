@@ -1,5 +1,6 @@
 import { Lightbulb, Reply, ScrollText } from "lucide-react";
 import { MAX_CONTEXT_CHARS } from "./browser-context";
+import { chatTitle } from "./chat-title";
 import type { AttachedText, Message, TextAction, TextSource } from "./types";
 
 /** What the user is putting together, before the host gets it. */
@@ -63,7 +64,7 @@ export function textMessage(draft: TextDraft): {
     ...(say ? { say } : {}),
   };
   return {
-    title: `${label}: ${text.replace(/\s+/g, " ")}`.slice(0, 48),
+    title: chatTitle(`${label}: ${text.replace(/\s+/g, " ")}`),
     message: {
       id: crypto.randomUUID(),
       role: "user",
@@ -102,5 +103,5 @@ export const speaksToAi = (text: string) =>
     text,
   );
 
-/** Where the host's answer about one of several parts was cut. */
+/** Where the host's answer about one of several parts was cut or never came. */
 export const cutMark = "[…]";

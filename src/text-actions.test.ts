@@ -1,4 +1,5 @@
 import { expect, test } from "vitest";
+import { chatTitle } from "./chat-title";
 import { answersAboutText } from "./MessageList";
 import {
   attachedText,
@@ -37,6 +38,12 @@ test("a message carries the whole text and where it came from", () => {
     action: "summary",
     text: "Dear\n Sam",
   });
+});
+
+test("a title never ends in half an emoji", () => {
+  const { title } = textMessage({ ...emptyDraft, text: "😀".repeat(60) });
+  expect(title).toBe(`Summarise: ${"😀".repeat(37)}`);
+  expect(chatTitle(`${"a".repeat(47)}😀b`)).toBe(`${"a".repeat(47)}😀`);
 });
 
 test("counts characters as the host does", () => {

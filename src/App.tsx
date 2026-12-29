@@ -52,6 +52,7 @@ import { defaults } from "./types";
 import type { Conversation, Message, Settings, PageContext } from "./types";
 import { isExtension } from "./browser-context";
 import Companion, { PlaceSwitch, type Place } from "./Companion";
+import { chatTitle } from "./chat-title";
 import ContextAttachment from "./ContextAttachment";
 import GmailAccount from "./GmailAccount";
 import Onboarding from "./Onboarding";
@@ -236,7 +237,8 @@ export default function App() {
     .filter((t) => t.conversationId === activeId && !t.limited && !t.remote)
     .at(-1);
   // Questions about mail: turned on here, or on for this conversation's last
-  // task. One that has used mail never gets a folder again.
+  // task. One that has used mail never gets a folder again, and neither does one
+  // about a text that somebody else may have written.
   const [mailAccount, setMailAccount] = useState<string | null>(null);
   useEffect(() => {
     // It may have changed in Settings. A build without Gmail has no command.
@@ -258,7 +260,7 @@ export default function App() {
   const [pickedGrant, setPickedGrant] = useState<string | null>(null);
   const [choosingFolder, setChoosingFolder] = useState(false);
   const grant =
-    askMail || usedMail
+    askMail || usedMail || ownText
       ? null
       : (grants.find((g) => g.id === pickedGrant) ??
         grants.find((g) => g.id === ownTask?.grantId) ??
@@ -526,7 +528,7 @@ export default function App() {
     const id = activeId ?? crypto.randomUUID();
     const next: Conversation = {
       id,
-      title: active?.title ?? user.content.slice(0, 48),
+      title: active?.title ?? chatTitle(user.content),
       updatedAt: Date.now(),
       messages: history,
     };
@@ -1013,6 +1015,7 @@ export default function App() {
                   {desktopTools &&
                     !askMail &&
                     !usedMail &&
+                    !ownText &&
                     (grant ? (
                       <span className="folder-chip" title={grant.root}>
                         <FolderOpen size={13} aria-hidden="true" />
