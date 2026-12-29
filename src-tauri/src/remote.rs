@@ -414,7 +414,7 @@ fn message(m: &Message) -> RemoteMessage {
         id: m.id.clone(),
         role,
         text: if shown {
-            m.content.clone()
+            crate::text_actions::highlighted(m).unwrap_or_else(|| m.content.clone())
         } else {
             String::new()
         },

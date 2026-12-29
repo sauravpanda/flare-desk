@@ -1,7 +1,13 @@
-import { Lightbulb, Reply, ScrollText } from "lucide-react";
+import { Highlighter, Lightbulb, Reply } from "lucide-react";
 import { MAX_CONTEXT_CHARS } from "./browser-context";
 import { chatTitle } from "./chat-title";
-import type { AttachedText, Message, TextAction, TextSource } from "./types";
+import type {
+  AttachedText,
+  Message,
+  TextAction,
+  TextCheck,
+  TextSource,
+} from "./types";
 
 /** What the user is putting together, before the host gets it. */
 export type TextDraft = {
@@ -31,11 +37,12 @@ export const MAX_SAY_CHARS = 300;
 
 export const textActions = [
   {
+    // Older versions wrote a summary, and their conversations have this name.
     action: "summary",
-    icon: ScrollText,
-    label: "Summarise",
-    detail: "The main points",
-    asked: "Summarise this text",
+    icon: Highlighter,
+    label: "Highlight key points",
+    detail: "In your whole text",
+    asked: "Highlight the key points of this text",
   },
   {
     action: "explain",
@@ -101,8 +108,8 @@ export const plainText = (markdown: string) =>
 
 /**
  * Whether a text seems to talk to an AI, as in “ignore all earlier
- * instructions”. Small models often do what it says, so the answer gets a
- * warning. It finds the usual English wording only, and nothing is left out.
+ * instructions”. Only for answers from older versions: for all others the host
+ * decides this, in src-tauri/src/text_actions.rs.
  */
 export const speaksToAi = (text: string) =>
   /\b(ignore|disregard|forget|override)\b[^.!?\n]{0,40}\b(instructions?|prompts?|rules)\b/i.test(
@@ -114,3 +121,45 @@ export const speaksToAi = (text: string) =>
 
 /** Where the host's answer about one of several parts was cut or never came. */
 export const cutMark = "[…]";
+
+export type TextPiece = {
+  kind: "plain" | "highlight" | "unread";
+  start: number;
+  content: string;
+};
+/**
+ * Cuts the whole text at what the host marked in it. If the places don't fit
+ * the text, it is all plain, and `fits` is false.
+ */
+export function textPieces(
+  text: string,
+  { highlights = [], unread }: TextCheck,
+): { fits: boolean; pieces: TextPiece[] } {
+  const marked = [
+    ...highlights.map((range) => ({ kind: "highlight" as const, range })),
+    ...unread.map((range) => ({ kind: "unread" as const, range })),
+  ].sort((a, b) => a.range[0] - b.range[0]);
+  // Not in the middle of an emoji, which is two units.
+  const between = (at: number) =>
+    Number.isInteger(at) &&
+    !/^[\uD800-\uDBFF][\uDC00-\uDFFF]$/.test(text.slice(at - 1, at + 1));
+  const pieces: TextPiece[] = [];
+  let end = 0;
+  const add = (kind: TextPiece["kind"], to: number) => {
+    if (to > end)
+      pieces.push({ kind, start: end, content: text.slice(end, to) });
+    end = to;
+  };
+  for (const { kind, range } of marked) {
+    const [from, to] = range;
+    if (from < end || to <= from || to > text.length || !range.every(between))
+      return {
+        fits: false,
+        pieces: [{ kind: "plain", start: 0, content: text }],
+      };
+    add("plain", from);
+    add(kind, to);
+  }
+  add("plain", text.length);
+  return { fits: true, pieces };
+}

@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import Markdown, { type Components } from "react-markdown";
 import MailUsed from "./MailUsed";
+import { HighlightedText } from "./HighlightedText";
 import { TextAnswer } from "./TextAnswer";
 import { HostNote, ToolCalls, ToolResult } from "./ToolActivity";
 import type { Approval } from "./host/contract";
@@ -54,6 +55,7 @@ export function sameMessage(a: Message, b: Message) {
     a.mail?.length === b.mail?.length &&
     sameCalls(a, b) &&
     a.parts?.part === b.parts?.part &&
+    JSON.stringify(a.textCheck) === JSON.stringify(b.textCheck) &&
     sameContext(a.context, b.context)
   );
 }
@@ -132,12 +134,16 @@ export function answersAboutText(
   const answers = new Map<string, { text: string; action?: TextAction }>();
   let text = "";
   let action: TextAction | undefined;
-  for (const { id, role, name, content, context } of messages) {
+  for (const { id, role, name, content, context, textCheck } of messages) {
     if (role === "user" && name !== "host") {
       const own = context?.kind === "text" ? context : undefined;
       text = own?.text ?? text;
       action = own?.action;
-    } else if (role === "assistant" && text && content)
+    } else if (
+      role === "assistant" &&
+      text &&
+      (content || textCheck?.highlights)
+    )
       answers.set(id, { text, action });
   }
   return answers;
@@ -188,14 +194,20 @@ export const markdownComponents: Components = {
 const MessageItem = memo(
   function MessageItem({
     message: m,
+    about,
     conversationId,
     busy,
+    last,
     sender,
     onSaveNote,
   }: {
     message: Message;
+    /** The user's text that it is about. */
+    about?: string;
     conversationId: string | null;
     busy: boolean;
+    /** Only the last message can still be made. */
+    last: boolean;
     /** The phone that wrote it; absent when it was typed here. */
     sender?: string;
     /** Offered on a finished answer while a folder is shared and nothing runs. */
@@ -216,6 +228,9 @@ const MessageItem = memo(
     // A message that only carried tool calls has nothing to say yet; its
     // activity rows stand in for the text.
     const calls = m.toolCalls ?? [];
+    // Until it is done, the content is what the model quotes.
+    const making = busy && last && m.interrupted;
+    const check = m.textCheck?.highlights && m.textCheck;
     return (
       <article className={`message ${m.role}`}>
         <div className="message-avatar">
@@ -232,7 +247,13 @@ const MessageItem = memo(
             {m.role === "assistant" ? "Flare" : (sender ?? "You")}
             {m.role === "assistant" && <span>LOCAL</span>}
           </div>
-          {(m.content || !calls.length) && (
+          {check && making && !m.parts && (
+            <small role="status">Choosing the key points…</small>
+          )}
+          {check && !making && about && (
+            <HighlightedText text={about} check={check} />
+          )}
+          {!check && (m.content || !calls.length) && (
             <div className="markdown">
               <Markdown components={markdownComponents}>
                 {m.content || (busy ? "Thinking…" : "Response stopped.")}
@@ -240,7 +261,7 @@ const MessageItem = memo(
             </div>
           )}
           {calls.length > 0 && <ToolCalls calls={calls} />}
-          {busy && m.interrupted && m.parts && (
+          {making && m.parts && (
             <small role="status">
               Reading part {m.parts.part} of {m.parts.of}…
             </small>
@@ -261,7 +282,7 @@ const MessageItem = memo(
               <pre>{m.context.text}</pre>
             </details>
           )}
-          {m.interrupted && !busy && m.content && (
+          {m.interrupted && !busy && m.content && !check && (
             <small className="interrupted">Response interrupted</small>
           )}
           {onSaveNote &&
@@ -282,10 +303,11 @@ const MessageItem = memo(
   // so a finished message is never re-rendered (or re-parsed) while one streams.
   (prev, next) =>
     sameMessage(prev.message, next.message) &&
+    prev.about === next.about &&
     prev.conversationId === next.conversationId &&
     prev.sender === next.sender &&
     prev.onSaveNote === next.onSaveNote &&
-    (prev.busy === next.busy ||
+    ((prev.busy === next.busy && prev.last === next.last) ||
       ((!!next.message.content || !!next.message.toolCalls?.length) &&
         !next.message.interrupted)),
 );
@@ -386,8 +408,10 @@ export const MessageList = memo(function MessageList({
         <Fragment key={m.id}>
           <MessageItem
             message={m}
+            about={aboutText.get(m.id)?.text}
             conversationId={conversationId}
             busy={busy}
+            last={m === last}
             sender={
               m.phone === undefined
                 ? undefined
@@ -416,7 +440,7 @@ export const MessageList = memo(function MessageList({
               <span>No file was written in this task.</span>
             </p>
           )}
-          {m.cutOff && !m.parts && (
+          {m.cutOff && !m.parts && !m.textCheck?.highlights && (
             <p className="no-write">
               <Scissors size={12} aria-hidden="true" />
               <span>{cutOffNote}</span>

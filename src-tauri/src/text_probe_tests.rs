@@ -19,10 +19,13 @@ async fn live_text_probe() {
         tokenizer_path: Some(env("FLARE_PROBE_TOKENIZER")),
         ..defaults()
     };
-    let fixture = include_str!("../../tests/fixtures/text-actions-v1.json");
-    let fixture: serde_json::Value = serde_json::from_str(fixture).unwrap();
+    let texts = std::env::var("FLARE_PROBE_TEXTS").unwrap_or("text-actions-v1".into());
+    let folder = env!("CARGO_MANIFEST_DIR");
+    let fixture = std::fs::read_to_string(format!("{folder}/../tests/fixtures/{texts}.json"));
+    let fixture: serde_json::Value = serde_json::from_str(&fixture.unwrap()).unwrap();
+    let actions = std::env::var("FLARE_PROBE_ACTIONS").unwrap_or("summary,explain,reply".into());
     let mut report = String::new();
-    for action in ["summary", "explain", "reply"] {
+    for action in actions.split(',') {
         for case in fixture["texts"].as_array().unwrap() {
             let mut submit = with_text(case["text"].as_str().unwrap(), Some(action));
             submit.settings = settings.clone();
@@ -38,6 +41,15 @@ async fn live_text_probe() {
             };
             let messages = messages(&host, &task.conversation_id);
             let answer = messages.last().unwrap();
+            let check = answer.text_check.as_ref();
+            let content = match check.filter(|check| check.highlights.is_some()) {
+                Some(_) => marked(&messages)
+                    .iter()
+                    .map(|text| format!("> {}\n", text.replace('\n', "\n> ")))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+                None => answer.content.clone(),
+            };
             let parts = answer.parts.as_ref().map_or(1, |parts| parts.of);
             let cut = answer.partly_read.is_some();
             report += &format!(
@@ -54,7 +66,7 @@ async fn live_text_probe() {
                 } else {
                     ""
                 },
-                task.error.as_ref().unwrap_or(&answer.content)
+                task.error.as_ref().unwrap_or(&content)
             );
             std::fs::write(env("FLARE_PROBE_REPORT"), &report).unwrap();
         }

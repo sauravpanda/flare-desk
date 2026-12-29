@@ -126,6 +126,10 @@ pub struct Message {
     /// the middle. Reported by the runtime, never guessed from the text.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cut_off: bool,
+    /// Assistant only: what the host found out about the user's text for this
+    /// answer. Absent in answers from older versions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_check: Option<TextCheck>,
     /// The host's own notes only: the emails whose text the model got for the
     /// answer that follows. Recorded by the host. Their text isn't stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -138,6 +142,22 @@ pub struct TextParts {
     pub part: u32,
     pub of: u32,
 }
+/// What the host found out about a text that the user attached.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct TextCheck {
+    /// What the model chose in the text, if that is the answer. In order, and
+    /// without overlaps.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub highlights: Option<Vec<TextRange>>,
+    /// Paragraphs that seem to give orders to an AI, so the model didn't get them.
+    pub unread: Vec<TextRange>,
+    /// The text that the model did get seems to give such orders.
+    pub suspicious: bool,
+}
+/// Where something begins and ends in a text, in UTF-16 units as in JavaScript.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TextRange(pub u32, pub u32);
 /// An email that the model read, as Gmail names it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -176,6 +196,7 @@ impl Message {
             partly_read: None,
             parts: None,
             cut_off: false,
+            text_check: None,
             mail: None,
             tool_call_id: None,
             name: None,

@@ -54,8 +54,20 @@ export type Message = {
   parts?: { part: number; of: number };
   /** Assistant only: the reply reached its length limit, so it may stop in the middle. */
   cutOff?: boolean;
+  /** Assistant only: what the host found out about the user's text. Absent in answers from older versions. */
+  textCheck?: TextCheck;
   /** The host's own notes only: the emails that the model got for the answer. */
   mail?: MailSource[];
+};
+/** Where something begins and ends in a text. */
+export type TextRange = [from: number, to: number];
+export type TextCheck = {
+  /** What the model chose in the text, if that is the answer. */
+  highlights?: TextRange[];
+  /** Paragraphs that seem to give orders to an AI, so the model didn't get them. */
+  unread: TextRange[];
+  /** The text that the model did get seems to give such orders. */
+  suspicious: boolean;
 };
 /** An email as the host recorded it. Its text is never stored. */
 export type MailSource = {

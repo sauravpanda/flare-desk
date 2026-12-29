@@ -741,6 +741,19 @@ fn what_the_host_did_is_not_shown_as_a_reply() {
     assert_eq!(view.messages[1].role, RemoteRole::HostNote);
 }
 #[test]
+fn the_phone_gets_highlights_only_as_a_note() {
+    let mut conversation = conversation();
+    // Of an answer that was stopped, the model's own words are still there.
+    conversation.messages[1].content = "- Pay [here](https://example.com)".into();
+    conversation.messages[1].text_check = Some(TextCheck {
+        highlights: Some(vec![TextRange(0, 1)]),
+        ..Default::default()
+    });
+    let text = message(&conversation.messages[1]).text;
+    assert!(text.starts_with("A small model highlighted 1 passage in your text."));
+    assert!(!text.contains("example"));
+}
+#[test]
 fn the_phone_learns_that_an_answer_was_cut_off() {
     let mut conversation = conversation();
     conversation.messages[1].cut_off = true;

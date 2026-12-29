@@ -306,6 +306,7 @@ impl Host {
             keep_authors(&mut input.conversation, snapshot);
         }
         text_actions::show_all(&mut input.conversation);
+        text_actions::check_again(&mut input.conversation, true);
         let asked = question(&input.conversation).map(|i| &input.conversation.messages[i]);
         let retried = snapshot
             .tasks
@@ -1171,6 +1172,7 @@ impl Host {
         } else if let Some(last) = c.messages.last_mut() {
             if last.role == "assistant" {
                 last.interrupted = true;
+                text_actions::only_note(last);
             }
         }
         let ended = if confirmed && !interrupted {
@@ -1321,8 +1323,20 @@ impl Host {
             .context_tokens
             .map_or(USUAL_TEXT_CONTEXT, |tokens| tokens as usize);
         let own = text_actions::attached(&c.messages[asked]).filter(|text| text.action.is_some());
-        let (action, steps, cut) = if let Some(text) = own {
-            let action = text.action?;
+        let about = match own {
+            Some(text) => text,
+            None => text_actions::Attached {
+                action: None,
+                ..text_actions::latest(c)?
+            },
+        };
+        let action = about.action;
+        let (read, check) = text_actions::check(about.text, action);
+        let text = text_actions::Attached {
+            text: &read.text,
+            ..about
+        };
+        let (steps, cut) = if let Some(action) = action {
             let frame = text_actions::prompt(action, "", text.say);
             let plan = text_actions::plan(&text, context, &[text_actions::SYSTEM, &frame]);
             let step = |part: &&str| TextStep {
@@ -1331,38 +1345,41 @@ impl Host {
                     "user",
                     text_actions::prompt(action, part, text.say),
                 )],
+                part: read.place(part),
             };
-            (
-                Some(action),
-                plan.parts.iter().map(step).collect(),
-                plan.cut,
-            )
+            (plan.parts.iter().map(step).collect(), plan.cut)
         } else {
-            let text = text_actions::Attached {
-                action: None,
-                ..text_actions::latest(c)?
-            };
-            let system = &task.settings.system_prompt;
+            let system = task.settings.system_prompt.clone();
             let content = c.messages[asked].content.as_str();
             let frame = text_actions::question("", content);
-            let plan = text_actions::plan(&text, context, &[system, &frame]);
+            let plan = text_actions::plan(&text, context, &[&system, &frame]);
             // The engine leaves out earlier messages if there is no room.
             let mut messages = c.messages[..asked].to_vec();
             messages.retain(|m| matches!(m.role.as_str(), "user" | "assistant"));
             for m in &mut messages {
+                text_actions::only_note(m);
                 m.context = None;
                 m.tool_calls = None;
             }
             let part = plan.parts.first().copied().unwrap_or_default();
             let question = text_actions::question(part, content);
             messages.push(Message::new("user", question));
-            let system = system.clone();
-            (None, vec![TextStep { system, messages }], plan.cut)
+            let step = TextStep {
+                system,
+                messages,
+                part: 0..part.len(),
+            };
+            (vec![step], plan.cut)
         };
         let steps: Vec<TextStep> = steps;
         let answer = c.messages.last_mut()?;
         answer.partly_read = cut.then(|| text_actions::THE_TEXT.into());
-        Some(TextSteps { action, steps })
+        answer.text_check = Some(check);
+        Some(TextSteps {
+            action,
+            steps,
+            read,
+        })
     }
     /// Gives the model one part of the text after the other. Its replies follow
     /// each other in one answer.
@@ -1371,8 +1388,15 @@ impl Host {
         task: &mut Task,
         c: &mut Conversation,
         cancel: &mut watch::Receiver<bool>,
-        TextSteps { action, steps }: TextSteps,
+        TextSteps {
+            action,
+            steps,
+            read,
+        }: TextSteps,
     ) -> Result<Flow, String> {
+        let whole = text_actions::latest(c).map_or(String::new(), |text| text.text.into());
+        let mut finder =
+            (action == Some(TextAction::Summary)).then(|| text_actions::Finder::new(read));
         let of = steps.len() as u32;
         fn answer_of(c: &mut Conversation) -> &mut Message {
             c.messages.last_mut().expect("the answer is there")
@@ -1389,6 +1413,7 @@ impl Host {
                 self.persist(task, c, None, "part")?;
             }
             let was_cut = std::mem::take(&mut answer_of(c).cut_off);
+            let part = step.part.clone();
             if let Flow::Done = self.step(task, c, cancel, Given::Text(step)).await? {
                 return Ok(Flow::Done);
             }
@@ -1396,15 +1421,28 @@ impl Host {
             // Nothing was offered, so a call is the model's mistake. What it
             // wrote besides is still an answer.
             let called = answer.tool_calls.take().is_some();
-            let own = !answer.content[before..].trim().is_empty();
+            let mut own = !answer.content[before..].trim().is_empty();
+            if let Some(finder) = &mut finder {
+                // More parts would mean too much of the text.
+                let most = if of == 1 { 5 } else { 4 };
+                own = finder.add(&answer.content[before..], &part, most);
+                answer.content.truncate(before);
+                answer.cut_off |= was_cut || !own;
+                if let Some(check) = &mut answer.text_check {
+                    check.highlights = Some(finder.highlights(&whole));
+                }
+                wrote |= own;
+                asked_for_tool |= called;
+                continue;
+            }
             wrote |= own;
             asked_for_tool |= called;
             if of > 1 && (answer.cut_off || called || !own) {
-                text_actions::mark_gap(action, &mut answer.content, before);
+                text_actions::mark_gap(&mut answer.content, before);
             }
             answer.cut_off |= was_cut;
-            if let Some(action) = action {
-                text_actions::tidy(action, &mut answer.content, before, at as u32 + 1 < of);
+            if action.is_some() {
+                text_actions::tidy(&mut answer.content, before, at as u32 + 1 < of);
             }
         }
         if !wrote {
@@ -1419,6 +1457,8 @@ impl Host {
             if task.state != Status::Cancelling {
                 return Ok(Flow::Done);
             }
+        } else if finder.is_some() {
+            text_actions::only_note(answer_of(c));
         }
         Ok(Flow::Continue)
     }
@@ -1845,6 +1885,9 @@ impl Host {
         given: Given,
     ) -> Result<Flow, String> {
         let mut messages = c.messages[..c.messages.len() - 1].to_vec();
+        // Also for a phone or a question about mail, and also if the app ended
+        // while the model was still quoting.
+        messages.iter_mut().for_each(text_actions::only_note);
         let mut settings = task.settings.clone();
         let asked = question(c).unwrap_or(0);
         let still_open = keeps_open(c);
@@ -1936,6 +1979,7 @@ impl Host {
                             } else {
                                 error
                             });
+                            text_actions::only_note(c.messages.last_mut().unwrap());
                             self.persist(task, c, Some(Status::Failed), "finished")?;
                             if task.state == Status::Cancelling {
                                 c.messages.last_mut().unwrap().interrupted = true;
@@ -1958,6 +2002,7 @@ impl Host {
                 _ = &mut deadline => {
                     task.error = Some("Task deadline exceeded. Backend cancellation is unconfirmed.".into());
                     task.cancellation = "client-disconnected-backend-unconfirmed".into();
+                    text_actions::only_note(c.messages.last_mut().unwrap());
                     self.persist(task, c, Some(Status::Interrupted), "timeout")?;
                     if task.state == Status::Cancelling { continue; }
                     return Ok(Flow::Done);
@@ -1968,6 +2013,7 @@ impl Host {
                         if message.content.len() + text.len() > task.budget.output_bytes {
                             task.error = Some("Output budget exceeded. Backend cancellation is unconfirmed.".into());
                             task.cancellation = "client-disconnected-backend-unconfirmed".into();
+                            text_actions::only_note(message);
                             self.persist(task, c, Some(Status::Failed), "output-limit")?;
                             if task.state == Status::Cancelling { continue; }
                             return Ok(Flow::Done);
@@ -2003,11 +2049,15 @@ enum Given {
 struct TextStep {
     system: String,
     messages: Vec<Message>,
+    /// Where the part that the model reads is in the text.
+    part: std::ops::Range<usize>,
 }
 /// All steps of working on a text.
 struct TextSteps {
     action: Option<TextAction>,
     steps: Vec<TextStep>,
+    /// What the parts are parts of: the text without what was left out.
+    read: text_actions::Reading,
 }
 /// Text that the host looked up for one step of the model, and what the model is
 /// told about it.
@@ -2155,9 +2205,9 @@ fn files_read(c: &Conversation) -> Vec<String> {
     }
     files
 }
-/// Marks the messages that phones wrote, and the emails that were read, from
-/// the stored conversation. The page sends the whole conversation back, and
-/// isn't asked who wrote what.
+/// Marks the messages that phones wrote, the emails that were read, and what
+/// was found out about texts, from the stored conversation. The page sends the
+/// whole conversation back, and isn't asked who wrote what.
 fn keep_authors(c: &mut Conversation, snapshot: &Snapshot) {
     let stored = snapshot.conversations.iter().find(|s| s.id == c.id);
     let stored = stored.map_or(&[][..], |s| &s.messages);
@@ -2176,6 +2226,11 @@ fn keep_authors(c: &mut Conversation, snapshot: &Snapshot) {
         }
         m.phone = known.and_then(|k| k.phone.clone());
         m.mail = known.and_then(|k| k.mail.clone());
+        m.text_check = known.and_then(|k| k.text_check.clone());
+        // What was found out is about the stored text.
+        if let Some(known) = known.filter(|k| text_actions::attached(k).is_some()) {
+            m.context.clone_from(&known.context);
+        }
     }
 }
 /// Where the user's latest typed message is; the host's notes are not theirs.
